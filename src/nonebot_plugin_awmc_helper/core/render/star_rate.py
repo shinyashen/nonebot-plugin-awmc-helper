@@ -245,8 +245,16 @@ def star50_help(theme: str = DEFAULT_THEME) -> bytes:
         anchor="lm",
     )
     draw.text(
-        (124, 1218),
-        "PLUS = 同族牌加「+」角标；银及以下牌面无星位不加星",
+        (124, 1208),
+        "LEGEND 每 0.25 一星（5star50 口径：★1 ≥10.50、★2 ≥10.75、"
+        "★3 ≥11.00、★4 ≥11.25）",
+        font=font(17, FONT_HAN),
+        fill=_GRAY,
+        anchor="lm",
+    )
+    draw.text(
+        (124, 1236),
+        "银及以下牌面无星位不加星",
         font=font(19, FONT_HAN),
         fill=_GRAY,
         anchor="lm",

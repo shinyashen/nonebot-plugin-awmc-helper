@@ -348,6 +348,13 @@ async def _star_query(cap: int, binding: UserBinding, args: str) -> None:
     notify_slow = slow_notice()
     player = await score_service.get_player(binding, notify_slow=notify_slow)
     result = await score_service.get_scores_all(binding, notify_slow)
+    # 视图规范表 id 集：剔除数据源曲库仍在册而视图已删的曲（如国服删除曲
+    # 11639——成绩行残留于数据源，但国服视图不应参与）
+    songs = (
+        await song_service.jp_all()
+        if score_service.view_of(binding.service) == "jp"
+        else await song_service.get_all()
+    )
     png = await star_rate.star50_card(
         result.scores,
         cap,
@@ -356,6 +363,7 @@ async def _star_query(cap: int, binding: UserBinding, args: str) -> None:
         qqid=binding_service.qq_of(binding),
         service=binding.service,
         theme=theme,
+        view_ids={s.id for s in songs},
     )
     await UniMessage.image(raw=png).finish(at_sender=True)
 

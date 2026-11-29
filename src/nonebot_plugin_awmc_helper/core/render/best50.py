@@ -548,7 +548,7 @@ def _draw_star50_badge(
         Image.open(pic / plate_rel).convert("RGBA").resize((bw, bh)), (bx, by)
     )
     if has_star_slot:
-        tier = star_tier_of(meta.rating, meta.band_min)
+        tier = star_tier_of(meta.rating, meta.band_min, legend=meta.rank == "LEGEND")
         sx, sy, (sw, sh) = _STAR50_STAR_POS
         im.alpha_composite(
             assets.get(pic / "circle" / f"UI_CMN_DXRating_Star_{tier:02d}.png").resize(

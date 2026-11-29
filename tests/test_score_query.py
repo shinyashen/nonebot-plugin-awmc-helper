@@ -1637,11 +1637,16 @@ async def test_star50_query_rendered(app: App, db, songs, monkeypatch):
     from nonebot_plugin_awmc_helper.core import star_rate
     from nonebot_plugin_awmc_helper.plugins import score_query
     from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    # 行 id 取自种子规范表（handler 按视图 id 集过滤，期望渲染须同参）
+    view_ids = {s.id for s in await song_service.get_all()}
+    seed_ids = sorted(view_ids)[:3]
 
     def _score(i, dx):
         from mocks import make_score
 
-        return make_score(1000 + i, dx_score=dx, dx_max=3000, level_value=13.5)
+        return make_score(seed_ids[i], dx_score=dx, dx_max=3000, level_value=13.5)
 
     rows = [_score(0, 3000), _score(1, 2970), _score(2, 2500)]  # ☆7 / ☆6.x / ☆4.x
     with monkeypatch.context() as m:
@@ -1664,6 +1669,7 @@ async def test_star50_query_rendered(app: App, db, songs, monkeypatch):
             qqid=12345678,
             service="divingfish",
             theme="prism_plus",
+            view_ids=view_ids,
         )
         expected = Message(
             [

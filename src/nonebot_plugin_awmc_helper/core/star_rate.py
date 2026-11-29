@@ -62,7 +62,14 @@ SHIFT = {5: 1.5, 6: 0.5, 7: 0.0}
 """各档段位阈值相对基准的偏移：☆5 まで 全线 -1.5、☆6 まで -0.5。"""
 
 RANK_BAND_WIDTH = 0.5
-"""段位带宽（0.5 一档）：星档按带内位置四分。"""
+"""段位带宽（0.5 一档）：星档按带内位置四分（每 0.125 一星）。"""
+
+LEGEND_STAR_STEP = 0.25
+"""LEGEND 星档固定步进（★1 ≥段位下缘、★4 ≥下缘+0.75）。
+
+LEGEND 上方到理论分（cap7 15.85）远超人类可达范围，不按带宽四分；固定
+0.25 步进（2026-11-29 用户拍板，NET スコア排行榜 top100 数据佐证见
+dxscore-tools-notes.md §6.1）。"""
 
 RANK_PLATES = {
     # 段位 → circle 主题 DXRating 牌相对 mai/pic 路径（09 起金以上牌面右缘有
@@ -134,9 +141,15 @@ def rank_of(rating: float, cap: int) -> tuple[str, float]:
     return "WAKABA", float("-inf")
 
 
-def star_tier_of(rating: float, band_min: float) -> int:
-    """段位带内位置 → 星档 1-4（0-25%→★1 … ≥75%→★4；LEGEND 顶端开放，
-    超带宽一律钳 ★4）。"""
+def star_tier_of(rating: float, band_min: float, *, legend: bool = False) -> int:
+    """段位带内位置 → 星档 1-4。
+
+    普通段位：带宽 0.5 四分位（0-25%→★1 … ≥75%→★4）；LEGEND（顶端开放）：
+    固定 ``LEGEND_STAR_STEP`` 步进，超过 ★4 区间一律钳 ★4。
+    """
+    if legend:
+        frac = max(0.0, rating - band_min)
+        return min(1 + int(frac / LEGEND_STAR_STEP), 4)
     frac = max(0.0, min((rating - band_min) / RANK_BAND_WIDTH, 0.999))
     return 1 + int(frac / 0.25)
 
@@ -193,15 +206,21 @@ async def star50_card(
     qqid: int | None = None,
     service: str | None = None,
     theme: str,
+    view_ids: set[int] | None = None,
 ) -> bytes:
     """star50 大图装配（业务编排；渲染纯绘制在 ``render.best50``）。
 
     三档同算（头部主数字=``cap`` 档，称号条=另两档）；入选行的 DX 星改写为
     0-7 刻度（``stars_of``）供 6★/7★ 合成图标——行对象为本次抓取的临时
     数据，不改全局口径（其余卡面 dx_star 仍为游戏 1-5）。
+
+    ``view_ids``：绑定视图规范表的曲目 id 集——成绩行（数据源自带曲库，含
+    已删除曲）按视图剔除国服已删曲等不在册条目（与 b50/条件卡同口径）。
     """
     from .render.best50 import star50_bytes
 
+    if view_ids is not None:
+        scores = [s for s in scores if s.id in view_ids]
     results = {c: compute_star50(scores, c) for c in SHIFT}
     res = results[cap]
     for s in res.top:
