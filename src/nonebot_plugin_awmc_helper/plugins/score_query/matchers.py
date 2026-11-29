@@ -9,7 +9,7 @@ from nonebot_plugin_uninfo import Session, UniSession
 from nonebot_plugin_alconna.uniseg import UniMessage
 
 from .render import _ginfo_image
-from ...constants import DEFAULT_THEME, COLOR_TO_LEVEL_INDEX
+from ...constants import DEFAULT_THEME, UTAGE_ID_BASE, COLOR_TO_LEVEL_INDEX
 from ...core.help import CommandSpec, help_registry
 from ...core.combo import (
     B40_DAN_SCORE,
@@ -125,21 +125,33 @@ async def _resolve_song(key: str):
 async def _minfo_entries(key: str, scope: Scope) -> "list[ChartEntry]":
     """minfo 曲目定位 → 谱面类型条目（数字 id 单条目 / 名称走 core 条目链）。
 
-    数字 id 按其形状定类型（≤4 位 SD、5 位 DX）；名称命中 SD/DX 双条目时不猜
+    数字 id 按其形状定类型（≤4 位 SD、5 位 DX）；6 位宴谱 diff_id 经
+    core ``by_utage_id`` 定位宿主（``by_id`` 折根会错配同号普通曲，
+    100199→曲 1199）——宴条目交调用方按宿主出成绩卡（prefer None，任一
+    类型有成绩即算玩过，见 ``get_minfo``）；名称命中 SD/DX 双条目时不猜
     主类型（交调用方列出 id 让用户指定，与「是什么歌」同格式同语义，对齐
-    Hoshino 基准 info 的多 id 分支）；带谱面前缀（dx/标准/标）时条目收敛到该
-    类型。数字 id 未命中时不终止——回退名称链（纯数字曲名 39，2026-11-29）；
-    名称也未命中时才以文案终止。
+    Hoshino 基准 info 的多 id 分支）；带谱面前缀（dx/标准/标）时条目收敛到
+    该类型。数字 id 未命中时不终止——回退名称链（纯数字曲名 39 /
+    别名 985211，2026-11-29）；名称也未命中时才以文案终止。
     """
     if key.isdigit():
         raw_id = int(key)
-        song = (
-            await song_service.jp_by_id(raw_id)
-            if scope == "jp"
-            else await song_service.by_id(raw_id)
-        )
-        if song is not None:
-            return [(raw_id, song, prefer_type_from_raw_id(raw_id))]
+        if raw_id >= UTAGE_ID_BASE:
+            utage_hit = await song_service.by_utage_id(raw_id)
+            if utage_hit is not None:
+                host, _utage_diff = utage_hit
+                if scope == "jp" and (jp_host := await song_service.jp_by_id(host.id)):
+                    host = jp_host  # JP 口径换日服曲对象（定数/版本一致）
+                return [(raw_id, host, None)]
+            # 宴 id 未命中 → 名称链回退（985211 类纯数字别名/曲名）
+        else:
+            song = (
+                await song_service.jp_by_id(raw_id)
+                if scope == "jp"
+                else await song_service.by_id(raw_id)
+            )
+            if song is not None:
+                return [(raw_id, song, prefer_type_from_raw_id(raw_id))]
         # 数字未命中不终止：回退名称链（id 空间无此号 ≠ 没有这首曲）
     entries = await song_service.entries_for_name(
         key, scope=scope, cn_title=scope == "cn"
@@ -150,11 +162,15 @@ async def _minfo_entries(key: str, scope: Scope) -> "list[ChartEntry]":
 
 
 async def _finish_entry_list(entries: "list[ChartEntry]") -> None:
-    """多条目歧义提示：列出谱面 id 并终止（附逐条日服限定标注）。"""
+    """多条目歧义提示：列出谱面 id 并终止（附逐条日服限定标注）。
+
+    提示指回 minfo 自身（``minfo <ID>`` 直出对应谱面成绩卡）：2026-09-28
+    P8 一致性整理（9dbfd95）改 ginfo 歧义提示时误伤过这里——ginfo 是全服
+    游玩统计，minfo 用户按它走会到另一个功能上（2026-11-29 回滚）。"""
     cn_songs = await cn_song_map([s for _, s, _ in entries])
     flags = [cn_songs[s.id] is None for _, s, _ in entries]
     text = entries_list_text(
-        entries, flags, hint="※ 请使用「ginfo <ID>」查询指定谱面", limit=10
+        entries, flags, hint="※ 请使用「minfo <ID>」查询指定谱面", limit=10
     )
     await UniMessage.text(f" {text}").finish(at_sender=True)
 

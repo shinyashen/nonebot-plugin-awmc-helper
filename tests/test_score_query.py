@@ -637,6 +637,23 @@ async def test_minfo_numeric_alias_falls_back_to_name(app: App, db, songs, monke
 
 
 @pytest.mark.asyncio
+async def test_minfo_utage_diff_id_resolves_host(app: App, db, songs, monkeypatch):
+    """6 位宴谱 diff_id（100199）经 by_utage_id 定位宿主出成绩卡。
+
+    旧数字路径 by_id 对 6 位 id 取 %10000 折根（100199→曲 1199，样例库
+    不存在 → 未找到）——错曲形态从未可达；现按 diff_id 定位宿主 199
+    （get_minfo 文档口径：宴谱条目 prefer None，任一类型有成绩即算玩过）。"""
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.score import score_service
+
+    async def fake_minfo(song, binding, song_type=None, notify_slow=None):
+        return None
+
+    monkeypatch.setattr(score_service, "get_minfo", fake_minfo)
+    await _assert_reply(app, score_query.minfo, "minfo 100199", "尚未游玩过该曲目")
+
+
+@pytest.mark.asyncio
 async def test_ginfo_numeric_alias_falls_back_to_name(app: App, db, songs):
     """ginfo 985211 同款回退：别名命中 1469（DX-only）→ 紫谱缺省 → 无曲线
     → 暂无统计文案；id 语义（11469=DX 展示 id）不受别名干扰。"""
@@ -685,7 +702,7 @@ async def test_minfo_alias_lists_entry_ids(app: App, db, songs, monkeypatch):
         "\n199：チルノのパーフェクトさんすう教室"
         "\n10199：チルノのパーフェクトさんすう教室"
         "\n100199：チルノのパーフェクトさんすう教室"
-        "\n※ 请使用「ginfo <ID>」查询指定谱面",
+        "\n※ 请使用「minfo <ID>」查询指定谱面",
     )
 
 
