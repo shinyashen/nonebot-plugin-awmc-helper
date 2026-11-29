@@ -65,19 +65,23 @@ RANK_BAND_WIDTH = 0.5
 """段位带宽（0.5 一档）：星档按带内位置四分。"""
 
 RANK_PLATES = {
-    # 段位 → (circle 主题 DXRating 牌相对 mai/pic 路径, 是否加「+」角标)
-    "LEGEND": ("circle/UI_CMN_DXRating_12.png", False),
-    "RAINBOW PLUS": ("circle/UI_CMN_DXRating_11.png", True),
-    "RAINBOW": ("circle/UI_CMN_DXRating_11.png", False),
-    "PLATINUM PLUS": ("circle/UI_CMN_DXRating_10.png", True),
-    "PLATINUM": ("circle/UI_CMN_DXRating_10.png", False),
-    "GOLD PLUS": ("circle/UI_CMN_DXRating_09.png", True),
-    "GOLD": ("circle/UI_CMN_DXRating_09.png", False),
-    "SILVER PLUS": ("circle/UI_CMN_DXRating_08.png", True),
-    "SILVER": ("circle/UI_CMN_DXRating_08.png", False),
-    "BRONZE PLUS": ("circle/UI_CMN_DXRating_07.png", True),
-    "BRONZE": ("circle/UI_CMN_DXRating_07.png", False),
-    "WAKABA": ("circle/UI_CMN_DXRating_06.png", False),
+    # 段位 → circle 主题 DXRating 牌相对 mai/pic 路径（09 起金以上牌面右缘有
+    # 官方星位，贴 ``UI_CMN_DXRating_Star_NN`` 表示带内位置）。纯色阶梯：
+    # LEGEND 12 / RAINBOW 11 / PLATINUM 10 / GOLD 09 / SILVER 08 / BRONZE 07 /
+    # WAKABA 06，每族含 PLUS 共用一号——PLUS 仅内部区分（阈值与星档不同），
+    # 渲染不加角标（2026-11-29 用户拍板）。
+    "LEGEND": "circle/UI_CMN_DXRating_12.png",
+    "RAINBOW PLUS": "circle/UI_CMN_DXRating_11.png",
+    "RAINBOW": "circle/UI_CMN_DXRating_11.png",
+    "PLATINUM PLUS": "circle/UI_CMN_DXRating_10.png",
+    "PLATINUM": "circle/UI_CMN_DXRating_10.png",
+    "GOLD PLUS": "circle/UI_CMN_DXRating_09.png",
+    "GOLD": "circle/UI_CMN_DXRating_09.png",
+    "SILVER PLUS": "circle/UI_CMN_DXRating_08.png",
+    "SILVER": "circle/UI_CMN_DXRating_08.png",
+    "BRONZE PLUS": "circle/UI_CMN_DXRating_07.png",
+    "BRONZE": "circle/UI_CMN_DXRating_07.png",
+    "WAKABA": "circle/UI_CMN_DXRating_06.png",
 }
 """纯色阶梯（12 号仅 circle 目录有，跨主题取图）；09 起（金以上）牌面右缘
 有官方星位，贴 ``UI_CMN_DXRating_Star_NN`` 表示带内位置。"""

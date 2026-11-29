@@ -228,16 +228,12 @@ def star50_help(theme: str = DEFAULT_THEME) -> bytes:
     for i, (rname, th) in enumerate(ladder):
         col, row = divmod(i, 6)
         x, y = 100 + col * 520, 912 + row * 44
-        asset_rel, is_plus = RANK_PLATES[rname]
+        asset_rel = RANK_PLATES[rname]
         draw.text((x, y), rname, font=font(19, FONT_NUM), fill=_DARK, anchor="lm")
         draw.text((x + 178, y), th, font=font(19, FONT_HAN), fill=_GRAY, anchor="lm")
         thumb = Image.open(Path(assets.static_path()) / "mai" / "pic" / asset_rel)
         thumb = thumb.convert("RGBA").resize((150, 28))
         im.alpha_composite(thumb, (x + 250, y - 14))
-        if is_plus:
-            draw.text(
-                (x + 404, y - 18), "+", font=font(16, FONT_NUM), fill=_GRAY, anchor="mm"
-            )
     star = assets.get(pic / "circle" / "UI_CMN_DXRating_Star_02.png").resize((14, 24))
     im.alpha_composite(star, (100, 1166))
     draw.text(

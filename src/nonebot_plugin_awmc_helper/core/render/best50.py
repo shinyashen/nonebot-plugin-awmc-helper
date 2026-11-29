@@ -535,11 +535,11 @@ def _draw_star50_badge(
     """star50 头部段位牌：circle 主题 DXRating 色阶牌按段位等位替换官方牌。
 
     金(09)以上牌面右缘贴官方星章（带内位置 ★1-★4，生产 circle b50 同款几何：
-    牌缩 170×35、星 21×35 贴 (590,72)、数字缩小）；PLUS 档加「+」白角标
-    （带星布局星占右上，角标挪左上）。
+    牌缩 170×35、星 21×35 贴 (590,72)、数字缩小）；PLUS 档仅内部区分，
+    渲染不加角标（2026-11-29 用户拍板）。
     """
     pic = assets.static_path() / "mai" / "pic"
-    plate_rel, is_plus = RANK_PLATES[meta.rank]
+    plate_rel = RANK_PLATES[meta.rank]
     plate_no = int(plate_rel.rsplit("_", 1)[-1].split(".")[0])
     has_star_slot = plate_no >= 9
     bx, by = _STAR50_SLOT
@@ -555,22 +555,6 @@ def _draw_star50_badge(
                 (sw, sh)
             ),
             (sx, sy),
-        )
-    if is_plus:
-        cx = bx + 2 if has_star_slot else bx + bw - 22
-        draw.rounded_rectangle(
-            (cx, by - 6, cx + 20, by + 14),
-            radius=6,
-            fill=(255, 255, 255, 235),
-            outline=(60, 60, 70, 255),
-            width=2,
-        )
-        draw.text(
-            (cx + 10, by + 4),
-            "+",
-            font=font(15, FONT_NUM),
-            fill=(50, 50, 60),
-            anchor="mm",
         )
     _star50_digits(
         im,
