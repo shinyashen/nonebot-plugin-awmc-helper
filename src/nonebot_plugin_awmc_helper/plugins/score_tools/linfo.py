@@ -10,8 +10,8 @@
   最新」概念；国服视图大数字 = 国服现行定数，日服已调至更新值时红字
   提示并粉框标记末节点；
 - DX 世代全程未调整的谱面不出卡，纯文本提示；
-- 无难度色不出查歌卡（与 minfo/info 的查歌卡无法区分），直接文本提示
-  补难度色；带色时宴谱条目本就被剔除，不进选择列表；
+- 缺色默认紫（MASTER，2026-11-29 定案，与分数线解析链同规）；带色时宴谱
+  条目本就被剔除，不进选择列表；
 - 国服缺席（仅日服视图有）的曲走日服口径（日服现行定数），并附日服
   限定提示——「国服现行」等字样对国服未上线的曲不成立。
 """
@@ -21,7 +21,7 @@ from nonebot.params import CommandArg
 from nonebot.adapters import Message
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from .resolve import color_hint, split_args, resolve_color_chart
+from .resolve import split_args, resolve_color_chart
 from ...core.dan import cn_current_version
 from ...constants import (
     DEFAULT_THEME,
@@ -29,8 +29,8 @@ from ...constants import (
     ds_text,
 )
 from ...core.help import CommandSpec, spec_help_text
-from ...core.songs import cn_song_map, song_service, chart_of_color
-from ...core.types import SongType
+from ...core.songs import cn_song_map, chart_of_color
+from ...core.types import SongType, LevelIndex
 from ...core.utils import handle_errors
 from ...core.songdb import (
     chart_history,
@@ -62,21 +62,12 @@ async def _(
         await UniMessage.text(_UTAGE_TEXT).finish(at_sender=True)
     if not candidates:
         if line is None:
-            # 不可解析残片（纯空白/标点）静默；无色补色提示为 2026-10-16
-            # 定案，见下方 level_index None 分支
+            # 不可解析残片（纯空白/标点）静默；缺色不再提示（2026-11-29
+            # 定案改缺色默认紫，见下方 level 合并处）
             return
         # linfo 无「线」参数：纯数字输入（6 位宴 id / 裸 id）被 split_args
         # 当作线吞掉，还原为查询键（小数形态本就不是 id，仍走未找到兜底）
         candidates = [str(int(line)) if line.is_integer() else str(line)]
-    if level_index is None:
-        # 无难度色：不出查歌卡（与 minfo/info 指令的查歌卡无法区分，会被
-        # 误读为解析成 info），直接提示补难度色（用户定案 2026-10-16）；
-        # 6 位宴 id 直查仍先行拦截为「宴谱不提供」
-        if candidates[0].isdigit():
-            found = await song_service.resolve_raw_chart(int(candidates[0]))
-            if found is not None and found[3] is not None:
-                await UniMessage.text(_UTAGE_TEXT).finish(at_sender=True)
-        await UniMessage.text(color_hint("linfo")).finish(at_sender=True)
     resolved = await resolve_color_chart(
         level_index, is_utage, candidates, binding=binding, command="linfo"
     )
@@ -84,11 +75,13 @@ async def _(
         await UniMessage.text(
             f" 未找到「{'」或「'.join(candidates)}」对应的乐曲，可用「查歌」确认后再试"
         ).finish(at_sender=True)
-    song, prefer, jp, utage_diff = resolved
+    song, prefer, jp, utage_diff, level = resolved
     if utage_diff is not None:
         # 6 位宴 diff_id 直查形态：解析链直出宴谱，linfo 同样不提供
         await UniMessage.text(_UTAGE_TEXT).finish(at_sender=True)
-    assert level_index is not None  # 宴已拦截，此处必为色路径
+    # 缺色 → 紫（MASTER，2026-11-29 定案）：解析链生效色为 None 时落紫
+    # （「色字属于别名」的等效缺色也在解析链内归 None，暂定色不可信）
+    level = level or LevelIndex.MASTER
 
     # NET 等日服视图换日服曲对象（定数/版本口径一致，与查歌卡同路由）
     card_song, jp_card = await resolve_card_view(song, binding)
@@ -97,7 +90,7 @@ async def _(
     cn_absent = (await cn_song_map([card_song]))[card_song.id] is None
     jp_view = jp or jp_card or cn_absent
     prefer_type = SongType.STANDARD if prefer == SongType.STANDARD else None
-    diff = chart_of_color(card_song, level_index, prefer=prefer_type or SongType.DX)
+    diff = chart_of_color(card_song, level, prefer=prefer_type or SongType.DX)
     if diff is None:
         await UniMessage.text(" 该乐曲没有这个等级").finish(at_sender=True)
 
@@ -142,7 +135,8 @@ _linfo_spec = CommandSpec(
     detail=(
         "查询单个谱面的定数变化历史（图片出卡）。\n"
         "命令格式：linfo「难度色」「id/别名/曲名」（难度色与查询键可连写，\n"
-        "如 紫799 / 紫琪露诺；难度色：绿/黄/红/紫/白）。\n"
+        "如 紫799 / 紫琪露诺；难度色：绿/黄/红/紫/白），缺省难度色按紫\n"
+        "（MASTER）查询。\n"
         "仅统计 DX 世代定数；横轴为调整发生的版本，未调整的版本不占节点。\n"
         "日服数据源显示日服现行定数；国服数据源显示国服现行定数，日服已\n"
         "调至新值时额外提示。DX 世代未调整过的谱面直接文本告知。\n"

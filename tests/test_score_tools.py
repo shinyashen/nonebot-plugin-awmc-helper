@@ -10,7 +10,7 @@ import base64
 from pathlib import Path
 
 import pytest
-from mocks import requires_assets
+from mocks import sample_songs, requires_assets
 from nonebug import App
 
 
@@ -399,13 +399,13 @@ async def test_score_line_utage_buddy_card(app: App, db):
 
 @requires_assets
 @pytest.mark.asyncio
-async def test_score_line_missing_color_feedback(app: App, db):
-    """色字属于别名（白雪）→ 等效缺色：文本提示补难度色，不出查歌卡。
+async def test_score_line_missing_color_defaults_master(app: App, db):
+    """色字属于别名（白雪）→ 等效缺色：缺色默认紫（MASTER，2026-11-29 定案）。
 
     「白雪」首字符为颜色字（白）但剥色后「雪」不命中、整串命中别名 →
-    白属于别名，不算难度色（快照无颜色开头别名原型，构造补位并注明）。
-    2026-10-16 起缺色不再回「是什么歌」卡（与 minfo/info 的查歌卡无法
-    区分，会被误读为解析成 info）。"""
+    白属于别名，不算难度色（快照无颜色开头别名原型，构造补位并注明）；
+    归属判明后按缺色处理，等效紫出 MASTER 卡（2026-10-16 起不出「是什么歌」
+    查歌卡的口径不变——等效紫卡与带色卡同版式，不存在误读 info 的问题）。"""
     from mocks import make_diff, make_song, seed_service
     from maimai_py import SongType, LevelIndex
 
@@ -426,11 +426,9 @@ async def test_score_line_missing_color_feedback(app: App, db):
         ],
     )
     await seed_service(song_service, [song])
-    await _assert_reply(
-        app,
-        score_tools.score_line_cmd,
-        "分数线 白雪 100",
-        "※ 分数线需指定难度色：分数线 <绿/黄/红/紫/白><id/别名> <线>",
+    diff = song.difficulties.standard[0]
+    await _assert_image_reply(
+        app, score_tools.score_line_cmd, "分数线 白雪 100", lambda: _card_of(song, diff)
     )
 
 
@@ -440,8 +438,9 @@ async def test_score_line_color_alias_conflict_prefers_full(app: App, db):
     """剥色命中异曲的冲突：整串命中优先、色字属于别名（绿9 形态）。
 
     服务器合并别名库实证 22 例（绿9→剥色「9」命中ケロ⑨destiny）：构造
-    曲 904 别名「绿9」+ 曲 905 别名「9」，「分数线 绿9 100」必须回 904 的
-    「是什么歌」+缺色提示，而不是 905 的绿谱卡。"""
+    曲 904 别名「绿9」+ 曲 905 别名「9」，「分数线 绿9 100」必须落在 904
+    （整串别名），而不是 905；色字属于别名等效缺色 → 缺色默认紫出 904 的
+    MASTER 卡（2026-11-29 定案）。"""
     from mocks import make_diff, make_song, seed_service
     from maimai_py import SongType, LevelIndex
 
@@ -475,11 +474,9 @@ async def test_score_line_color_alias_conflict_prefers_full(app: App, db):
         ],
     )
     await seed_service(song_service, [host, decoy])
-    await _assert_reply(
-        app,
-        score_tools.score_line_cmd,
-        "分数线 绿9 100",
-        "※ 分数线需指定难度色：分数线 <绿/黄/红/紫/白><id/别名> <线>",
+    diff = host.difficulties.standard[0]
+    await _assert_image_reply(
+        app, score_tools.score_line_cmd, "分数线 绿9 100", lambda: _card_of(host, diff)
     )
 
 
@@ -675,16 +672,101 @@ async def test_linfo_utage_direct_id(app: App, db):
 
 
 @pytest.mark.asyncio
-async def test_linfo_missing_color_hints_text(app: App):
-    """无难度色：不出查歌卡（与 minfo/info 的查歌卡无法区分），文本提示补色。"""
+async def test_linfo_missing_color_defaults_master(app: App, songs):
+    """缺色默认紫（MASTER，2026-11-29 定案）：别名命中 8 号（SD-only）→
+    取 SD MASTER，无定数历史 → 「定数没变过」文本（现行值取谱面定数）。"""
     from nonebot_plugin_awmc_helper.plugins import score_tools
 
     await _assert_reply(
         app,
         score_tools.linfo_cmd,
-        "linfo 表情人",
-        "※ linfo需指定难度色：linfo <绿/黄/红/紫/白><id/别名>",
+        "linfo 会员制餐厅",
+        "「True Love Song」紫谱面定数没变过（国服现行 12.4）",
     )
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_score_line_numeric_title_falls_back_to_name(app: App, db, songs):
+    """纯数字输入未命中 id 空间时回退名称链（纯数字曲名 39，2026-11-29）。
+
+    根 id 空间无 39 号曲：旧逻辑「未找到」终止；现标题匹配命中 39（146），
+    缺色默认紫 → DX MASTER 卡。39 = 真实曲（id/曲名取实测），样例库未收录
+    故构造补位（谱面按合理值）。"""
+    from mocks import make_diff, make_song, seed_service
+    from maimai_py import Genre, SongType
+
+    from nonebot_plugin_awmc_helper.plugins import score_tools
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    song = make_song(
+        146,
+        "39",
+        artist="sasakure.UK x DECO*27",
+        genre=Genre.niconicoボーカロイド,
+        version=12000,
+        diffs=[
+            make_diff(type=SongType.DX, level="10", level_value=10.7, version=12000)
+        ],
+    )
+    await seed_service(song_service, [*sample_songs(), song])
+    diff = song.difficulties.dx[0]
+    await _assert_image_reply(
+        app, score_tools.score_line_cmd, "分数线 39 100", lambda: _card_of(song, diff)
+    )
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_score_line_color_digit_falls_back_to_stripped_name(app: App, db, songs):
+    """「色+数字」id 未命中时剥色数字当名称再试（紫39 → 曲名 39）。
+
+    id 优先级不变（紫799 形态先按 id 799 命中）；id 空间无 39 号 → 整串
+    「紫39」非别名 → 剥色「39」按标题命中 → 紫（MASTER）卡。"""
+    from mocks import make_diff, make_song, seed_service
+    from maimai_py import Genre, SongType
+
+    from nonebot_plugin_awmc_helper.plugins import score_tools
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    song = make_song(
+        146,
+        "39",
+        artist="sasakure.UK x DECO*27",
+        genre=Genre.niconicoボーカロイド,
+        version=12000,
+        diffs=[
+            make_diff(type=SongType.DX, level="10", level_value=10.7, version=12000)
+        ],
+    )
+    await seed_service(song_service, [*sample_songs(), song])
+    diff = song.difficulties.dx[0]
+    await _assert_image_reply(
+        app, score_tools.score_line_cmd, "分数线 紫39 100", lambda: _card_of(song, diff)
+    )
+
+
+@pytest.mark.asyncio
+async def test_score_line_no_color_multi_song_lists_entries(app: App, songs):
+    """缺色命中多曲（糖糖 = 8 与 624 共持）：列条目引导指定 id（缺色默认
+    紫只对唯一曲生效，多曲歧义提示不变）。"""
+    from nonebot_plugin_awmc_helper.plugins import score_tools
+    from nonebot_plugin_awmc_helper.core.songs import (
+        cn_song_map,
+        song_service,
+        entries_list_text,
+    )
+
+    entries = await song_service.entries_for_name("糖糖", cn_title=True)
+    songs_list = [s for _, s, _ in entries]
+    cn_songs = await cn_song_map(songs_list)
+    flags = [cn_songs[s.id] is None for s in songs_list]
+    expected = entries_list_text(
+        entries,
+        flags,
+        hint="※ 请使用「分数线 <难度色><id> <线>」指定谱面",
+    )
+    await _assert_reply(app, score_tools.score_line_cmd, "分数线 糖糖 100", expected)
 
 
 @requires_assets

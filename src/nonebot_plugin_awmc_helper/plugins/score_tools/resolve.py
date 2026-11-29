@@ -5,6 +5,10 @@
 归属判定在 :func:`resolve_color_chart`：剥色/整串两候选都解析后按根 id
 交集反推（交集=色、仅整串=色字属于别名），本模块只负责拆线与产出候选列表。
 
+缺色（含「色字属于别名」的等效缺色）不再提示补色：统一按紫（MASTER）
+出信息（2026-11-29 定案）；数字候选未命中 id 空间时回退名称链
+（纯数字曲名 39）。
+
 「宴」前缀同理（宴蛸 → 查该曲的宴谱）：宴谱的 6 位 diff_id 本身即完整
 规格（曲 + 谱面），无需难度色补位——宴模式下候选列表只列 diff_id。
 """
@@ -26,6 +30,11 @@ from ...core.binding import UserBinding
 from ...core.chart_query import split_color_query
 
 _LINE_RE = re.compile(r"^-?[0-9]+(\.[0-9]+)?$")
+
+_Resolved = (
+    "tuple[Song, SongType | None, bool, SongDifficultyUtage | None, LevelIndex | None]"
+)
+"""解析链命中结果：(曲, 谱面类型偏好, 日服, 宴谱, 生效难度色或 None)。"""
 
 
 def split_args(
@@ -57,16 +66,8 @@ def split_args(
     return level_index, is_utage, candidates, line
 
 
-_COLOR_HINT = "※ 分数线需指定难度色：分数线 <绿/黄/红/紫/白><id/别名> <线>"
 _PICK_HINT = "※ 请使用「分数线 <难度色><id> <线>」指定谱面"
 _UTAGE_HINT = "※ 请使用「分数线 宴<id> <线>」指定谱面"
-
-
-def color_hint(command: str) -> str:
-    """缺色提示按指令取措辞（分数线带「线」段，其余指令不带）。"""
-    if command == "分数线":
-        return _COLOR_HINT
-    return f"※ {command}需指定难度色：{command} <绿/黄/红/紫/白><id/别名>"
 
 
 async def resolve_color_chart(
@@ -76,28 +77,31 @@ async def resolve_color_chart(
     *,
     binding: UserBinding,
     command: str = "分数线",
-) -> tuple[Song, SongType | None, bool, SongDifficultyUtage | None] | None:
+) -> "_Resolved | None":
     """分数线 / linfo 共用的「难度色/宴 + 曲」解析链。
 
-    返回 ``resolved`` 四元组 ``(曲, 谱面类型偏好, 日服, 宴谱)``；未命中返回
-    None（由调用方按 candidates 组织未找到回复），缺色/歧义/无该色谱面等
-    情形直接 finish 回复（FinishedException 穿透 handler，与既有行为一致）。
+    返回 ``resolved`` 五元组 ``(曲, 谱面类型偏好, 日服, 宴谱, 生效难度色)``；
+    未命中返回 None（由调用方按 candidates 组织未找到回复），歧义/无该色谱
+    面等情形直接 finish 回复（FinishedException 穿透 handler，与既有行为
+    一致）。``生效难度色`` 是归属判明后的色——「色字属于别名」的等效缺色
+    归 None（2026-11-29 定案：缺色 → 紫），调用方不得沿用拆分期的暂定色。
 
-    ``command`` 为提示语里的指令名（分数线 / linfo），三处提示随指令取对
-    应文案；缺色提示的完整措辞以 :data:`_COLOR_HINT`（分数线）为基准，
-    其余指令去掉「线」参数段。
+    ``command`` 为提示语里的指令名（分数线 / linfo），列表提示随指令取对
+    应文案。缺色不再提示补色（2026-11-29 定案）：解析成功即生效色为 None，
+    谱面由调用方按紫（MASTER）出（谱面类型查分惯例 DX 优先）；多曲命中列
+    条目引导指定 id。
 
     难度色归属决策（服务器合并别名库实证：358 条颜色开头别名中 22 条剥色
     后命中异曲，如 绿9→ケロ⑨destiny、白银→銀のめぐり——剥色命中不可盲
     信）：剥色/整串两候选都解析后按根 id 交集判定——都命中且有交集 →
     首字符是难度色，用剥色结果按色过滤谱面；都命中但无交集 / 仅整串命中
-    → 首字符属于别名（如 白雪、绿9），等效缺色 → 直接提示补难度色
-    （2026-10-16 起不再出「是什么歌」查歌卡）；仅剥色命中 → 首字符是
-    难度色（紫琪露诺 形态）。数字候选
-    （紫799）按 id 解析优先（旧「色+id」格式兼容，id 无别名歧义）。宴前
-    缀同理但无难度色：宴谱 6 位 diff_id 本身即完整规格（曲+谱面）。
+    → 首字符属于别名（如 白雪、绿9），等效缺色 → 缺色路径（紫，见上）；
+    仅剥色命中 → 首字符是难度色（紫琪露诺 形态）。数字候选
+    （紫799）按 id 解析优先（旧「色+id」格式兼容，id 无别名歧义）；id 未
+    命中回退名称链——先整串（绿9 类真别名）、再剥色数字当名称（紫39 →
+    曲名 39）。宴前缀同理但无难度色：宴谱 6 位 diff_id 本身即完整规格
+    （曲+谱面）。
     """
-    hint = color_hint(command)
     if command == "分数线":
         pick_hint, utage_hint = _PICK_HINT, _UTAGE_HINT
     else:
@@ -129,7 +133,8 @@ async def resolve_color_chart(
                 (entry_song.id, entry_type), (entry_song, entry_type, False, None)
             )
         if len(by_key) == 1:
-            return next(iter(by_key.values())), "", True
+            song, entry_type, *_ = next(iter(by_key.values()))
+            return (song, entry_type, False, None, line_index), "", True
         if by_key:
             songs = [s for _, s, _ in entries]
             cn_songs = await cn_song_map(songs)
@@ -137,11 +142,19 @@ async def resolve_color_chart(
             return None, entries_list_text(entries, flags, hint=pick_hint), True
         return None, "", False
 
-    async def _no_color_reply(_entries):
-        """无难度色但有命中：不出查歌卡（与 minfo/info 指令的查歌卡无法
-        区分，会被误读为解析成 info），直接提示补难度色（2026-10-16 定案，
-        分数线/linfo 同规则；条目仅用于判定「有命中」，不再展示）。"""
-        await UniMessage.text(hint).finish(at_sender=True)
+    async def _default_master(entries):
+        """缺色 → 紫（MASTER）谱面（2026-11-29 定案，替代原缺色提示）：
+        唯一曲交调用方按 MASTER 出信息（谱面类型由 handler 侧查分惯例
+        DX 优先，生效色返 None 由调用方落默认）；多曲命中列条目引导指定
+        id。"""
+        if len({s.id for _, s, _ in entries}) > 1:
+            songs = [s for _, s, _ in entries]
+            cn_songs = await cn_song_map(songs)
+            flags = [cn_songs[s.id] is None for s in songs]
+            await UniMessage.text(
+                " " + entries_list_text(entries, flags, hint=pick_hint)
+            ).finish(at_sender=True)
+        return (next(s for _, s, _ in entries), None, False, None, None)
 
     async def _same_song(entries_a, entries_b) -> bool:
         """两组条目是否存在同曲（根 id 交集，别名按根 id 合并）。"""
@@ -166,7 +179,7 @@ async def resolve_color_chart(
         if not uts:
             await UniMessage.text(" 该乐曲没有宴谱").finish(at_sender=True)
         if len(uts) == 1:
-            return (song, None, jp, uts[0])
+            return (song, None, jp, uts[0], None)
         entries: list[ChartEntry] = [(d.diff_id, song, None) for d in uts]
         entries.sort(key=lambda e: e[0])
         cn_songs = await cn_song_map([song])
@@ -188,7 +201,7 @@ async def resolve_color_chart(
                 ).finish(at_sender=True)
             song, _shape, jp, utage_diff = found
             if utage_diff is not None:
-                resolved = (song, None, jp, utage_diff)
+                resolved = (song, None, jp, utage_diff, None)
             else:
                 resolved = await _resolve_song_utage(song, jp)
         else:
@@ -230,7 +243,7 @@ async def resolve_color_chart(
                     None,
                 )
                 cn_songs = await cn_song_map([song])
-                resolved = (song, None, cn_songs[song.id] is None, utage_diff)
+                resolved = (song, None, cn_songs[song.id] is None, utage_diff, None)
             else:
                 songs = [s for _, s, _ in chosen]
                 cn_songs = await cn_song_map(songs)
@@ -241,16 +254,24 @@ async def resolve_color_chart(
     elif level_index is not None and candidates and candidates[0]:
         stripped, full = candidates[0], candidates[-1]
         if stripped.isdigit():
-            # 数字候选按 id 解析优先（旧「色+id」格式兼容）；未命中回退整串
-            # （绿9 类别名剥色后是数字、id 不存在，整串才是真别名）
+            # 数字候选按 id 解析优先（旧「色+id」格式兼容）；id 未命中回退
+            # 名称链——先整串（绿9 类真别名），再剥色数字当名称（紫39 → 曲名
+            # 39）；色字属于别名的命中等效缺色 → 紫
             found = await song_service.resolve_raw_chart(int(stripped))
             if found is not None:
                 song, _shape, jp, utage_diff = found
-                resolved = (song, None, jp, utage_diff)
-            elif full != stripped:
-                entries = await song_service.entries_for_name(full, cn_title=False)
-                if entries:
-                    await _no_color_reply(entries)
+                resolved = (song, None, jp, utage_diff, level_index)
+            elif full != stripped and (
+                entries := await song_service.entries_for_name(full, cn_title=False)
+            ):
+                # 整串是真别名（绿9 形态）：色字属于别名 → 缺色
+                resolved = await _default_master(entries)
+            elif stripped_entries := await song_service.entries_for_name(
+                stripped, cn_title=True
+            ):
+                # 剥色数字当名称（紫39 → 曲名 39）：数字未命中即可能是曲名，
+                # 按曲名主输入口径查国服标题
+                resolved = await _default_master(stripped_entries)
         else:
             stripped_entries = await song_service.entries_for_name(
                 stripped, cn_title=False
@@ -272,10 +293,10 @@ async def resolve_color_chart(
                         await _no_chart_hint()
                     else:
                         # 色字属于别名（白雪：整串精确别名、剥色仅模糊命中）
-                        await _no_color_reply(full_entries)
+                        resolved = await _default_master(full_entries)
                 else:
-                    # 色字属于别名（绿9/白银 类冲突）：整串优先、无难度色
-                    await _no_color_reply(full_entries)
+                    # 色字属于别名（绿9/白银 类冲突）：整串优先、缺色 → 紫
+                    resolved = await _default_master(full_entries)
             elif stripped_entries:
                 chart, list_msg, has = await _pick_chart(stripped_entries, level_index)
                 if chart is not None:
@@ -285,26 +306,26 @@ async def resolve_color_chart(
                 else:
                     await _no_chart_hint()
             elif full_entries:
-                await _no_color_reply(full_entries)
+                # 剥色未命中、整串命中（色字属于别名）：缺色 → 紫
+                resolved = await _default_master(full_entries)
     else:
         full = candidates[-1] if candidates else ""
         if full.isdigit():
-            # 无色前缀数字：宴谱 diff_id 自带完整规格可直出；普通曲仍需颜色
+            # 无色前缀数字：宴谱 diff_id 自带完整规格可直出；普通曲 id 命中
+            # 亦直出（缺色 → 紫）；未命中回退名称链（纯数字曲名 39——数字
+            # 未命中即可能是曲名，按曲名主输入口径查国服标题）
             found = await song_service.resolve_raw_chart(int(full))
             if found is not None:
                 song, _shape, jp, utage_diff = found
-                if utage_diff is not None:
-                    resolved = (song, None, jp, utage_diff)
-                else:
-                    from ...core.songs import chart_entries
-
-                    await _no_color_reply(chart_entries(song))
+                resolved = (song, None, jp, utage_diff, None)
+            elif entries := await song_service.entries_for_name(full, cn_title=True):
+                resolved = await _default_master(entries)
         else:
+            # 缺色不再静默/提示（2026-11-29 定案）：名称按曲名主输入口径
+            # （cn_title），解析成功即缺色默认紫
             entries = (
-                await song_service.entries_for_name(full, cn_title=False)
-                if full
-                else []
+                await song_service.entries_for_name(full, cn_title=True) if full else []
             )
             if entries:
-                await _no_color_reply(entries)
+                resolved = await _default_master(entries)
     return resolved

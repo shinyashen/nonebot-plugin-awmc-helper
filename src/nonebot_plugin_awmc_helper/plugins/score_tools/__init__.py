@@ -34,7 +34,7 @@ from ...core.help import CommandSpec, help_registry, spec_help_text
 from ...core.score import UserScoreError, score_service
 from ...core.songs import song_service, chart_of_color
 from ...core.store import UserBinding
-from ...core.types import SongType
+from ...core.types import SongType, LevelIndex
 from ...core.utils import paginate, parse_page, slow_notice, handle_errors
 from ...core.render import jp_cover
 from ...core.binding import SessionBinding, service_display
@@ -79,13 +79,11 @@ async def _(
     if args in ("帮助", ""):
         await spec_help_text(_score_line_spec)
     level_index, is_utage, candidates, line = split_args(args)
-    # 裸数字（无色无宴前缀）放行：6 位宴谱 diff_id 自带完整规格可直出
-    is_digit_candidate = bool(candidates and candidates[-1].isdigit())
-    if line is None or (
-        level_index is None and not is_utage and not is_digit_candidate
-    ):
+    if line is None:
         # 格式错误静默：「分数线多少」类闲聊与漏写线的残片同路，不回话
-        # （裸发仍出用法；曲目解析未命中保留下方「未找到」回复）
+        # （裸发仍出用法；曲目解析未命中保留下方「未找到」回复）。
+        # 缺色不再是格式错误（2026-11-29 定案：缺色默认紫出卡），旧
+        # 「无色且非裸数字静默」分支随缺色语义取消
         return
 
     # 解析链单源在 core 侧 resolve.resolve_color_chart（linfo 定数历史共用，
@@ -99,7 +97,7 @@ async def _(
             f" 未找到「{'」或「'.join(candidates)}」对应的乐曲，可用「查歌」确认后再试"
         ).finish(at_sender=True)
 
-    song, prefer, jp, utage_diff = resolved
+    song, prefer, jp, utage_diff, level = resolved
     theme = binding.theme or DEFAULT_THEME
     if utage_diff is not None:
         # 宴谱：diff_id 即完整规格，无难度色；日服限定宿主封面在线兜底
@@ -113,10 +111,12 @@ async def _(
         await UniMessage.image(raw=png).finish(at_sender=True)
     # NET 等日服视图用户换日服曲对象出卡（定数/版本口径一致，与查歌卡同路由）
     card_song, jp_card = await resolve_card_view(song, binding)
-    assert level_index is not None  # 宴谱已提前出卡，此处必为色路径
+    # 缺色 → 紫（MASTER，2026-11-29 定案）：解析链的生效色为 None 时落紫
+    # （「色字属于别名」的等效缺色也在解析链内归 None，暂定色不可信）
+    level = level or LevelIndex.MASTER
 
     prefer_type = SongType.STANDARD if prefer == SongType.STANDARD else None
-    diff = chart_of_color(card_song, level_index, prefer=prefer_type or SongType.DX)
+    diff = chart_of_color(card_song, level, prefer=prefer_type or SongType.DX)
     if diff is None:
         await UniMessage.text(" 该乐曲没有这个等级").finish(at_sender=True)
     result = score_line(diff, line)
@@ -240,7 +240,8 @@ _score_line_spec = CommandSpec(
     detail=(
         "此功能为查询某谱面达到目标达成率的容错（图片出卡）。\n"
         "命令格式：分数线「难度色/宴」「id/别名/曲名」「分数线」\n"
-        "难度色：绿/黄/红/紫/白（与查询键可连写，如 紫799 / 紫琪露诺）。\n"
+        "难度色：绿/黄/红/紫/白（与查询键可连写，如 紫799 / 紫琪露诺），\n"
+        "缺省难度色按紫（MASTER）查询。\n"
         "宴谱：分数线 宴<别名/曲名> <线>（多宴谱时列 id，用 宴<谱面id> 指定；\n"
         "6 位宴谱 id 也可直接查询）。双人宴谱达成率上限 202（左右机台合计）。\n"
         "输出「等效 GREAT TAP 数」：1 个 = 1 个 TAP 从 Critical Perfect\n"
