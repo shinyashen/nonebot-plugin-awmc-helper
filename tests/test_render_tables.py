@@ -294,3 +294,80 @@ async def test_cond_ds_table_paged_bytes(monkeypatch):
     assert len(pngs) == 1
     assert " 定数表 1/1" not in drawn
     assert " 定数表" in drawn
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_cond_table_score_match_per_chart_type(songs, monkeypatch):
+    """同曲 SD/DX 同槽成绩必须分谱对位（14+ 完成表 11103 事故回归）。
+
+    根 id 空间下同曲 SD/DX 谱面同槽同键（199：SD 紫 13.3 / DX 紫 13.0），
+    匹配键缺谱面类型时成绩 dict 后到者胜——DX 槽（展示 10199）会被列表
+    里靠后的 SD 成绩覆盖。键补类型后各格取各自谱面的成绩（2026-11-29 修）。
+    """
+    from PIL import Image as PILImage
+    from maimai_py import RateType, ScoreExtend, SongType, LevelIndex
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.render import rating_table
+    from nonebot_plugin_awmc_helper.core.render.rating_table import (
+        draw_rating_table_cond,
+    )
+
+    class _RecordAssets:
+        """记录评级章入参的桩：贴章顺序 = 网格盖章顺序（组内定数降序）。"""
+
+        def __init__(self):
+            self.badges: "list[float]" = []
+
+        def pic(self, name, theme="prism_plus"):
+            return PILImage.new("RGBA", (10, 10))
+
+        @staticmethod
+        def static_path():
+            return Path("__nonexistent__")  # 全曲徽章素材不存在 → 跳过
+
+        def rate_badge_of_achievement(self, ach, theme, size=None):
+            self.badges.append(ach)
+            return None  # 章素材缺失 → 跳过贴章（与既有渲染守卫同语义）
+
+    stub = _RecordAssets()
+    monkeypatch.setattr(rating_table, "assets", stub)
+
+    song = await song_service.by_id(199)
+    assert song is not None
+    sd = song.get_difficulty(SongType.STANDARD, LevelIndex.MASTER)
+    dx = song.get_difficulty(SongType.DX, LevelIndex.MASTER)
+    assert sd is not None and dx is not None
+    assert sd.level == dx.level == "13"  # 同根同槽：事故形态锚点
+
+    def score(type_, ach):
+        return ScoreExtend(
+            id=199,
+            level="13",
+            level_index=LevelIndex.MASTER,
+            achievements=ach,
+            fc=None,
+            fs=None,
+            dx_score=2000,
+            dx_rating=0,
+            play_count=None,
+            play_time=None,
+            rate=RateType._from_achievement(ach),
+            type=type_,
+            title=song.title,
+            level_value=13.0,
+            level_dx_score=3000,
+            dx_star=None,
+            version=26000,
+        )
+
+    # 成绩序故意 DX 在前 SD 在后：旧键 (根 id, 槽位) 下后到者胜，DX 格错盖 SD 成绩
+    scores = [score(SongType.DX, 100.5), score(SongType.STANDARD, 99.5)]
+    entries = [(song, sd), (song, dx)]
+    im = PILImage.new("RGBA", (1400, 800))
+    draw_rating_table_cond(
+        im, None, scores, entries, header_text="13", header_prefix="Level."
+    )
+    # 盖章顺序 = 组内定数降序（SD 13.3 → DX 13.0）：各自拿到自己的成绩
+    assert stub.badges == [99.5, 100.5]

@@ -10,7 +10,7 @@ from typing import Any
 from collections.abc import Callable
 
 from PIL import Image, ImageDraw
-from maimai_py import Song, FCType, FSType, RateType, SongDifficulty
+from maimai_py import Song, FCType, FSType, RateType, SongDifficulty, SongType
 
 from . import table_template
 from .fonts import FONT_NUM, font
@@ -71,6 +71,17 @@ _UNFINISHED_BG = "unfinished_1.png"
 RANK_ACHIEVEMENT_THRESHOLDS = tuple(ACHIEVEMENT_LIST[-6:])
 
 
+def _chart_key(song: Song, diff: SongDifficulty) -> tuple[int, SongType, int]:
+    """谱面成绩匹配键（与 ``combo._chart_key`` 同约定，render 层本地实现免重
+    依赖）：(根 id 或宴 diff_id, 谱面类型, 槽位)。类型键不可省——同曲 SD/DX
+    在根 id 空间同键（渦状銀河 1103：SD Master 14 / DX Master 14+），缺它会把
+    两谱成绩折叠成一格，14+ 完成表 11103 槽错盖 1103 的 SD 成绩（2026-11-29
+    修）。"""
+    if diff.type == SongType.UTAGE:
+        return (diff.diff_id, diff.type, diff.level_index.value)
+    return (song.id, diff.type, diff.level_index.value)
+
+
 def _rate_only(ach: float) -> str:
     """达成率 → 评级键（小写，NB compute_rating(onlyrate=True) 同义）。"""
     return RateType._from_achievement(ach).name.lower()
@@ -126,7 +137,7 @@ def draw_rating_table(
             return None
         im = Image.open(path).convert("RGBA")
     played = {
-        (score.id, score.level_index.value): score
+        (score.id, score.type, score.level_index.value): score
         for score in play_result
         if score.level == level
     }
@@ -158,7 +169,7 @@ def draw_rating_table_cond(
     suffix: str = "完成表",
 ) -> bytes:
     """条件化完成表（条件化收编，karenbot-combo-notes.md §12.2）：调用方
-    提供现算/文件底图，成绩按谱面键集过滤。
+    提供现算/文件底图，成绩按谱面键集（根 id × 谱面类型 × 槽位）过滤。
 
     ``header_text``：标题大字（单等级条件传等级串配 ``header_prefix="Level."``
     ——「Level. xx」整段日文字体口径，2026-10-01；其余传条件 label 串——
@@ -171,11 +182,11 @@ def draw_rating_table_cond(
     :func:`~core.render.table_layout.pack_level_groups` 拆页）下 entries
     为页内子集——统计头与全曲达成徽章按页内口径，页间无交叉盖章。
     """
-    keys = {(song.id, d.level_index.value) for song, d in entries}
+    keys = {_chart_key(song, d) for song, d in entries}
     played = {
-        (score.id, score.level_index.value): score
+        (score.id, score.type, score.level_index.value): score
         for score in play_result
-        if (score.id, score.level_index.value) in keys
+        if (score.id, score.type, score.level_index.value) in keys
     }
     return _draw_rating_core(
         im,
@@ -332,7 +343,7 @@ def _draw_rating_core(
             row, col = divmod(i, LV15_COLS)
             x = LV15_START_X + col * LV15_COL_STEP
             y = LV15_START_Y + row * LV15_ROW_STEP
-            score = played.get((song.id, diff.level_index.value))
+            score = played.get(_chart_key(song, diff))
             if score is None:
                 continue
             if not combo_mode and not sync_mode:
@@ -357,7 +368,7 @@ def _draw_rating_core(
                 start_y=current_y,
                 row_step=RATING_GRID_STEP,
             ):
-                score = played.get((song.id, diff.level_index.value))
+                score = played.get(_chart_key(song, diff))
                 if score is None:
                     continue
                 if combo_mode:
