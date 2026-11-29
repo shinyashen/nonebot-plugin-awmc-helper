@@ -1,0 +1,230 @@
+"""star50（2fRATE）——DX 分数☆驱动的自制 rating（社区 dxscore-tools v3 口径）。
+
+上游 n4f1316/dxscore-tools（本地克隆 ``local/repos/dxscore-tools/``，调研与
+口径定案见 ``local/reference/dxscore-tools-notes.md``）。与官方 DX Rating
+（达成率驱动、b35+15 配额）不同，本体系用でらっくスコア（DX 分数）取得率
+分档驱动：每音符判定给点（CP=3/P=2/G=1，上限=物量×3），衡量全音符精度；
+**无新旧谱配额**，纯 top50 平均。仅参考其算法独立实现——上游程序/设计/名称
+有版权声明，不搬运其代码与素材。
+
+口径定案（2026-11-29，用户逐项拍板）：
+
+- 三档标准：``5star50``（☆5 まで，默认，``star50`` 为其别名）/``6star50``/
+  ``7star50``——超过档位的 ☆ 一律按档位平值计；
+- 希少ボーナス（日服全国 DX 分数排行 top100 达成稀缺加成）不适用：国服无
+  该统计的数据源；
+- 定数用绑定视图口径（国服视图=国服定数，NET=日服定数）；dx_max 由
+  maimai_py ``_get_extended`` 填的 ``level_dx_score``（物量五元组×3）给出；
+- 段位牌统一 circle 主题 DXRating 色阶牌（LEGEND 12 / RAINBOW 11 / PLATINUM
+  10 / GOLD 09 / SILVER 08 / BRONZE 07 / WAKABA 06，每族含 PLUS 共用一号，
+  PLUS 加「+」角标）；金(09)以上牌面右缘贴官方星章表示带内位置
+  （0-25%→★1 … ≥75%→★4，带宽 0.5，LEGEND 封顶 ★4）；
+- 行内 DX 星图标用 0-7 刻度（``stars_of``）：官方素材只有 1-5（游戏口径，
+  ``maimai_py._calcuate_dx_star``），☆6/☆7 由渲染层合成「N⭐」（仅 star50 卡，
+  其余卡面 dx_star 仍为游戏 1-5 口径不变）；
+- dxScore 缺失（None/0）的谱面不参与计算（≠按 0 分摊）、宴谱无 DX 分数天然
+  排除、dxScore 超过物量上限的数据不一致行跳过、不足 50 张也 ÷50。
+"""
+
+from dataclasses import dataclass
+
+from maimai_py import SongType
+
+TOP_N = 50
+"""平均参与张数：不足 50 张也 ÷50（防少量高值虚高，上游同款）。"""
+
+STAR_THRESHOLDS = ((7, 100), (6, 99), (5, 97), (4, 95), (3, 93), (2, 90), (1, 85))
+"""DX 分数取得率(%) → ☆（上到下判定）。<85% 记 0 不参与计算。"""
+
+RATE_DIVISOR = 100
+FRACTION_WEIGHT = 0.5
+MAX_BONUS = 0.1
+"""单曲 rate＝(定数²×☆整数部＋定数²×☆小数部×0.5)÷100＋上限达成 0.1（v3）。"""
+
+RANKS = (
+    ("LEGEND", 12.0),
+    ("RAINBOW PLUS", 11.5),
+    ("RAINBOW", 11.0),
+    ("PLATINUM PLUS", 10.5),
+    ("PLATINUM", 10.0),
+    ("GOLD PLUS", 9.5),
+    ("GOLD", 9.0),
+    ("SILVER PLUS", 8.5),
+    ("SILVER", 8.0),
+    ("BRONZE PLUS", 7.5),
+    ("BRONZE", 7.0),
+    ("WAKABA", float("-inf")),
+)
+"""段位表：☆7まで 基准下缘（min 及以上为该段）。段位判定按显示值四舍五入
+到小数 3 位（上游口径，与显示对齐）。"""
+
+SHIFT = {5: 1.5, 6: 0.5, 7: 0.0}
+"""各档段位阈值相对基准的偏移：☆5 まで 全线 -1.5、☆6 まで -0.5。"""
+
+RANK_BAND_WIDTH = 0.5
+"""段位带宽（0.5 一档）：星档按带内位置四分。"""
+
+RANK_PLATES = {
+    # 段位 → (circle 主题 DXRating 牌相对 mai/pic 路径, 是否加「+」角标)
+    "LEGEND": ("circle/UI_CMN_DXRating_12.png", False),
+    "RAINBOW PLUS": ("circle/UI_CMN_DXRating_11.png", True),
+    "RAINBOW": ("circle/UI_CMN_DXRating_11.png", False),
+    "PLATINUM PLUS": ("circle/UI_CMN_DXRating_10.png", True),
+    "PLATINUM": ("circle/UI_CMN_DXRating_10.png", False),
+    "GOLD PLUS": ("circle/UI_CMN_DXRating_09.png", True),
+    "GOLD": ("circle/UI_CMN_DXRating_09.png", False),
+    "SILVER PLUS": ("circle/UI_CMN_DXRating_08.png", True),
+    "SILVER": ("circle/UI_CMN_DXRating_08.png", False),
+    "BRONZE PLUS": ("circle/UI_CMN_DXRating_07.png", True),
+    "BRONZE": ("circle/UI_CMN_DXRating_07.png", False),
+    "WAKABA": ("circle/UI_CMN_DXRating_06.png", False),
+}
+"""纯色阶梯（12 号仅 circle 目录有，跨主题取图）；09 起（金以上）牌面右缘
+有官方星位，贴 ``UI_CMN_DXRating_Star_NN`` 表示带内位置。"""
+
+CAPS = (5, 6, 7)
+"""三档标准（☆N まで）。5 为默认（``star50`` = ``5star50`` 别名）。"""
+
+
+def stars_of(dx_score: int, dx_max: int) -> int:
+    """取得率 → ☆（0-7 刻度）。整数乘法比较防浮点误差（上游同款）。"""
+    for s, pct in STAR_THRESHOLDS:
+        if dx_score * 100 >= dx_max * pct:
+            return s
+    return 0
+
+
+def tenths_of(dx_score: int, dx_max: int) -> int:
+    """计算用 ☆×10 整数：档内进度 10 段向下取整（☆6 区间 99.48%→64）。"""
+    s = stars_of(dx_score, dx_max)
+    if s == 0:
+        return 0
+    pct = dict(STAR_THRESHOLDS)
+    hi = pct.get(s + 1)
+    if hi is None:  # 最高档（☆7）：无上邻阈值
+        return s * 10
+    lo = pct[s]
+    return s * 10 + (dx_score * 100 - dx_max * lo) * 10 // (dx_max * (hi - lo))
+
+
+def rate_of(const: float, tenths: int, cap: int) -> float:
+    """单曲 rate＝(定数²×整数部＋定数²×小数部×0.5)÷100＋上限达成 0.1。
+
+    ``tenths`` 超过档位上限（cap×10）先截断——cap5/cap6 的「☆7 一律按平值」
+    就发生在这一步。
+    """
+    t = min(tenths, cap * 10)
+    whole, frac = divmod(t, 10)
+    v = (
+        const * const * whole + const * const * (frac / 10) * FRACTION_WEIGHT
+    ) / RATE_DIVISOR
+    return v + (MAX_BONUS if t >= cap * 10 else 0)
+
+
+def rank_of(rating: float, cap: int) -> tuple[str, float]:
+    """(段名, 段位带下缘)。判定用显示值（四舍五入到小数 3 位，上游口径）。"""
+    v = round(rating * 1000) / 1000
+    for name, mn in RANKS:
+        if v >= mn - SHIFT[cap]:
+            return name, mn - SHIFT[cap]
+    return "WAKABA", float("-inf")
+
+
+def star_tier_of(rating: float, band_min: float) -> int:
+    """段位带内位置 → 星档 1-4（0-25%→★1 … ≥75%→★4；LEGEND 顶端开放，
+    超带宽一律钳 ★4）。"""
+    frac = max(0.0, min((rating - band_min) / RANK_BAND_WIDTH, 0.999))
+    return 1 + int(frac / 0.25)
+
+
+@dataclass
+class Star50Result:
+    """单档 star50 计算结果（``top`` 为入选 ScoreExtend，原行对象）。"""
+
+    cap: int
+    rating: float
+    rank: str
+    band_min: float
+    top: list
+
+
+def compute_star50(scores, cap: int) -> Star50Result:
+    """全量成绩行 → 单档 star50（top ``TOP_N`` 平均，不足也 ÷ ``TOP_N``）。
+
+    参与条件：非宴谱、dxScore 非空非零、物量上限非零、dxScore ≤ 上限
+    （数据不一致行跳过，上游 cn_test 同款）、定数非空。返回行按 rate 降序。
+    """
+    if cap not in SHIFT:
+        raise ValueError(f"未知 star50 档位：{cap}")
+    values = []
+    for s in scores:
+        if s.type == SongType.UTAGE:
+            continue
+        if not s.dx_score or not s.level_dx_score or s.level_value is None:
+            continue
+        if s.dx_score > s.level_dx_score:
+            continue
+        values.append(
+            (rate_of(s.level_value, tenths_of(s.dx_score, s.level_dx_score), cap), s)
+        )
+    values.sort(key=lambda pair: -pair[0])
+    top_pairs = values[:TOP_N]
+    rating = sum(v for v, _ in top_pairs) / TOP_N
+    rank, band_min = rank_of(rating, cap)
+    return Star50Result(
+        cap=cap,
+        rating=rating,
+        rank=rank,
+        band_min=band_min,
+        top=[s for _, s in top_pairs],
+    )
+
+
+async def star50_card(
+    scores,
+    cap: int,
+    *,
+    player_name: str,
+    player=None,
+    qqid: int | None = None,
+    service: str | None = None,
+    theme: str,
+) -> bytes:
+    """star50 大图装配（业务编排；渲染纯绘制在 ``render.best50``）。
+
+    三档同算（头部主数字=``cap`` 档，称号条=另两档）；入选行的 DX 星改写为
+    0-7 刻度（``stars_of``）供 6★/7★ 合成图标——行对象为本次抓取的临时
+    数据，不改全局口径（其余卡面 dx_star 仍为游戏 1-5）。
+    """
+    from .render.best50 import star50_bytes
+
+    results = {c: compute_star50(scores, c) for c in SHIFT}
+    res = results[cap]
+    for s in res.top:
+        if s.dx_score and s.level_dx_score:
+            s.dx_star = stars_of(s.dx_score, s.level_dx_score) or None
+    rate_map = {
+        id(s): rate_of(s.level_value, tenths_of(s.dx_score, s.level_dx_score), cap)
+        for s in res.top
+    }
+    label = f"☆6まで {results[6].rating:.2f} + ☆7まで {results[7].rating:.2f}"
+    return await star50_bytes(
+        player_name,
+        res.top,
+        star_meta=StarMeta(rating=res.rating, rank=res.rank, band_min=res.band_min),
+        label=label,
+        player=player,
+        qqid=qqid,
+        service=service,
+        theme=theme,
+        sub_of=lambda s: f"{s.level_value:.1f} -> {rate_map[id(s)]:.2f}",
+    )
+
+
+@dataclass
+class StarMeta:
+    """star50 头部段位牌渲染元数据（渲染层只消费这三个值）。"""
+
+    rating: float
+    rank: str
+    band_min: float
