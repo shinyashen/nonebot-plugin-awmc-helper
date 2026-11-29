@@ -3,7 +3,7 @@
 import asyncio
 
 import pytest
-from mocks import requires_assets
+from mocks import requires_assets, sample_songs
 from nonebug import App
 
 BASE_DF = "https://www.diving-fish.com/api/maimaidxprober"
@@ -511,6 +511,81 @@ async def test_minfo_unplayed_hint(app: App, db, songs, monkeypatch):
 
     monkeypatch.setattr(score_service, "get_minfo", fake_minfo)
     await _assert_reply(app, score_query.minfo, "minfo 199", "尚未游玩过该曲目")
+
+
+def _numeric_title_song():
+    """纯数字曲名样例：39（根 id 146）——真实曲（id/曲名/曲师取实测），
+    样例库未收录故构造补位；谱面按合理值给 SD+DX 双组（真实 39 同为双谱）。"""
+    from mocks import make_diff, make_song
+    from maimai_py import Genre, SongType, LevelIndex
+
+    return make_song(
+        146,
+        "39",
+        artist="sasakure.UK x DECO*27",
+        genre=Genre.niconicoボーカロイド,
+        version=12000,
+        diffs=[
+            make_diff(
+                type=SongType.STANDARD,
+                level_index=LevelIndex.MASTER,
+                level="9",
+                level_value=9.6,
+                version=12000,
+            ),
+            make_diff(
+                type=SongType.DX,
+                level_index=LevelIndex.MASTER,
+                level="10",
+                level_value=10.7,
+                version=12000,
+            ),
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_minfo_numeric_title_falls_back_to_name(app: App, db, songs, monkeypatch):
+    """纯数字输入未命中 id 空间时回退名称链（纯数字曲名 39，2026-11-29）。
+
+    minfo 39：根 id 空间无 39 号曲，旧逻辑直接「未找到ID」终止；现回退
+    标题匹配命中 39（146）——双谱曲整曲未玩过 → 既有「尚未游玩」文案。
+    """
+    from mocks import seed_service
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    await seed_service(song_service, [*sample_songs(), _numeric_title_song()])
+
+    async def fake_minfo(song, binding, song_type=None, notify_slow=None):
+        return None
+
+    monkeypatch.setattr(score_service, "get_minfo", fake_minfo)
+    await _assert_reply(app, score_query.minfo, "minfo 39", "尚未游玩过该曲目")
+
+
+@pytest.mark.asyncio
+async def test_ginfo_numeric_title_falls_back_to_name(app: App, db, songs):
+    """ginfo 39 同款名称回退：紫谱缺省（ginfo 既有口径）下命中 39 的谱面，
+    无游玩统计 → 暂无统计文案（旧逻辑此输入直接「未找到ID」终止）。"""
+    from mocks import seed_service
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    await seed_service(song_service, [*sample_songs(), _numeric_title_song()])
+    expected = Message(
+        [
+            MessageSegment.at(12345678),
+            MessageSegment.text(" 该谱面暂无游玩统计（新谱样本不足或曲线数据未加载）"),
+        ]
+    )
+    await _send_image_reply(
+        app, score_query.ginfo, "ginfo 39", expected, with_session=False
+    )
 
 
 @requires_assets

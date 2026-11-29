@@ -36,7 +36,6 @@ from ...core.utils import (
     slow_notice,
     handle_errors,
     player_display_name,
-    song_not_found_text,
 )
 from ...core.render import info as info_render
 from ...core.render import stats as stats_render
@@ -91,15 +90,16 @@ async def _resolve_song(key: str):
         # （提示语引导输入 6 位 id，却渲染宿主曲统计卡的矛盾收口）；
         # 其余获得日服兜底（JP-only 曲不再直接「未找到」）
         hit = await song_service.resolve_raw_chart(int(key))
-        if hit is None:
-            await UniMessage.text(f" {song_not_found_text(key)}").finish(at_sender=True)
-        song, _prefer, jp, utage_diff = hit
-        if utage_diff is not None:
-            await UniMessage.text(" 宴谱没有游玩统计").finish(at_sender=True)
-        if jp:
-            # JP-only 曲封面不在本地素材包：与查歌卡同口径在线兜底落盘
-            await jp_cover.get_cover_path(song.id)
-        return song
+        if hit is not None:
+            song, _prefer, jp, utage_diff = hit
+            if utage_diff is not None:
+                await UniMessage.text(" 宴谱没有游玩统计").finish(at_sender=True)
+            if jp:
+                # JP-only 曲封面不在本地素材包：与查歌卡同口径在线兜底落盘
+                await jp_cover.get_cover_path(song.id)
+            return song
+        # 数字未命中不终止：id 空间无此号时回退名称链（纯数字曲名 39，
+        # 2026-11-29）——与谱面预览 _resolve_normal_entry 同款双轨
     songs = await song_service.by_alias(key)
     if len(songs) == 1:
         return songs[0]
@@ -128,7 +128,8 @@ async def _minfo_entries(key: str, scope: Scope) -> "list[ChartEntry]":
     数字 id 按其形状定类型（≤4 位 SD、5 位 DX）；名称命中 SD/DX 双条目时不猜
     主类型（交调用方列出 id 让用户指定，与「是什么歌」同格式同语义，对齐
     Hoshino 基准 info 的多 id 分支）；带谱面前缀（dx/标准/标）时条目收敛到该
-    类型。未命中时直接以文案终止。
+    类型。数字 id 未命中时不终止——回退名称链（纯数字曲名 39，2026-11-29）；
+    名称也未命中时才以文案终止。
     """
     if key.isdigit():
         raw_id = int(key)
@@ -137,9 +138,9 @@ async def _minfo_entries(key: str, scope: Scope) -> "list[ChartEntry]":
             if scope == "jp"
             else await song_service.by_id(raw_id)
         )
-        if song is None:
-            await UniMessage.text(f" {song_not_found_text(key)}").finish(at_sender=True)
-        return [(raw_id, song, prefer_type_from_raw_id(raw_id))]
+        if song is not None:
+            return [(raw_id, song, prefer_type_from_raw_id(raw_id))]
+        # 数字未命中不终止：回退名称链（id 空间无此号 ≠ 没有这首曲）
     entries = await song_service.entries_for_name(
         key, scope=scope, cn_title=scope == "cn"
     )
