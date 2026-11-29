@@ -1306,7 +1306,7 @@ async def test_song_service_pending_wrappers(db):
 
 _FANTASIA_TITLE = "魔法仕掛けのファンタジア"
 
-_FANTASIA_OT_OGE = {
+_FANTASIA_MUSIC_EX = {
     "sort": "1041",
     "title": _FANTASIA_TITLE,
     "title_kana": "マホウシカケノフアンタシア",
@@ -1367,7 +1367,7 @@ _FANTASIA_LXNS = {
 
 def _fantasia_variants(song_id: int, title: str) -> tuple[dict, dict]:
     """同形态构造变体（复活/旧版本甄别用例）。"""
-    otoge = {**copy.deepcopy(_FANTASIA_OT_OGE), "title": title}
+    otoge = {**copy.deepcopy(_FANTASIA_MUSIC_EX), "title": title}
     lxns = {**copy.deepcopy(_FANTASIA_LXNS), "id": song_id, "title": title}
     return otoge, lxns
 
@@ -1381,7 +1381,7 @@ async def test_otoge_completion_enters_jp_view(db):
 
     payloads = full_payloads()
     payloads["lxns"]["songs"].append(copy.deepcopy(_FANTASIA_LXNS))
-    payloads["otoge_db"].append(copy.deepcopy(_FANTASIA_OT_OGE))
+    payloads["otoge_db"].append(copy.deepcopy(_FANTASIA_MUSIC_EX))
     await songdb.rebuild(payloads)
     state = await songdb.State.load()
     group = state.groups[(2025, "dx")]
@@ -1453,7 +1453,7 @@ async def test_otoge_completion_yields_to_maimaiinfo(db):
 
     payloads = full_payloads()
     payloads["lxns"]["songs"].append(copy.deepcopy(_FANTASIA_LXNS))
-    payloads["otoge_db"].append(copy.deepcopy(_FANTASIA_OT_OGE))
+    payloads["otoge_db"].append(copy.deepcopy(_FANTASIA_MUSIC_EX))
     payloads["maimaiinfo"]["12025"] = {
         "id": "12025",
         "title": _FANTASIA_TITLE,
@@ -1505,7 +1505,7 @@ async def test_otoge_completion_no_refresh_on_existing_jp_point(db):
 
     payloads = full_payloads()
     payloads["lxns"]["songs"].append(copy.deepcopy(_FANTASIA_LXNS))
-    payloads["otoge_db"].append(copy.deepcopy(_FANTASIA_OT_OGE))
+    payloads["otoge_db"].append(copy.deepcopy(_FANTASIA_MUSIC_EX))
     await songdb.rebuild(payloads)
     state = await songdb.State.load()
     assert state.history_of(2025, "dx", 3) == [(27000, 14.8)]
