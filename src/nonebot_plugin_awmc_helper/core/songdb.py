@@ -25,7 +25,7 @@ from dataclasses import field, dataclass
 
 from nonebot import logger
 from sqlmodel import col, delete, select
-from maimai_py import Version, current_version
+from maimai_py import Version, current_version, current_version_jp
 from maimai_py.enums import (
     Genre,
     SongType,
@@ -398,6 +398,9 @@ class OtogeData:
     by_title: dict[str, list[dict]] = field(default_factory=dict)
     live_titles: set[str] = field(default_factory=set)
     deleted_titles: set[str] = field(default_factory=set)  # 下架记录 ∖ 现役列表
+    ever_deleted_titles: set[str] = field(
+        default_factory=set
+    )  # 原始下架记录（含已复活）
 
 
 # otoge-db catcode → maimai_py Genre 值（＆/连写差异归一）
@@ -413,15 +416,18 @@ OTOGE_CATCODE_TO_GENRE: dict[str, str] = {
 
 
 def parse_otoge(music_ex: list[dict], deleted: list[dict]) -> OtogeData:
-    """otoge-db → 标题索引；「当前下架集」= 下架记录 ∖ 现役列表（§2.17）。"""
+    """otoge-db → 标题索引；「当前下架集」= 下架记录 ∖ 现役列表（§2.17）。
+
+    ``ever_deleted_titles`` 保留原始下架记录（不减现役列表）：现役列表里的
+    命中即「曾经下架、现已复活」，供先发补齐的复活甄别（§7.5-C）。
+    """
     data = OtogeData()
     for item in music_ex:
         key = norm_title(item.get("title", ""))
         data.by_title.setdefault(key, []).append(item)
         data.live_titles.add(key)
-    data.deleted_titles = {
-        norm_title(x.get("title", "")) for x in deleted
-    } - data.live_titles
+    data.ever_deleted_titles = {norm_title(x.get("title", "")) for x in deleted}
+    data.deleted_titles = data.ever_deleted_titles - data.live_titles
     return data
 
 
@@ -930,6 +936,17 @@ def _otoge_match_title(title: str, otoge: OtogeData) -> list[dict]:
 _OTOLEVEL_IDS = {"bas": 0, "adv": 1, "exp": 2, "mas": 3, "rem": 4}
 
 
+def _otoge_kind(item: dict) -> tuple[str, str]:
+    """otoge 条目谱面族判定：带 ``dx_lev_*`` 字段 = DX 族，否则 SD 族。
+
+    返回 ``(kind, 字段前缀)``；宴会場条目只有 ``lev_utage_*``、无 sd/dx 族
+    字段，调用方需先排除（误判成 SD 会写坏组级 version）。
+    """
+    if any(k.startswith("dx_lev") for k in item):
+        return "dx", "dx_lev"
+    return "sd", "lev"
+
+
 def _fill_row_from_otoge(state: State, song_id: int, item: dict) -> None:
     """otoge-db 直接充实规范表已有行（maimaiinfo 未收录、外部源先建行的曲）。
 
@@ -944,8 +961,7 @@ def _fill_row_from_otoge(state: State, song_id: int, item: dict) -> None:
     row.bpm = row.bpm or str(item.get("bpm") or "")
     if not row.genre:
         row.genre = OTOGE_CATCODE_TO_GENRE.get(item.get("catcode") or "") or ""
-    kind = "dx" if any(k.startswith("dx_lev") for k in item) else "sd"
-    prefix = "dx_lev" if kind == "dx" else "lev"
+    kind, prefix = _otoge_kind(item)
     group = state.group(song_id, kind)
     if group.date is None:
         group.date = _otoge_date(kind, [item])
@@ -970,6 +986,80 @@ def _fill_row_from_otoge(state: State, song_id: int, item: dict) -> None:
                 _safe_int(item.get(f"{prefix}_{suffix}_notes_touch")) or 0,
                 _safe_int(item.get(f"{prefix}_{suffix}_notes_break")) or 0,
             ),
+        )
+
+
+def _complete_jp_entry(
+    state: State, song_id: int, item: dict, otoge: OtogeData
+) -> None:
+    """otoge 先发补齐日服视图准入（maimaiinfo 滞后窗口，2026-11-30 定案）。
+
+    日服**最新版本**新曲不依赖 maimaiinfo：新歌 dschange 历史本就是登场版本
+    单点（MAGiCAL 曲实测逐谱面仅一项），otoge ``version``（上架事件批次码）
+    与 ``*_i``（当前定数）即完整日服数据——标题 join 命中已有行（落雪同步
+    先行或外部源先建）时补组级 version 与定数单行，使曲进入 JP 视图。
+
+    与 MuNET 批次通道（core/ext/munet.py）分工：该通道只建「表外新曲」与
+    「表内缺组」，行和组都由国侧先建（落雪同步先行）的曲它永远不会碰——
+    本函数正是补这个盲区。MuNET 已写的单点历史不刷新：其定数取自机台常数
+    （快照合并会对末值原位校正），若此处再按 otoge ``*_i``（社区表，实测滞
+    后于机台）刷新会互相震荡，故既有 JP 形态一律不动。
+
+    两种形态仍等 maimaiinfo 真历史，不合成：**复活曲**（原始下架记录在案，
+    真实历史跨代多变点，单点合成会抹史）与**旧版本曲**（maimaiinfo 覆盖域，
+    缺失属其自身缺口）。版本与历史锚均对齐**版本基码**（align_version_code，
+    与 maimaiinfo 版本名粒度一致）；基码超出 maimai_py 枚举（maimai_py 未跟
+    上新版本）同样跳过。maimaiinfo 跟进后 apply_jp 的 set_history 真历史整
+    行替换无缝衔接；CN 侧定数推导走 cn_level_value 既有回落「区间无值取首
+    值（同步上线的曲）」，落雪 CN 基线单行被替换后不回归。
+
+    防线：仅消费官方 otoge-db（SEGA CI 抓取，无自制谱——union 类社区源的
+    ``Mai2Link自制谱`` 甄别要求见 godserver-notes §5.3）；宴会場条目无
+    sd/dx 族字段，直接排除。
+    """
+    if otoge is None:
+        return
+    if norm_title(item.get("title", "")) in otoge.ever_deleted_titles:
+        return  # 复活曲：单点合成会抹掉跨代真历史
+    raw_version = _safe_int(item.get("version"))
+    current_base = current_version_jp.value
+    if raw_version is None or not current_base <= raw_version < current_base + 500:
+        return  # 旧版本曲 / 基码超出枚举（maimai_py 未跟上）：等 maimaiinfo
+    kind, prefix = _otoge_kind(item)
+    if not any(k.startswith(f"{prefix}_bas") for k in item):
+        return  # 宴会場条目（无 sd/dx 族字段）：组级 version 不适用
+    version = align_version_code(raw_version) or current_base
+    group = state.group(song_id, kind)
+    filled = False
+    if group.version is None:
+        group.version = version
+        filled = True
+    # 逐谱面定数单行（otoge *_i）：只写两种形态——空历史直写；落雪 CN 基线
+    # 单行整行替换为 JP 单点（CN 推导回落首值）。其余形态（MuNET/外部源已写
+    # 的单点、多变点真历史）一律不动，理由见 docstring
+    for suffix, level_id in _OTOLEVEL_IDS.items():
+        if kind == "dx" and suffix == "rem":
+            continue
+        raw_value = item.get(f"{prefix}_{suffix}_i")
+        try:
+            value = float(raw_value) if raw_value is not None else None
+        except (TypeError, ValueError):
+            value = None
+        if value is None:
+            continue
+        points = state.history_of(song_id, kind, level_id)
+        if len(points) == 1 and not (
+            group.version_cn is not None and points[0][0] == group.version_cn
+        ):
+            continue  # 已有 JP 形态单点（MuNET 等）→ 不动，防快照校正震荡
+        if len(points) > 1:
+            continue  # 多变点真历史 → 不动
+        state.set_history(song_id, kind, level_id, [(version, value)])
+        filled = True
+    if filled:
+        logger.info(
+            f"songdb: 「{state.songs[song_id].title}」otoge 先发补齐 JP 视图"
+            f"（version={version}，maimaiinfo 滞后窗口）"
         )
 
 
@@ -1371,34 +1461,6 @@ async def rebuild(
         # otoge 在场只跑这一遍：apply_jp(jp, otoge) 完全包含 apply_jp(jp, None)
         # 的工作（otoge 匹配均有守卫），先跑无 otoge 版是纯重复
         apply_jp(state, jp, otoge)
-        # otoge 独有的无 id 条目（宴轮换快照为主）→ 暂存待归并（§7.5-A）；
-        # 已知标题须含谱面自身标题（宴条目标题 ≠ 基曲标题）
-        known_titles = set()
-        for e in jp.values():
-            if e.title:
-                known_titles.add(norm_title(e.title))
-            for charts in e.charts.values():
-                for c in charts.values():
-                    if c.title:
-                        known_titles.add(norm_title(c.title))
-        # 外部源已建行但 maimaiinfo 未收录（先发数据）：title join 直接充实，
-        # 不进暂存——暂存只收规范表尚无行的条目（§7.5-A 宴快照为主）
-        state_titles: dict[str, int] = {}
-        for row in state.songs.values():
-            if row.title:
-                state_titles.setdefault(norm_title(row.title), row.id)
-        for item in payloads["otoge_db"]:
-            title = item.get("title", "")
-            if not title:
-                continue
-            key = norm_title(title)
-            if key in known_titles:
-                continue
-            song_id = state_titles.get(key)
-            if song_id is None:
-                await upsert_pending("otoge-db", f"title:{title}", "missing_id", item)
-            else:
-                _fill_row_from_otoge(state, song_id, item)
     elif jp:
         apply_jp(state, jp, None)
     cn_known: set[tuple[int, str]] | None = None
@@ -1421,6 +1483,37 @@ async def rebuild(
             }
             cn_known |= _df_known_kinds(df)
         apply_cn(state, cn, df)
+    # otoge 独有 title-join（先发充实 + JP 视图准入补齐）：跑在 apply_cn 之后
+    # ——落雪同步先行曲（maimaiinfo 滞后窗口）的行本轮已建，补齐单遍收敛；
+    # 不进暂存的形态 = 规范表已有行（外部源先建行/落雪先行），暂存只收尚无行
+    # 的条目（§7.5-A，宴轮换快照为主）。已知标题须含谱面自身标题（宴条目标题
+    # ≠ 基曲标题）
+    if otoge is not None:
+        known_titles: set[str] = set()
+        for e in jp.values():
+            if e.title:
+                known_titles.add(norm_title(e.title))
+            for charts in e.charts.values():
+                for c in charts.values():
+                    if c.title:
+                        known_titles.add(norm_title(c.title))
+        state_titles: dict[str, int] = {}
+        for row in state.songs.values():
+            if row.title:
+                state_titles.setdefault(norm_title(row.title), row.id)
+        for item in payloads["otoge_db"]:
+            title = item.get("title", "")
+            if not title:
+                continue
+            key = norm_title(title)
+            if key in known_titles:
+                continue
+            song_id = state_titles.get(key)
+            if song_id is None:
+                await upsert_pending("otoge-db", f"title:{title}", "missing_id", item)
+            else:
+                _fill_row_from_otoge(state, song_id, item)
+                _complete_jp_entry(state, song_id, item, otoge)
     removed_ids = apply_missing(
         state,
         cn_known=cn_known,

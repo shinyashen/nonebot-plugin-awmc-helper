@@ -4,6 +4,7 @@
 外部源合并机制类用例的临时文档为构造 fixture（测机制不测数据，已注明）。
 """
 
+import copy
 import json
 
 import pytest
@@ -1293,3 +1294,224 @@ async def test_song_service_pending_wrappers(db):
     assert len(await song_service.pending_by_title_fuzzy("物語")) == 1
     assert len(await song_service.pending_by_level_value(13.0, 14.0)) == 1
     assert await song_service.pending_by_title_fuzzy("没有的歌") == []
+
+
+# ---------------------------------------------------------------------------
+# otoge 先发补齐 JP 视图（2026-11-30 定案）：日服最新版本新曲不依赖 maimaiinfo。
+# 取材原型 = 魔法仕掛けのファンタジア 12025（2026-10-29 日服 MAGiCAL 27004 批次
+# 上线、CN 在 PRiSM PLUS 世代同步——落雪实测在列、maimaiinfo 停更未收录的真实
+# 形态）。otoge 侧为真实现役条目（music-ex 2026-11-27 批次逐字）；落雪侧按真实
+# 曲目合理构造（未入裁剪快照，定数与 otoge/官方一致）。
+# ---------------------------------------------------------------------------
+
+_FANTASIA_TITLE = "魔法仕掛けのファンタジア"
+
+_FANTASIA_OT_OGE = {
+    "sort": "1041",
+    "title": _FANTASIA_TITLE,
+    "title_kana": "マホウシカケノフアンタシア",
+    "artist": "igel",
+    "catcode": "maimai",
+    "version": "27004",
+    "bpm": "280",
+    "image_url": "46b18f69a1d0d331.png",
+    "release": "261029",
+    "dx_lev_bas": "5",
+    "dx_lev_adv": "8",
+    "dx_lev_exp": "12",
+    "dx_lev_mas": "14+",
+    "dx_lev_bas_i": "5.0",
+    "dx_lev_adv_i": "8.0",
+    "dx_lev_exp_i": "12.2",
+    "dx_lev_mas_i": "14.8",
+    "dx_lev_exp_designer": "アマリリス",
+    "dx_lev_mas_designer": "lynx magical symphony",
+    "dx_lev_mas_notes_tap": "620",
+    "dx_lev_mas_notes_hold": "97",
+    "dx_lev_mas_notes_slide": "87",
+    "dx_lev_mas_notes_touch": "105",
+    "dx_lev_mas_notes_break": "146",
+}
+
+_FANTASIA_LXNS = {
+    "id": 12025,
+    "title": _FANTASIA_TITLE,
+    "artist": "igel",
+    "genre": "maimai",
+    "bpm": 280,
+    "version": 25500,
+    "difficulties": {
+        "standard": [],
+        "dx": [
+            {
+                "type": "dx",
+                "difficulty": i,
+                "level": lv,
+                "level_value": val,
+                "note_designer": designer,
+                "version": 25500,
+            }
+            for i, (lv, val, designer) in enumerate(
+                [
+                    ("5", 5.0, ""),
+                    ("8", 8.0, ""),
+                    ("12", 12.2, "アマリリス"),
+                    ("14+", 14.8, "lynx magical symphony"),
+                ]
+            )
+        ],
+        "utage": [],
+    },
+}
+
+
+def _fantasia_variants(song_id: int, title: str) -> tuple[dict, dict]:
+    """同形态构造变体（复活/旧版本甄别用例）。"""
+    otoge = {**copy.deepcopy(_FANTASIA_OT_OGE), "title": title}
+    lxns = {**copy.deepcopy(_FANTASIA_LXNS), "id": song_id, "title": title}
+    return otoge, lxns
+
+
+@pytest.mark.asyncio
+async def test_otoge_completion_enters_jp_view(db):
+    """otoge 先发补齐：maimaiinfo 滞后窗口内的落雪同步先行曲（12025 形态）
+    以 otoge 版本/定数单行进入 JP 视图；落雪 CN 基线单行整行替换为 JP 单点，
+    CN 定数推导回落首值（同步上线曲口径）不回归。"""
+    from nonebot_plugin_awmc_helper.core import songdb
+
+    payloads = full_payloads()
+    payloads["lxns"]["songs"].append(copy.deepcopy(_FANTASIA_LXNS))
+    payloads["otoge_db"].append(copy.deepcopy(_FANTASIA_OT_OGE))
+    await songdb.rebuild(payloads)
+    state = await songdb.State.load()
+    group = state.groups[(2025, "dx")]
+    # 批次码 27004 对齐版本基码（与 maimaiinfo 版本名粒度一致）
+    assert group.version == 27000
+    assert group.version_cn == 25500
+    assert group.date == 261029
+    # 落雪 CN 基线单行被整行替换为 JP 单点
+    assert state.history_of(2025, "dx", 3) == [(27000, 14.8)]
+    # JP 视图收录且定数/标级（由定数推导）/谱师齐备
+    song = songdb.build_song(state, 2025, "jp")
+    assert song is not None
+    mas = next(d for d in song.get_difficulties() if d.level_value == 14.8)
+    assert mas.level == "14+"
+    assert mas.version == 27000
+    assert mas.note_designer == "lynx magical symphony"
+    # CN 视图定数不回归（区间无值回落首值 = 同一单点）
+    cn_song = songdb.build_song(state, 2025, "cn")
+    assert cn_song is not None
+    assert cn_song.difficulties.dx[3].level_value == 14.8
+
+
+@pytest.mark.asyncio
+async def test_otoge_completion_skips_revived_song(db):
+    """复活曲（原始下架记录在案）不合成：真实历史跨代多变点，等 maimaiinfo；
+    落雪 CN 基线单行保留原样。"""
+    from nonebot_plugin_awmc_helper.core import songdb
+
+    otoge, lxns = _fantasia_variants(12026, "（构造）复活样例曲")
+    payloads = full_payloads()
+    payloads["lxns"]["songs"].append(lxns)
+    payloads["otoge_db"].append(otoge)
+    payloads["otoge_deleted"].append(
+        {"title": "（构造）复活样例曲", "deleted_date": "20250101"}
+    )
+    await songdb.rebuild(payloads)
+    state = await songdb.State.load()
+    group = state.groups[(2026, "dx")]
+    assert group.version is None
+    assert state.history_of(2026, "dx", 3) == [(25500, 14.8)]
+    assert songdb.build_song(state, 2026, "jp") is None
+    # CN 视图不受影响
+    assert songdb.build_song(state, 2026, "cn") is not None
+
+
+@pytest.mark.asyncio
+async def test_otoge_completion_skips_old_version(db):
+    """旧版本曲（版本基码低于日服最新版本）不合成：maimaiinfo 覆盖域，
+    缺失属其自身缺口。"""
+    from nonebot_plugin_awmc_helper.core import songdb
+
+    otoge, lxns = _fantasia_variants(12027, "（构造）旧版本样例曲")
+    otoge["version"] = "26512"  # CiRCLE PLUS 代内批次码
+    payloads = full_payloads()
+    payloads["lxns"]["songs"].append(lxns)
+    payloads["otoge_db"].append(otoge)
+    await songdb.rebuild(payloads)
+    state = await songdb.State.load()
+    assert state.groups[(2027, "dx")].version is None
+    assert state.history_of(2027, "dx", 3) == [(25500, 14.8)]
+    assert songdb.build_song(state, 2027, "jp") is None
+
+
+@pytest.mark.asyncio
+async def test_otoge_completion_yields_to_maimaiinfo(db):
+    """maimaiinfo 跟进后真历史整行替换 otoge 先发单点（MASTER 值取 14.9 ≠
+    otoge 14.8 以证明来源）；otoge title-join 不再介入（known_titles 命中）。"""
+    from nonebot_plugin_awmc_helper.core import songdb
+
+    payloads = full_payloads()
+    payloads["lxns"]["songs"].append(copy.deepcopy(_FANTASIA_LXNS))
+    payloads["otoge_db"].append(copy.deepcopy(_FANTASIA_OT_OGE))
+    payloads["maimaiinfo"]["12025"] = {
+        "id": "12025",
+        "title": _FANTASIA_TITLE,
+        "type": "DX",
+        "ds": [5.0, 8.0, 12.2, 14.9],
+        "level": ["5", "8", "12", "14+"],
+        "cids": [1, 1, 1, 1],
+        "charts": [
+            {"notes": [164, 15, 8, 15, 4], "charter": "-"},
+            {"notes": [248, 8, 18, 15, 2], "charter": "-"},
+            {"notes": [477, 50, 50, 4, 36], "charter": "アマリリス"},
+            {"notes": [620, 97, 87, 105, 146], "charter": "lynx magical symphony"},
+        ],
+        "basic_info": {
+            "title": _FANTASIA_TITLE,
+            "artist": "igel",
+            "genre": "maimai",
+            "bpm": "280",
+            "release_date": "20261029",
+            "from": "maimai でらっくす MAGiCAL",
+            "is_new": True,
+        },
+    }
+    payloads["dschange"]["12025"] = {
+        "id": "12025",
+        "name": _FANTASIA_TITLE,
+        "ds": [
+            {"maimai でらっくす MAGiCAL": 5.0},
+            {"maimai でらっくす MAGiCAL": 8.0},
+            {"maimai でらっくす MAGiCAL": 12.2},
+            {"maimai でらっくす MAGiCAL": 14.9},
+        ],
+    }
+    await songdb.rebuild(payloads)
+    state = await songdb.State.load()
+    assert state.history_of(2025, "dx", 3) == [(27000, 14.9)]
+    assert state.groups[(2025, "dx")].version == 27000
+    song = songdb.build_song(state, 2025, "jp")
+    assert song is not None
+    mas = next(d for d in song.get_difficulties() if d.level_value == 14.9)
+    assert mas.level == "14+"
+
+
+@pytest.mark.asyncio
+async def test_otoge_completion_no_refresh_on_existing_jp_point(db):
+    """既有 JP 形态单点（模拟 MuNET 快照合并的原位机台校正）不被合成冲回
+    otoge 社区表值——防两者互相震荡（otoge *_i 实测滞后于机台常数）。"""
+    from nonebot_plugin_awmc_helper.core import songdb
+
+    payloads = full_payloads()
+    payloads["lxns"]["songs"].append(copy.deepcopy(_FANTASIA_LXNS))
+    payloads["otoge_db"].append(copy.deepcopy(_FANTASIA_OT_OGE))
+    await songdb.rebuild(payloads)
+    state = await songdb.State.load()
+    assert state.history_of(2025, "dx", 3) == [(27000, 14.8)]
+    # 模拟 MuNET 快照合并的原位校正（机台定数 14.9 ≠ otoge 14.8）
+    state.levels[(2025, "dx", 3)] = [(27000, 14.9)]
+    await state.save()
+    await songdb.rebuild(payloads)  # 同 payloads 的下一轮重建
+    state = await songdb.State.load()
+    assert state.history_of(2025, "dx", 3) == [(27000, 14.9)]
