@@ -8,6 +8,7 @@ from nonebot.adapters import Event, Message
 from nonebot_plugin_uninfo import Session, UniSession
 from nonebot_plugin_alconna.uniseg import UniMessage
 
+from ...core import star_rate
 from .render import _ginfo_image
 from ...constants import DEFAULT_THEME, UTAGE_ID_BASE, COLOR_TO_LEVEL_INDEX
 from ...core.help import CommandSpec, help_registry
@@ -70,6 +71,15 @@ b40max = on_command(
     block=True,
 )
 ap50 = on_command("ap50", aliases={"AP50"}, block=True)
+# star50 系（DX 分数☆驱动自制 rating，core.star_rate）：priority 1 精确命中
+# 压住 combo50 松匹配（star50/5star50 等不会被当条件串吸收，b50max 同机制）
+star5_cmd = on_command(
+    "5star50",
+    aliases={"5STAR50", "5Star50", "star50", "Star50", "STAR50"},
+    block=True,
+)
+star6_cmd = on_command("6star50", aliases={"6STAR50", "6Star50"}, block=True)
+star7_cmd = on_command("7star50", aliases={"7STAR50", "7Star50"}, block=True)
 # 条件组合查询（辉50/紫谱50/神50/dx2024b40 类）：`^(.+?)(40|50)$` 松匹配，
 # 「b40」的 b 由 tokenizer 未识别残片跳过自然吸收（nb40=牛逼、dx2024b40=回到
 # 过去，零歧义）；priority 必须低于全部既有指令（b50/13fc完成表 等先命中即
@@ -285,6 +295,69 @@ async def _(
     """
     # ap50 无谱师语境，无需 ensure_designer_rules
     await _combo_query(parse_combo("ap"), binding, OutputKind.B50)
+
+
+@star5_cmd.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    binding: UserBinding = SessionQueryBinding(
+        unbound_hint="对方尚未绑定查分器，无法代查"
+    ),
+    message: Message = CommandArg(),
+):
+    await _star_query(5, binding, message.extract_plain_text().strip())
+
+
+@star6_cmd.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    binding: UserBinding = SessionQueryBinding(
+        unbound_hint="对方尚未绑定查分器，无法代查"
+    ),
+    message: Message = CommandArg(),
+):
+    await _star_query(6, binding, message.extract_plain_text().strip())
+
+
+@star7_cmd.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    binding: UserBinding = SessionQueryBinding(
+        unbound_hint="对方尚未绑定查分器，无法代查"
+    ),
+    message: Message = CommandArg(),
+):
+    await _star_query(7, binding, message.extract_plain_text().strip())
+
+
+async def _star_query(cap: int, binding: UserBinding, args: str) -> None:
+    """star50 系共享收尾：帮助图分支 → 全量成绩 → 三档计算 → flat 卡出图。
+
+    数据链与条件卡同源（``score_service.get_scores_all``，三源 ScoreExtend
+    均带 dx_score/物量上限/定数）；帮助分支不触成绩（linfo「帮助」参数同款，
+    渲染成主题说明图而非注册表文本）。玩家缺失时身份走渲染层默认链。
+    """
+    theme = binding.theme or DEFAULT_THEME
+    if args in ("帮助", "help"):
+        from ...core.render import star_rate as star_rate_render
+
+        await UniMessage.image(raw=star_rate_render.star50_help(theme)).finish(
+            at_sender=True
+        )
+    await score_service.notify_fetch_if_needed(binding)
+    notify_slow = slow_notice()
+    player = await score_service.get_player(binding, notify_slow=notify_slow)
+    result = await score_service.get_scores_all(binding, notify_slow)
+    png = await star_rate.star50_card(
+        result.scores,
+        cap,
+        player_name=player_display_name(player) if player is not None else "PLAYER",
+        player=player,
+        qqid=binding_service.qq_of(binding),
+        service=binding.service,
+        theme=theme,
+    )
+    await UniMessage.image(raw=png).finish(at_sender=True)
 
 
 @b40.handle()
@@ -632,6 +705,44 @@ help_registry.declare(
             brief="谱面游玩统计（样本/拟合/评级分布）",
             detail=(
                 "格式：ginfo <[难度色]曲目>；输出游玩统计（样本/拟合）与评级分布图。"
+            ),
+        ),
+        CommandSpec(
+            matcher=star5_cmd,
+            name="star50",
+            aliases=("5star50", "5STAR50", "5Star50", "Star50", "STAR50"),
+            capability=Capability.SCORES_ALL,
+            brief="star50：DX 分数☆驱动的自制 rating（☆5 まで 口径，默认）",
+            detail=(
+                "社区 2fRATE 体系（dxscore-tools v3 口径）：以 DX 分数取得率分档\n"
+                "（☆）替代达成率驱动，衡量全音符精度，top50 平均，无新旧谱配额。\n"
+                "格式：star50 [@某人]（＝ 5star50，☆5 まで 口径）。\n"
+                "头部同时显示三档数值与段位牌（LEGEND→WAKABA，金以上带星档，\n"
+                "PLUS 加「+」角标）；行内为「定数 -> 单曲 rate」。\n"
+                "日服希少ボーナス加成国服不适用。发送「star50 帮助」查看计算说明图。"
+            ),
+            example="star50",
+        ),
+        CommandSpec(
+            matcher=star6_cmd,
+            name="6star50",
+            aliases=("6STAR50", "6Star50"),
+            capability=Capability.SCORES_ALL,
+            brief="star50 ☆6 まで 口径（☆6 以上一律按 ☆6.0 计）",
+            detail=(
+                "格式：6star50 [@某人]；star50 的 ☆6 まで 档位，头部另显示\n"
+                "☆5 まで / ☆7 まで 两档数值。"
+            ),
+        ),
+        CommandSpec(
+            matcher=star7_cmd,
+            name="7star50",
+            aliases=("7STAR50", "7Star50"),
+            capability=Capability.SCORES_ALL,
+            brief="star50 ☆7 まで 口径（按实际 ☆ 原值计算）",
+            detail=(
+                "格式：7star50 [@某人]；star50 的 ☆7 まで 档位（原值口径），\n"
+                "头部另显示 ☆5 まで / ☆6 まで 两档数值。"
             ),
         ),
     ],

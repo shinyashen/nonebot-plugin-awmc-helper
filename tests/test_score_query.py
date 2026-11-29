@@ -1582,3 +1582,112 @@ async def test_max50_generic_card_renders(app: App, db, songs, monkeypatch):
         )
         ctx.should_call_send(event, expected, result=None, bot=bot)
         ctx.should_finished()
+
+
+# ------------------------------------------------- star50（DX 分数☆自制 rating）
+
+
+def test_star50_commands_registered():
+    """star50 系指令：priority 1 压住 combo50 松匹配（block）；帮助声明
+    capability=SCORES_ALL（水鱼/落雪/NET 均支持全量成绩）。"""
+    from nonebot_plugin_awmc_helper.core.help import help_registry
+    from nonebot_plugin_awmc_helper.plugins.score_query import matchers as sq
+
+    for cmd in (sq.star5_cmd, sq.star6_cmd, sq.star7_cmd):
+        assert cmd.priority < sq.combo50.priority
+        assert cmd.block is True
+    spec = help_registry.spec_of(sq.star5_cmd)
+    assert spec is not None
+    assert spec.capability == "scores_all"
+    assert spec.name == "star50"
+    assert help_registry.spec_of(sq.star6_cmd).name == "6star50"
+    assert help_registry.spec_of(sq.star7_cmd).name == "7star50"
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_star50_help_image(app: App, db):
+    """star50 帮助 → 主题说明图（不触成绩链，未绑定也可看）。"""
+    import base64
+
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.render.star_rate import star50_help
+
+    expected_png = star50_help("prism_plus")
+    expected = Message(
+        [
+            MessageSegment.at(12345678),
+            MessageSegment.image(f"base64://{base64.b64encode(expected_png).decode()}"),
+        ]
+    )
+    await _send_image_reply(app, score_query.star5_cmd, "star50 帮助", expected)
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_star50_query_rendered(app: App, db, songs, monkeypatch):
+    """star50 查询：全量成绩 mock → 三档计算 → flat 卡出图（期望图与真实
+    渲染同源同参）。6/7★ 合成仅在 star50 卡生效，行 dx_star 0-7 刻度。"""
+    import base64
+
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.core import star_rate
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.score import score_service
+
+    def _score(i, dx):
+        from mocks import make_score
+
+        return make_score(1000 + i, dx_score=dx, dx_max=3000, level_value=13.5)
+
+    rows = [_score(0, 3000), _score(1, 2970), _score(2, 2500)]  # ☆7 / ☆6.x / ☆4.x
+    with monkeypatch.context() as m:
+        m.setattr(
+            score_service,
+            "get_scores_all",
+            _scores_all(rows),
+        )
+        m.setattr(
+            score_service,
+            "get_player",
+            _player_none,
+        )
+        m.setattr(score_service, "notify_fetch_if_needed", _noop)
+        expected_png = await star_rate.star50_card(
+            rows,
+            5,
+            player_name="PLAYER",
+            player=None,
+            qqid=12345678,
+            service="divingfish",
+            theme="prism_plus",
+        )
+        expected = Message(
+            [
+                MessageSegment.at(12345678),
+                MessageSegment.image(
+                    f"base64://{base64.b64encode(expected_png).decode()}"
+                ),
+            ]
+        )
+        await _send_image_reply(app, score_query.star5_cmd, "star50", expected)
+
+
+def _scores_all(rows):
+    async def _fake(binding, notify_slow=None):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(scores=rows)
+
+    return _fake
+
+
+async def _player_none(binding, notify_slow=None):
+    return None
+
+
+async def _noop(binding):
+    return None

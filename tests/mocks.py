@@ -498,12 +498,15 @@ def make_score(
     fc: "FCType | None" = None,
     fs: "FSType | None" = None,
     song_type: "SongType | None" = None,
+    dx_score: int = 2000,
+    dx_max: int = 3000,
+    level_value: float = 13.5,
 ) -> "ScoreExtend":
-    """真实形状的 SSSP/AP 成绩（199 DX MASTER 系数）；song_type 可换条目类型。"""
+    """真实形状的 SSSP/AP 成绩（199 DX MASTER 系数）；song_type 可换条目类型。
+    dx_score/dx_max/level_value 供 star50 等按 DX 分数口径构造行。"""
     from maimai_py import FCType, RateType, SongType, LevelIndex, ScoreExtend
     from maimai_py.utils import ScoreCoefficient
 
-    level_value = 13.5
     return ScoreExtend(
         id=song_id,
         level="13+",
@@ -511,7 +514,7 @@ def make_score(
         achievements=ach,
         fc=fc if fc is not None else (FCType.AP if ach >= 100 else None),
         fs=fs,
-        dx_score=2000,
+        dx_score=dx_score,
         dx_rating=int(ScoreCoefficient(ach).ra(level_value)),
         play_count=1,
         play_time=None,
@@ -519,7 +522,7 @@ def make_score(
         type=song_type or SongType.DX,
         title="t",
         level_value=level_value,
-        level_dx_score=3000,
+        level_dx_score=dx_max,
         dx_star=None,
         version=version,
     )
