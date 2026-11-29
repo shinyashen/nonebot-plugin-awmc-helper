@@ -620,9 +620,10 @@ def draw_score_row(
     fs = assets.mss_icon(SYNC_FILE, score.fs, size=(34, 34))
     if fs is not None:
         im.alpha_composite(fs, (x + 185, y + 77))
-    if star50 and (score.dx_star or 0) >= 6:
+    star_val = score.dx_star or 0
+    if star50 and star_val >= 6:
         # ☆6/☆7：合成「N⭐」（官方素材仅 1-5），尺寸与官方切图调用侧一致
-        star = dx_star67_icon(score.dx_star, theme)
+        star = dx_star67_icon(star_val, theme)
         if star is not None:
             im.alpha_composite(star, (x + 217, y + 80))
     else:

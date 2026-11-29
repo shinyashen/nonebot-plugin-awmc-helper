@@ -21,7 +21,9 @@ from typing import TYPE_CHECKING
 
 import yaml
 from nonebot import logger
+from sqlmodel import col
 from maimai_py import current_version
+from sqlalchemy import ColumnElement
 from maimai_py.enums import Version
 
 from . import store
@@ -741,30 +743,35 @@ async def _sample_random_sheets(
         (2,) if random_row.difficulty == "expert" else (3, 4)
     )  # master 含 Re:MASTER
     version_col = (
-        store.SongSheetGroup.version if jp_region else (store.SongSheetGroup.version_cn)
+        col(store.SongSheetGroup.version)
+        if jp_region
+        else col(store.SongSheetGroup.version_cn)
     )
-    scope_clauses = [version_col.is_not(None)]  # type: ignore[attr-defined]
+    scope_clauses: list[ColumnElement[bool]] = [version_col.is_not(None)]
     if version_code is not None:
-        scope_clauses.append(version_col <= version_code)  # type: ignore[attr-defined]
+        scope_clauses.append(version_col <= version_code)
     async with store.session() as db:
         rows = (
             await db.exec(
                 select(store.SongChart, store.SongChartLevel)
                 .join(
                     store.SongSheetGroup,
-                    (store.SongSheetGroup.song_id == store.SongChart.song_id)
-                    & (store.SongSheetGroup.kind == store.SongChart.kind),  # type: ignore[reportArgumentType]
+                    (col(store.SongSheetGroup.song_id) == col(store.SongChart.song_id))
+                    & (col(store.SongSheetGroup.kind) == col(store.SongChart.kind)),
                 )
                 .join(
                     store.SongChartLevel,
-                    (store.SongChartLevel.song_id == store.SongChart.song_id)
-                    & (store.SongChartLevel.kind == store.SongChart.kind)
-                    & (store.SongChartLevel.level_id == store.SongChart.level_id),  # type: ignore[reportArgumentType]
+                    (col(store.SongChartLevel.song_id) == col(store.SongChart.song_id))
+                    & (col(store.SongChartLevel.kind) == col(store.SongChart.kind))
+                    & (
+                        col(store.SongChartLevel.level_id)
+                        == col(store.SongChart.level_id)
+                    ),
                 )
                 .where(
                     *scope_clauses,
-                    store.SongChart.kind.in_(("sd", "dx")),  # type: ignore[attr-defined]
-                    store.SongChart.level_id.in_(level_ids),  # type: ignore[attr-defined]
+                    col(store.SongChart.kind).in_(("sd", "dx")),
+                    col(store.SongChart.level_id).in_(level_ids),
                 ),
             )
         ).all()

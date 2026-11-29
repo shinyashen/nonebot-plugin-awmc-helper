@@ -499,7 +499,13 @@ def _cn_chart(diff: dict, level_id: int) -> Chart:
     chart = Chart(level_id=level_id)
     designer = diff.get("note_designer")
     chart.designer = designer if designer not in (None, "", "-") else None
-    chart.notes = tuple(int(notes.get(k, 0) or 0) for k in _NOTE_KEYS)  # type: ignore[assignment]
+    chart.notes = (
+        int(notes.get("tap", 0) or 0),
+        int(notes.get("hold", 0) or 0),
+        int(notes.get("slide", 0) or 0),
+        int(notes.get("touch", 0) or 0),
+        int(notes.get("break", 0) or 0),
+    )
     chart.cn_version = diff.get("version")
     chart.cn_level_value = diff.get("level_value")
     return chart
@@ -1546,7 +1552,7 @@ def _chart_from_row(
             else None
         )
         return SongDifficultyUtage(
-            **kwargs,  # type: ignore[arg-type]
+            **kwargs,
             kanji=row.kanji or "",
             description=row.comment or "",  # 无 comment 用空串，不臆造固定文案（§5.5）
             diff_id=utage_diff_id(row.song_id, row.level_id),

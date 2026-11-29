@@ -34,63 +34,70 @@ def dx_star67_icon(star: int, theme: str = DEFAULT_THEME) -> Image.Image | None:
     five = assets.pic_optional("UI_GAM_Gauge_DXScoreIcon_05.png", theme)
     if one is None or five is None:
         return None
-    px = one.load()
-    cols = [any(px[x, y][3] > 128 for y in range(one.height)) for x in range(one.width)]
+    # 像素访问走 tobytes（RGBA 每像素 4 字节，bytes 索引原生 int，类型干净）
+    w, h = one.size
+    raw = one.convert("RGBA").tobytes()
+
+    def _alpha(x: int, y: int) -> int:
+        return raw[(y * w + x) * 4 + 3]
+
+    cols = [any(_alpha(x, y) > 128 for y in range(h)) for x in range(w)]
     x0 = cols.index(True)
     x1 = len(cols) - 1 - cols[::-1].index(True)
-    rows = [
-        any(px[x, y][3] > 128 for x in range(x0, x1 + 1)) for y in range(one.height)
-    ]
+    rows = [any(_alpha(x, y) > 128 for x in range(x0, x1 + 1)) for y in range(h)]
     y0 = rows.index(True)
     y1 = len(rows) - 1 - rows[::-1].index(True)
     single = one.crop((x0, y0, x1 + 1, y1 + 1))
     # 5★ 条的黄色本体：r+g-2b 最大的像素（该指标下黄核远高于白色描边）
-    fpx = five.convert("RGBA").load()
+    fw, fh = five.size
+    fraw = five.convert("RGBA").tobytes()
     gold = max(
         (
-            fpx[x, y]
-            for x in range(five.width)
-            for y in range(five.height)
-            if fpx[x, y][3] > 200
+            (
+                fraw[(y * fw + x) * 4],
+                fraw[(y * fw + x) * 4 + 1],
+                fraw[(y * fw + x) * 4 + 2],
+                fraw[(y * fw + x) * 4 + 3],
+            )
+            for y in range(fh)
+            for x in range(fw)
+            if fraw[(y * fw + x) * 4 + 3] > 200
         ),
         key=lambda p: p[0] + p[1] - 2 * p[2],
     )[:3]
 
     # 亮度映射重着色：1★ 形状（绿）→ 5★ 金黄，保明暗层次（核亮缘白）
-    def lum(p) -> float:
+    def lum(p: tuple[int, int, int, int]) -> float:
         return (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255
 
+    sw, sh = single.size
+    sraw = single.convert("RGBA").tobytes()
+
+    def _pix(x: int, y: int) -> tuple[int, int, int, int]:
+        o = (y * sw + x) * 4
+        return (sraw[o], sraw[o + 1], sraw[o + 2], sraw[o + 3])
+
     lum_max = (
-        max(
-            (
-                lum(single.getpixel((x, y)))
-                for x in range(single.width)
-                for y in range(single.height)
-            ),
-            default=1.0,
-        )
-        or 1.0
+        max((lum(_pix(x, y)) for x in range(sw) for y in range(sh)), default=1.0) or 1.0
     )
     recolored = Image.new("RGBA", single.size, (0, 0, 0, 0))
     recolored.putdata(
         [
             (0, 0, 0, 0)
-            if p[3] == 0
+            if _pix(x, y)[3] == 0
             else (
                 *tuple(
-                    min(255, round(c * min(lum(p) / lum_max * 1.25, 1.0))) for c in gold
+                    min(255, round(c * min(lum(_pix(x, y)) / lum_max * 1.25, 1.0)))
+                    for c in gold
                 ),
-                p[3],
+                _pix(x, y)[3],
             )
-            for y in range(single.height)
-            for x in range(single.width)
-            for p in (single.getpixel((x, y)),)
+            for y in range(sh)
+            for x in range(sw)
         ]
     )
-    scale = 16 / recolored.height
-    single = recolored.resize(
-        (max(1, round(recolored.width * scale)), 16), Image.Resampling.LANCZOS
-    )
+    scale = 16 / sh
+    single = recolored.resize((max(1, round(sw * scale)), 16), Image.Resampling.LANCZOS)
     sp = Image.new("RGBA", _ICON_SIZE, (0, 0, 0, 0))
     d = ImageDraw.Draw(sp)
     d.text((14, 13), str(star), font=font(22, FONT_NUM), fill=(*gold, 255), anchor="mm")

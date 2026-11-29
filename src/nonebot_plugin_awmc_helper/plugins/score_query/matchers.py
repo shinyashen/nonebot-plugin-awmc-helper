@@ -533,7 +533,7 @@ async def _(
 async def _(
     session: Session = UniSession(),
     event: Event | None = None,
-    message: Message = CommandArg(),  # type: ignore[assignment]
+    message: Message = CommandArg(),
 ):
     # extract_plain_text 丢弃 at 段：minfo 231 @某人 → 代查某人该曲成绩
     key = message.extract_plain_text().strip()

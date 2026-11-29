@@ -24,7 +24,7 @@ score-updater wechat_binding/play_count 族），空表无行、无实际影响�
 
 import json
 import sqlite3
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from pathlib import Path
 from datetime import datetime
 
@@ -57,7 +57,19 @@ from ..constants import DX_ID_OFFSET, DEFAULT_THEME, SERVICE_DIVINGFISH
 # ---------------------------------------------------------------------------
 
 
-class UserBinding(SQLModel, table=True):
+class TableBase(SQLModel):
+    """表模型公共基类：``__tablename__`` 的静态类型在此收口。
+
+    SQLModel 自身的 ``__tablename__`` 声明自相矛盾（``ClassVar[str | Callable]``
+    注解与 ``declared_attr`` 方法并存，sqlmodel 0.0.46 未修），子类任何覆写
+    形态都会触发 ``reportIncompatibleVariableOverride``——该规则在
+    pyproject 定向关闭（见 pyproject 注释），上游修复后移除本基类。
+    """
+
+    __tablename__: ClassVar[str] = ""
+
+
+class UserBinding(TableBase, table=True):
     """用户绑定：(platform, user_id) → 查分器凭据与显示偏好。"""
 
     __tablename__ = "user_binding"  # type: ignore[reportGeneralTypeIssues]
@@ -87,7 +99,7 @@ class UserBinding(SQLModel, table=True):
     bound_at: NaiveDatetime = Field(default_factory=datetime.now)
 
 
-class GroupSwitch(SQLModel, table=True):
+class GroupSwitch(TableBase, table=True):
     """群级开关的显式覆盖：未覆盖的群取 .env 部署级默认值。"""
 
     __tablename__ = "group_switch"  # type: ignore[reportGeneralTypeIssues]
@@ -97,7 +109,7 @@ class GroupSwitch(SQLModel, table=True):
     enabled: bool
 
 
-class LocalAlias(SQLModel, table=True):
+class LocalAlias(TableBase, table=True):
     """本地别名，唯一约束防重；查询时热并入曲库别名索引。"""
 
     __tablename__ = "local_alias"  # type: ignore[reportGeneralTypeIssues]
@@ -110,7 +122,7 @@ class LocalAlias(SQLModel, table=True):
     created_at: NaiveDatetime = Field(default_factory=datetime.now)
 
 
-class Arcade(SQLModel, table=True):
+class Arcade(TableBase, table=True):
     """机厅：华立官方数据（is_custom=False，id 为官方 id）或自定义（id≥10000）。
 
     ``person`` 为本地排卡人数（每日 4 点同步后清零），机器数 ``machines`` 来自华立。
@@ -130,7 +142,7 @@ class Arcade(SQLModel, table=True):
     updated_at: NaiveDatetime = Field(default_factory=datetime.now)
 
 
-class ArcadeAlias(SQLModel, table=True):
+class ArcadeAlias(TableBase, table=True):
     """机厅别称，用于 `<店名>多少人` 等指令的模糊定位。"""
 
     __tablename__ = "arcade_alias"  # type: ignore[reportGeneralTypeIssues]
@@ -141,7 +153,7 @@ class ArcadeAlias(SQLModel, table=True):
     alias: str
 
 
-class ArcadeSubscription(SQLModel, table=True):
+class ArcadeSubscription(TableBase, table=True):
     """群订阅：订阅后人数指令只对本群订阅的机厅生效。"""
 
     __tablename__ = "arcade_subscription"  # type: ignore[reportGeneralTypeIssues]
@@ -150,7 +162,7 @@ class ArcadeSubscription(SQLModel, table=True):
     arcade_id: int = Field(primary_key=True)
 
 
-class ArcadeCountLog(SQLModel, table=True):
+class ArcadeCountLog(TableBase, table=True):
     """人数变更流水：记录操作人与时间。"""
 
     __tablename__ = "arcade_count_log"  # type: ignore[reportGeneralTypeIssues]
@@ -163,7 +175,7 @@ class ArcadeCountLog(SQLModel, table=True):
     created_at: NaiveDatetime = Field(default_factory=datetime.now)
 
 
-class KvCache(SQLModel, table=True):
+class KvCache(TableBase, table=True):
     """拉取数据的持久快照（key 形如 ``songs_snapshot``），断网降级与冷启动加速。"""
 
     __tablename__ = "kv_cache"  # type: ignore[reportGeneralTypeIssues]
@@ -178,7 +190,7 @@ class KvCache(SQLModel, table=True):
 # ---------------------------------------------------------------------------
 
 
-class SongRow(SQLModel, table=True):
+class SongRow(TableBase, table=True):
     """歌曲主表：id 0–9999（宴折基曲），并集 ≈1900 行。"""
 
     __tablename__ = "song"  # type: ignore[reportGeneralTypeIssues]
@@ -191,7 +203,7 @@ class SongRow(SQLModel, table=True):
     image_url: str | None = None  # otoge-db 官方封面哈希名
 
 
-class SongSheetGroup(SQLModel, table=True):
+class SongSheetGroup(TableBase, table=True):
     """谱面组（sd/dx/utage）：``version`` = 组（曲）登场版本（song-db-design §2.3）。
 
     组内谱面可晚于组登场（组内后补谱面——旧曲 ReM 追加等，2026-10-11 起日服
@@ -210,7 +222,7 @@ class SongSheetGroup(SQLModel, table=True):
     date: int | None = None
 
 
-class SongChart(SQLModel, table=True):
+class SongChart(TableBase, table=True):
     """谱面：level_id sd/dx 取 0–4，宴取 6 位机台内部 id 的右起第 5 位。
 
     ``notes_left``/``notes_right`` 仅 buddy 谱使用，为 ``[tap,hold,slide,touch,break]``
@@ -235,7 +247,7 @@ class SongChart(SQLModel, table=True):
     notes_right: str | None = None  # JSON
 
 
-class SongChartLevel(SQLModel, table=True):
+class SongChartLevel(TableBase, table=True):
     """定数历史（``level`` 数组的关系化，只存变化点，读取方 carry-forward）。
 
     ``version`` = 该定数自此版本起生效；语义为日服序列（song-db-design §4.4），
@@ -251,7 +263,7 @@ class SongChartLevel(SQLModel, table=True):
     level_value: float | None = None  # 宴为标级推导值（+/无+ → .7/.0）
 
 
-class DanCourse(SQLModel, table=True):
+class DanCourse(TableBase, table=True):
     """段位表（gallery.yaml 解析入库）：一个版本一张普通/真段位表。"""
 
     __tablename__ = "dan_course"  # type: ignore[reportGeneralTypeIssues]
@@ -261,7 +273,7 @@ class DanCourse(SQLModel, table=True):
     version: int = Field(index=True)  # maimai_py Version 码
 
 
-class DanGrade(SQLModel, table=True):
+class DanGrade(TableBase, table=True):
     """段位（一个段位表内的一段）：段名 + 血量规则五元组。"""
 
     __tablename__ = "dan_grade"  # type: ignore[reportGeneralTypeIssues]
@@ -277,7 +289,7 @@ class DanGrade(SQLModel, table=True):
     clear_bonus: int  # 每曲 CLEAR 回复
 
 
-class DanSheet(SQLModel, table=True):
+class DanSheet(TableBase, table=True):
     """段位课题曲：gallery sheetExpr 三段键 + 规范表 join 结果。
 
     ``song_id`` 为 JP 视图曲 id，标题无法对上（削除曲等）为 NULL——渲染层
@@ -295,7 +307,7 @@ class DanSheet(SQLModel, table=True):
     song_id: int | None = Field(default=None, index=True)
 
 
-class DanRandom(SQLModel, table=True):
+class DanRandom(TableBase, table=True):
     """随机段位档位（全版本同值，单表即全量）：显示等级区间 + 实测定数区间。"""
 
     __tablename__ = "dan_random"  # type: ignore[reportGeneralTypeIssues]
@@ -314,7 +326,7 @@ class DanRandom(SQLModel, table=True):
     clear_bonus: int
 
 
-class SongAlias(SQLModel, table=True):
+class SongAlias(TableBase, table=True):
     """远端别名持久化快照（yuzu/lxns/munet 拉取后整源替换）：离线重启时兜底可用。"""
 
     __tablename__ = "song_alias"  # type: ignore[reportGeneralTypeIssues]
@@ -324,7 +336,7 @@ class SongAlias(SQLModel, table=True):
     alias: str = Field(primary_key=True)
 
 
-class SongSourceRaw(SQLModel, table=True):
+class SongSourceRaw(TableBase, table=True):
     """源始 JSON 留档（基建）：otoge-db 无 id，键用 ``title:<曲名>``。"""
 
     __tablename__ = "song_source_raw"  # type: ignore[reportGeneralTypeIssues]
@@ -337,7 +349,7 @@ class SongSourceRaw(SQLModel, table=True):
     fetched_at: NaiveDatetime = Field(default_factory=datetime.now)
 
 
-class SongPending(SQLModel, table=True):
+class SongPending(TableBase, table=True):
     """信息不足暂存（基建）：主键（机台内部 id）不可得的曲目，补足后批量归并。
 
     字段级缺失不算 pending（仍入主表、列置空）；pending 只承载阻塞性缺失。
@@ -460,6 +472,8 @@ def _own_tables() -> dict[str, Table]:
             isinstance(cls, type)
             and issubclass(cls, SQLModel)
             and cls.__module__ == __name__
+            # 表基类（TableBase，静态注解收口用）不是表：无运行时 __table__
+            and hasattr(cls, "__table__")
         ):
             # __tablename__/__table__ 由 SQLModel 运行时注入，静态类型上
             # 不可见，故经 getattr 取

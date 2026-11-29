@@ -190,6 +190,11 @@ def version_image(version: int, jp: bool = False) -> Image.Image | None:
     return None
 
 
+def _alpha_threshold(v: int) -> int:
+    """透明度阈值化回调：≤16 视为全透明（版本 logo 裁边用）。"""
+    return 255 if v > 16 else 0
+
+
 def fit_version_logo(
     img: Image.Image,
     box: tuple[int, int] = (182, 90),
@@ -205,7 +210,7 @@ def fit_version_logo(
     等比缩放才能兼顾不变形与整组 logo 视觉大小一致。linfo 节点小槽
     （46/88、box(112,56)）同算法不同常量，经参数复用本函数。
     """
-    alpha = img.getchannel("A").point(lambda v: 255 if v > 16 else 0)  # type: ignore[arg-type]
+    alpha = img.getchannel("A").point(_alpha_threshold)
     if bb := alpha.getbbox():
         img = img.crop(bb)
     scale = max(min_h / img.height, min_w / img.width)

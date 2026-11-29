@@ -110,7 +110,16 @@ def _diff_from_dict(d: dict[str, Any]) -> SongDifficulty:
 def song_from_dict(d: dict[str, Any]) -> Song:
     """dict → Song（快照反序列化；宴会谱重建为 SongDifficultyUtage）。"""
     diffs = d["difficulties"]
-    song = Song(
+    difficulties = SongDifficulties(
+        standard=[_diff_from_dict(x) for x in diffs["standard"]],
+        dx=[_diff_from_dict(x) for x in diffs["dx"]],
+        utage=[
+            x
+            for x in (_diff_from_dict(y) for y in diffs["utage"])
+            if isinstance(x, SongDifficultyUtage)
+        ],
+    )
+    return Song(
         id=d["id"],
         title=d["title"],
         artist=d["artist"],
@@ -121,18 +130,8 @@ def song_from_dict(d: dict[str, Any]) -> Song:
         rights=d.get("rights"),
         aliases=d.get("aliases") or [],
         disabled=d.get("disabled", False),
-        difficulties=None,  # type: ignore[arg-type]
+        difficulties=difficulties,
     )
-    song.difficulties = SongDifficulties(
-        standard=[_diff_from_dict(x) for x in diffs["standard"]],
-        dx=[_diff_from_dict(x) for x in diffs["dx"]],
-        utage=[
-            x
-            for x in (_diff_from_dict(y) for y in diffs["utage"])
-            if isinstance(x, SongDifficultyUtage)
-        ],  # type: ignore[arg-type]
-    )
-    return song
 
 
 def prefer_type_from_raw_id(raw_id: int) -> SongType | None:

@@ -25,7 +25,7 @@ from nonebot.plugin import PluginMetadata
 try:
     from nonebot_plugin_apscheduler import scheduler
 except ImportError:  # pragma: no cover
-    scheduler = None  # type: ignore[assignment]
+    scheduler = None
 
 __plugin_meta__ = PluginMetadata(
     name="awmc.arcade",

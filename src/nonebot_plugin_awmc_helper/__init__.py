@@ -18,7 +18,7 @@ require("nonebot_plugin_uninfo")
 require("nonebot_plugin_localstore")
 require("nonebot_plugin_apscheduler")
 
-from .config import plugin_config
+from .config import Config, plugin_config
 from .plugin_loader import load_extra_plugins
 
 __plugin_meta__ = PluginMetadata(
@@ -27,7 +27,7 @@ __plugin_meta__ = PluginMetadata(
     usage="发送 舞萌帮助（wmhelp）查看指令总览；配置见 README。",
     type="application",
     homepage="https://github.com/shinyashen/nonebot-plugin-awmc-helper",
-    config=plugin_config,  # type: ignore[arg-type]
+    config=Config,
     supported_adapters=inherit_supported_adapters(
         "nonebot_plugin_alconna", "nonebot_plugin_uninfo"
     ),

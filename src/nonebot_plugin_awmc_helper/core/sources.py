@@ -536,13 +536,12 @@ class ProberSource(SourceBase):
                 if binding is not None
                 else None
             )
-            return client.minfo(
-                song,
-                ident,
-                provider=divingfish_provider
-                if ident is None
-                else binding_service.provider(binding),  # type: ignore[arg-type]
-            )
+            if ident is None or binding is None:
+                # 公开键（无凭据）一律走水鱼公开 provider
+                provider = divingfish_provider
+            else:
+                provider = binding_service.provider(binding)
+            return client.minfo(song, ident, provider=provider)
 
         try:
             result = await _run(binding, factory, notify_slow)
@@ -682,7 +681,7 @@ class DivingFishSource(ProberSource):
                 lambda: client.bests(ident, provider=divingfish_public_provider),
             ),
         )
-        return player, bests  # type: ignore[return-value]
+        return player, bests
 
     async def get_my_ranking(
         self, binding: UserBinding, notify_slow=None

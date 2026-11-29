@@ -47,9 +47,11 @@ DEFAULT_HI_SPEED = _DEFAULT_HI_SPEED
 
 def normalize_hi_speed(value: float | None) -> float:
     """谱面流速参数校验：3–9.75、步长 0.25；非法回退默认 7.0。"""
+    if value is None:
+        return _DEFAULT_HI_SPEED
     try:
-        speed = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+        speed = float(value)
+    except ValueError:
         return _DEFAULT_HI_SPEED
     if not (_HI_SPEED_MIN <= speed <= _HI_SPEED_MAX):
         return _DEFAULT_HI_SPEED
