@@ -47,6 +47,8 @@ from .assets import assets, online_item_cache_dir
 from ...config import plugin_config
 from .download import DownloadGate, download_to_file
 from .nb_chart import paste_logo
+from .star_rate import dx_star67_icon
+from ..star_rate import RANK_PLATES, StarMeta, star_tier_of
 from ...constants import (
     SYNC_FILE,
     COMBO_FILE,
@@ -335,6 +337,7 @@ async def _draw_header(
     nameplate_image: bytes | None = None,
     force_trophy_name: bool = False,
     layout: str = "b50",
+    star_meta: "StarMeta | None" = None,
 ) -> None:
     """头部落雪名片，元素与层级顺序照搬 Hoshino PlayerBest50.draw。
 
@@ -382,30 +385,35 @@ async def _draw_header(
     im.alpha_composite(icon_img.resize((120, 120)), (305, 65))
 
     # DXRating 段位徽章 + rating 数字（circle 高 rating 用带星版式）；
-    # b40 旧 rating 语境：分段表不同（old_ra_badge_num）且无带星版式（fork 原样）
+    # b40 旧 rating 语境：分段表不同（old_ra_badge_num）且无带星版式（fork 原样）；
+    # star50 卡：牌位改绘段位牌（circle 色阶牌 + 星档 + 右对齐 rating），不画官方牌
     badge_size, star_img = (186, 35), None
     num_x, num_y, num_gap, num_size = 520, 80, 15, (17, 20)
-    if layout == "b40":
-        badge_num = old_ra_badge_num(rating)
+    if star_meta is not None:
+        # star50 卡：DXRating 牌位改绘段位牌（含右对齐 rating），不画官方牌
+        _draw_star50_badge(im, draw, theme, star_meta)
     else:
-        badge_num = ra_badge_num(rating, theme)
-        if theme == THEME_CIRCLE and rating >= 14000:
-            badge_size = (170, 35)
-            star_img = assets.pic(
-                f"UI_CMN_DXRating_Star_{ra_star_num(rating)}.png", theme
-            ).resize((21, 35))
-            num_x, num_y, num_gap, num_size = 515, 82, 13, (14, 17)
-    im.alpha_composite(
-        assets.pic(f"UI_CMN_DXRating_{badge_num}.png", theme).resize(badge_size),
-        (435, 72),
-    )
-    if star_img is not None:
-        im.alpha_composite(star_img, (590, 72))
-    for n, digit in enumerate(f"{rating:05d}"):
+        if layout == "b40":
+            badge_num = old_ra_badge_num(rating)
+        else:
+            badge_num = ra_badge_num(rating, theme)
+            if theme == THEME_CIRCLE and rating >= 14000:
+                badge_size = (170, 35)
+                star_img = assets.pic(
+                    f"UI_CMN_DXRating_Star_{ra_star_num(rating)}.png", theme
+                ).resize((21, 35))
+                num_x, num_y, num_gap, num_size = 515, 82, 13, (14, 17)
         im.alpha_composite(
-            assets.get(pic / f"UI_NUM_Drating_{digit}.png").resize(num_size),
-            (num_x + num_gap * n, num_y),
+            assets.pic(f"UI_CMN_DXRating_{badge_num}.png", theme).resize(badge_size),
+            (435, 72),
         )
+        if star_img is not None:
+            im.alpha_composite(star_img, (590, 72))
+        for n, digit in enumerate(f"{rating:05d}"):
+            im.alpha_composite(
+                assets.get(pic / f"UI_NUM_Drating_{digit}.png").resize(num_size),
+                (num_x + num_gap * n, num_y),
+            )
 
     im.alpha_composite(assets.get(pic / "Name.png"), (435, 115))
 
@@ -474,6 +482,104 @@ async def _draw_header(
     )
 
 
+# ---- star50 头部段位牌（circle 色阶牌 + 星档 + 右对齐 rating，2026-11-29 定稿） ----
+
+_STAR50_SLOT = (435, 72)
+"""段位牌槽位（＝生产 DXRating 牌位，与官方牌等位替换）。"""
+
+_STAR50_NUM_STD = (520, 80, 15, (17, 20))
+"""无星位牌（06-08 银/铜/紫）的数字几何＝生产原位。"""
+
+_STAR50_NUM_STAR = (515, 82, 13, (14, 17))
+"""带星位牌（09-12 金以上，牌缩 170 + 星章 21×35）的数字几何＝生产 circle 版。"""
+
+_STAR50_STAR_POS = (590, 72, (21, 35))
+"""星章贴入位与尺寸（生产 circle b50 同款）。"""
+
+_STAR50_DIGIT_COLOR = (255, 222, 69)
+"""官方 DX rating 数字切图的本体色（采样），小数点同色。"""
+
+
+@lru_cache(maxsize=1)
+def _star50_dot_sprite() -> Image.Image:
+    """rating 小数点：官方无「.」切图，8× 超采样画正圆缩小（4px，避免小尺寸
+    椭圆呈菱形）。"""
+    s = 8
+    big = Image.new("RGBA", (4 * s, 4 * s), (0, 0, 0, 0))
+    ImageDraw.Draw(big).ellipse((0, 0, 4 * s - 1, 4 * s - 1), fill=_STAR50_DIGIT_COLOR)
+    return big.resize((4, 4), Image.Resampling.LANCZOS)
+
+
+def _star50_digits(im: Image.Image, pic, digits: str, num: tuple) -> None:
+    """rating 数字右对齐到生产 5 位末位右缘（前导格留空）；小数点缩小靠格左、
+    与数字字形底边内距齐平（scratch 预览定稿几何）。"""
+    num_x, num_y, gap, (w, h) = num
+    right = num_x + 4 * gap + w
+    dot = _star50_dot_sprite()
+    for n, ch in enumerate(digits):
+        x = right - (len(digits) - 1 - n) * gap - w
+        if ch == ".":
+            im.alpha_composite(dot, (x + 3, num_y + h - 7))
+        else:
+            im.alpha_composite(
+                assets.get(pic / f"UI_NUM_Drating_{ch}.png").resize((w, h)), (x, num_y)
+            )
+
+
+def _draw_star50_badge(
+    im: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    theme: str,
+    meta: StarMeta,
+) -> None:
+    """star50 头部段位牌：circle 主题 DXRating 色阶牌按段位等位替换官方牌。
+
+    金(09)以上牌面右缘贴官方星章（带内位置 ★1-★4，生产 circle b50 同款几何：
+    牌缩 170×35、星 21×35 贴 (590,72)、数字缩小）；PLUS 档加「+」白角标
+    （带星布局星占右上，角标挪左上）。
+    """
+    pic = assets.static_path() / "mai" / "pic"
+    plate_rel, is_plus = RANK_PLATES[meta.rank]
+    plate_no = int(plate_rel.rsplit("_", 1)[-1].split(".")[0])
+    has_star_slot = plate_no >= 9
+    bx, by = _STAR50_SLOT
+    bw, bh = (170, 35) if has_star_slot else (186, 35)
+    im.alpha_composite(
+        Image.open(pic / plate_rel).convert("RGBA").resize((bw, bh)), (bx, by)
+    )
+    if has_star_slot:
+        tier = star_tier_of(meta.rating, meta.band_min)
+        sx, sy, (sw, sh) = _STAR50_STAR_POS
+        im.alpha_composite(
+            assets.get(pic / "circle" / f"UI_CMN_DXRating_Star_{tier:02d}.png").resize(
+                (sw, sh)
+            ),
+            (sx, sy),
+        )
+    if is_plus:
+        cx = bx + 2 if has_star_slot else bx + bw - 22
+        draw.rounded_rectangle(
+            (cx, by - 6, cx + 20, by + 14),
+            radius=6,
+            fill=(255, 255, 255, 235),
+            outline=(60, 60, 70, 255),
+            width=2,
+        )
+        draw.text(
+            (cx + 10, by + 4),
+            "+",
+            font=font(15, FONT_NUM),
+            fill=(50, 50, 60),
+            anchor="mm",
+        )
+    _star50_digits(
+        im,
+        pic,
+        f"{meta.rating:.2f}",
+        _STAR50_NUM_STAR if has_star_slot else _STAR50_NUM_STD,
+    )
+
+
 def draw_score_row(
     im: Image.Image,
     draw: ImageDraw.ImageDraw,
@@ -483,11 +589,14 @@ def draw_score_row(
     theme: str,
     *,
     sub_of: Callable[[ScoreExtend], str | None] | None = None,
+    star50: bool = False,
 ) -> None:
     """单张 B50 风格成绩行卡（b50_score_* 底图，B50 大图与等级完成表共用）。
 
     宴谱成绩（``score.type == UTAGE``，库把其 level_index 记为 BASIC）
     换用程序染色的 #EB77ED 宴谱底图，ID 文字同色，其余版式不变。
+    ``star50``：DX 星图标启用 6★/7★ 合成（dx_star 为 0-7 刻度，仅 star50 卡
+    传入；其余卡面 dx_star 为游戏 1-5 口径，图标行为不变）。
 
     ``sub_of``：副行文字提取器，返回 None 回退默认「定数 -> 单曲Ra」；
     供第三方扩展把该行替换为自有数据展示（如导分插件的游玩次数）。
@@ -511,9 +620,15 @@ def draw_score_row(
     fs = assets.mss_icon(SYNC_FILE, score.fs, size=(34, 34))
     if fs is not None:
         im.alpha_composite(fs, (x + 185, y + 77))
-    star = assets.dx_star_icon(score.dx_star or 0, theme)
-    if star is not None:
-        im.alpha_composite(star.resize((47, 26)), (x + 217, y + 80))
+    if star50 and (score.dx_star or 0) >= 6:
+        # ☆6/☆7：合成「N⭐」（官方素材仅 1-5），尺寸与官方切图调用侧一致
+        star = dx_star67_icon(score.dx_star, theme)
+        if star is not None:
+            im.alpha_composite(star, (x + 217, y + 80))
+    else:
+        star = assets.dx_star_icon(score.dx_star or 0, theme)
+        if star is not None:
+            im.alpha_composite(star.resize((47, 26)), (x + 217, y + 80))
 
     draw.text(
         (x + 26, y + 98),
@@ -593,12 +708,16 @@ async def _draw_b50(
     sub_of: Callable[[ScoreExtend], str | None] | None = None,
     force_trophy_name: bool = False,
     layout: str = "b50",
+    star_meta: "StarMeta | None" = None,
 ) -> Image.Image:
     """b50 系大图统一实现（draw_b50_nb / draw_b50_flat 的单源装配，勿直调）。
 
     ``sections``：成绩分区 ``（条目, 行 y 函数）`` 列表，行 y 函数输入行号
     返回该行 y——nb 版式为「分区锚点 + 行号×行距」网格，flat 版式为
     :func:`_flat_row_y` 等距满卡布；头部装配与页脚两版式逐字共用。
+    ``star_meta``（star50 卡）：给定时头部 DXRating 牌位改绘段位牌
+    （circle 色阶牌 + 星档 + 右对齐 rating），且成绩行 DX 星启用 6★/7★
+    合成图标（其余卡面图标行为不变）。
     """
     im = assets.canvas("b50.png", theme)
     draw = ImageDraw.Draw(im)
@@ -621,6 +740,7 @@ async def _draw_b50(
         nameplate_image=nameplate_image,
         force_trophy_name=force_trophy_name,
         layout=layout,
+        star_meta=star_meta,
     )
 
     # 成绩行：分区逐格网格（列几何见 table_layout，行 y 由分区行函数给出）
@@ -635,6 +755,7 @@ async def _draw_b50(
                 score,
                 theme,
                 sub_of=sub_of,
+                star50=layout == "star50",
             )
 
     _b50_footer(draw, theme, service)
@@ -767,3 +888,46 @@ async def best50_bytes(*args, **kwargs) -> bytes:
 async def best50_flat_bytes(*args, **kwargs) -> bytes:
     """:func:`draw_b50_flat` 的 bytes 出口（条件50 flat 版式，参数原样透传）。"""
     return image_to_bytes(await draw_b50_flat(*args, **kwargs))
+
+
+async def draw_star50(
+    player_name: str,
+    scores: list[ScoreExtend],
+    *,
+    star_meta: StarMeta,
+    label: str,
+    player: Player | None = None,
+    qqid: int | None = None,
+    service: str | None = None,
+    theme: str = DEFAULT_THEME,
+    sub_of: Callable[[ScoreExtend], str | None] | None = None,
+) -> Image.Image:
+    """star50 大图（DX 分数☆驱动的自制 rating，core.star_rate 组装后调用）。
+
+    版式＝条件50 flat 同款（50 行等距满卡布）；头部 DXRating 牌位改绘段位牌
+    （circle 色阶牌 + 星档 + 右对齐 rating，``star_meta`` 携带段位与数值）；
+    成绩行副槽由 ``sub_of`` 给出「定数 -> 单曲 rate」，DX 星启用 6★/7★ 合成。
+    ``label`` 为称号条文案（另两档数值），强制覆盖数据源称号（与条件卡同
+    机制）。rating 数字与官方 rating 槽解耦——不画官方 DXRating 牌。
+    """
+    return await _draw_b50(
+        player_name,
+        0,
+        0,
+        0,
+        [(scores, _flat_row_y)],
+        player=player,
+        qqid=qqid,
+        service=service,
+        theme=theme,
+        trophy_name=truncate_hoshino(label, 36),
+        force_trophy_name=True,
+        sub_of=sub_of,
+        layout="star50",
+        star_meta=star_meta,
+    )
+
+
+async def star50_bytes(*args, **kwargs) -> bytes:
+    """:func:`draw_star50` 的 bytes 出口。"""
+    return image_to_bytes(await draw_star50(*args, **kwargs))
