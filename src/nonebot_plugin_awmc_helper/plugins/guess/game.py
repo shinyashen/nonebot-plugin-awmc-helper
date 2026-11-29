@@ -160,7 +160,7 @@ async def _game_loop(game: GuessGame) -> None:
                 await asyncio.sleep(plugin_config.awmc_guess_interval)
             await (
                 UniMessage.image(raw=await _cover_hint_bytes(game.song))
-                .text("\n最后提示：曲绘裁剪")
+                .text("最后提示：曲绘裁剪")  # 图片段自身换行，前导 \n 是空行
                 .send(game.event, game.bot, at_sender=True)
             )
         await asyncio.sleep(plugin_config.awmc_guess_duration)

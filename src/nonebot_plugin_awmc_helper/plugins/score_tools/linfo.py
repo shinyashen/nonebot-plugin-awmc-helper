@@ -121,7 +121,8 @@ async def _(
     )
     reply = UniMessage.image(raw=png)
     if cn_absent:
-        reply = reply.text(f"\n{JP_ONLY_NOTE}")
+        # 图片段自身换行，前导 \n 会渲染出空行（与 music_query 同修）
+        reply = reply.text(JP_ONLY_NOTE)
     await reply.finish(at_sender=True)
 
 

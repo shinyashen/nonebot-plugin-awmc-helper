@@ -766,7 +766,7 @@ async def test_utage_id_jp_only_host_card(app: App, db, monkeypatch):
         "query_chart",
         "id121634",
         lambda: nb_chart.song_chart_banquet_info(host, jp=True),
-        suffix="\n此歌曲为日服限定",
+        suffix="此歌曲为日服限定",
     )
 
 
@@ -801,7 +801,7 @@ async def test_utage_id_jp_chart_on_cn_host(app: App, db, monkeypatch):
         "query_chart",
         "id111355",
         lambda: nb_chart.song_chart_banquet_info(jp_host, jp=True),
-        suffix="\n此歌曲为日服限定",
+        suffix="此歌曲为日服限定",
     )
 
 
@@ -1110,7 +1110,7 @@ async def test_query_chart_net_jp_only_keeps_note(app: App, songs, monkeypatch):
         "query_chart",
         "id 199",
         lambda: chart_card_bytes(jp_song, net_binding, SongType.STANDARD, True),
-        suffix="\n此歌曲为日服限定",
+        suffix="此歌曲为日服限定",
     )
 
 

@@ -946,7 +946,7 @@ async def test_linfo_cn_absent_uses_jp_scope(app: App, songs, db, monkeypatch):
         score_tools.linfo_cmd,
         "linfo 紫 领土战争",
         expected,
-        suffix=f"\n{JP_ONLY_NOTE}",
+        suffix=JP_ONLY_NOTE,
     )
 
 

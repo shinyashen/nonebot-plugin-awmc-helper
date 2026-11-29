@@ -152,7 +152,8 @@ async def _(
             note = f"\n{JP_ONLY_NOTE}" if jp and utage_diff is None else ""
             await (
                 UniMessage.image(raw=png)
-                .text(f"\n您要找的是不是这首？{note}")
+                # QQ 里图片段自身换行，文本不加前导 \n（否则渲染出空行）
+                .text(f"您要找的是不是这首？{note}")
                 .finish(at_sender=True)
             )
     if idm := re.match(r"^id\s?([0-9]+)$", name, re.IGNORECASE):
@@ -214,7 +215,8 @@ async def _(
     )
     reply = UniMessage.image(raw=png)
     if jp:
-        reply = reply.text(f"\n{JP_ONLY_NOTE}")
+        # 图片段自身换行，前导 \n 会渲染出空行（用户实测）
+        reply = reply.text(JP_ONLY_NOTE)
     await reply.finish(at_sender=True)
 
 
