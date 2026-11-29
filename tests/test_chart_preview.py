@@ -547,13 +547,34 @@ async def test_command_speed_and_range_args(
 
 
 @pytest.mark.asyncio
-async def test_command_requires_difficulty_color(app: App, db, cache_dir, songs):
-    """缺少「难度色+」前缀 → 可读格式错误提示。"""
+async def test_command_missing_color_defaults_master(
+    app: App, db, cache_dir, songs, monkeypatch, tmp_path
+):
+    """缺色不再报错（2026-11-29 定案与分数线/linfo 同规）：按紫（MASTER，
+    index 3）解析渲染——「谱面预览 8」（8 号 SD-only）单条目直出。"""
     from fake import fake_group_message_event_v11
 
     from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
     from nonebot_plugin_awmc_helper.plugins.chart_preview.__init__ import chart_preview
 
+    fake_out = tmp_path / "fake_preview.mp4"
+    fake_out.write_bytes(b"\x00" * 128)
+    seen: "dict[str, object]" = {}
+
+    async def fake_build(entry, index, range_token=None, hi_speed=7.0):
+        seen["entry"] = entry
+        seen["index"] = index
+        return _preview_result(fake_out)
+
+    monkeypatch.setattr(matchers, "build_preview", fake_build)
+
+    async def fake_deliver(bot, event, entry, result):
+        from nonebot.exception import FinishedException
+
+        raise FinishedException
+
+    monkeypatch.setattr(matchers, "_deliver", fake_deliver)
     await song_service.inject(songs)
     async with app.test_matcher(chart_preview) as ctx:
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
@@ -565,8 +586,7 @@ async def test_command_requires_difficulty_color(app: App, db, cache_dir, songs)
                 [
                     MessageSegment.at(event.user_id),
                     MessageSegment.text(
-                        " 需指定难度色：格式为 谱面预览 <难度色>+<歌名/别名/id>"
-                        "（宴谱用 宴+<id>）"
+                        " 谱面预览渲染中：约需 30–90 秒，完成后自动发送。"
                     ),
                 ]
             ),
@@ -574,6 +594,9 @@ async def test_command_requires_difficulty_color(app: App, db, cache_dir, songs)
             bot=bot,
         )
         ctx.should_finished()
+    entry_id, entry_song, prefer = seen["entry"]
+    assert (entry_id, entry_song.id, str(prefer)) == (8, 8, "SongType.STANDARD")
+    assert seen["index"] == 3  # 缺色 → 紫（MASTER）
 
 
 def test_forward_texts_order_and_stats():

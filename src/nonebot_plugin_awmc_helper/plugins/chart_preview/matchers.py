@@ -28,7 +28,7 @@ chart_preview = on_command("谱面预览", block=True)
 
 _USAGE = (
     "用法：谱面预览 <难度色>+<歌名/别名/id> [谱面流速] [时间范围]\n"
-    "难度色：绿/黄/红/紫/白（宴谱用 宴+<id>）\n"
+    "难度色：绿/黄/红/紫/白（宴谱用 宴+<id>），缺省难度色按紫（MASTER）查询\n"
     "谱面流速：3–9.75、步长 0.25，默认 7.0（非法回退 7.0）\n"
     "时间范围：0:35-1:20 / -1:20 / 0:35-（- 前后可省略一侧）"
 )
@@ -47,6 +47,8 @@ def _parse_args(
     """解析「<难度色>+<歌名/id/别名> [流速] [范围]」。
 
     返回 (难度色或 None, 是否宴, 查询键, 流速(已校验/回退), 范围 token)。
+    缺色不再报错（2026-11-29 定案，与分数线/linfo 同规）：None 由调用方
+    落紫（MASTER，index 3）。
     """
     range_token: str | None = None
     speed = DEFAULT_HI_SPEED
@@ -66,10 +68,6 @@ def _parse_args(
     level, is_utage, query = split_color_query(text)
     if not query or "+" in query:
         raise ValueError("用法：谱面预览 <难度色>+<歌名/别名/id> [流速] [范围]")
-    if not is_utage and level is None:
-        raise ValueError(
-            "需指定难度色：格式为 谱面预览 <难度色>+<歌名/别名/id>（宴谱用 宴+<id>）"
-        )
     return level, is_utage, query, speed, range_token
 
 
@@ -251,6 +249,8 @@ async def _(bot: Bot, event: Event, args=CommandArg()):
     if not text:
         await UniMessage.text(_USAGE).finish(at_sender=True)
     level, is_utage, name, speed, range_token = _parse_args(text)
+    # 缺色 → 紫（MASTER，2026-11-29 定案与分数线/linfo 同规）；宴谱查询
+    # 本就无色，同落 index 3（宴条目按 diff_id 定位，index 不参与选谱）
     index = 3 if level is None else int(level.value)
 
     if is_utage:
@@ -283,7 +283,8 @@ help_registry.declare(
             brief="渲染下落式谱面预览视频（含音频与打击音效，可指定片段）",
             detail=(
                 "格式：谱面预览 <难度色>+<歌名/别名/id> [谱面流速] [时间范围]\n"
-                "难度色：绿/黄/红/紫/白（宴谱用 宴+<id>）。\n"
+                "难度色：绿/黄/红/紫/白（宴谱用 宴+<id>），缺省难度色按紫\n"
+                "（MASTER）查询。\n"
                 "谱面流速：3–9.75、步长 0.25，默认 7.0；非法值回退默认。\n"
                 "时间范围：0:35-1:20 / -1:20 / 0:35-（- 前后可省略一侧），"
                 "自动按小节对齐；片段会带 2 小节前置（音乐渐入、打击音效从内容"
