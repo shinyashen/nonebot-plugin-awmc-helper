@@ -78,6 +78,9 @@ def _chart_key(song: Song, diff: SongDifficulty) -> tuple[int, SongType, int]:
     两谱成绩折叠成一格，14+ 完成表 11103 槽错盖 1103 的 SD 成绩（2026-11-29
     修）。"""
     if diff.type == SongType.UTAGE:
+        from maimai_py.models import SongDifficultyUtage
+
+        assert isinstance(diff, SongDifficultyUtage)
         return (diff.diff_id, diff.type, diff.level_index.value)
     return (song.id, diff.type, diff.level_index.value)
 

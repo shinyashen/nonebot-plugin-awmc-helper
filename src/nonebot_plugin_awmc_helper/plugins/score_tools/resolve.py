@@ -14,6 +14,7 @@
 """
 
 import re
+from typing import TypeAlias
 
 from nonebot_plugin_alconna.uniseg import UniMessage
 
@@ -31,7 +32,7 @@ from ...core.chart_query import split_color_query
 
 _LINE_RE = re.compile(r"^-?[0-9]+(\.[0-9]+)?$")
 
-_Resolved = (
+_Resolved: TypeAlias = (
     "tuple[Song, SongType | None, bool, SongDifficultyUtage | None, LevelIndex | None]"
 )
 """解析链命中结果：(曲, 谱面类型偏好, 日服, 宴谱, 生效难度色或 None)。"""
