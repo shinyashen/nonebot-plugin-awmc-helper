@@ -588,6 +588,76 @@ async def test_ginfo_numeric_title_falls_back_to_name(app: App, db, songs):
     )
 
 
+def _numeric_alias_song():
+    """纯数字别名样例：「411Ψ892」（根 id 1469，Tanchiky，DX-only）+ 真实
+    社区别名「985211」（部署别名库实测）。6 位数字 ≥ 宴谱 id 下限 100000：
+    数字入口先按宴 diff_id 判定（miss 即 None，不落 %10000 折根），再回退
+    名称链——本曲钉住该路径不与 id 语义互串。"""
+    from mocks import make_diff, make_song
+    from maimai_py import Genre, SongType, LevelIndex
+
+    return make_song(
+        1469,
+        '"411Ψ892"',
+        artist="Tanchiky",
+        genre=Genre.ゲームバラエティ,
+        aliases=["985211"],
+        version=25000,
+        diffs=[
+            make_diff(
+                type=SongType.DX,
+                level_index=LevelIndex.MASTER,
+                level="14",
+                level_value=14.6,
+                version=25000,
+            )
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_minfo_numeric_alias_falls_back_to_name(app: App, db, songs, monkeypatch):
+    """纯数字别名（985211 → 411Ψ892）数字入口 miss 后回退别名链。
+
+    minfo 985211：6 位数字先按 id 形态解析（宴 diff_id miss → None），
+    回退后别名精确命中 1469——DX-only 单条目、整曲未玩过 → 「尚未游玩」。"""
+    from mocks import seed_service
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    await seed_service(song_service, [*sample_songs(), _numeric_alias_song()])
+
+    async def fake_minfo(song, binding, song_type=None, notify_slow=None):
+        return None
+
+    monkeypatch.setattr(score_service, "get_minfo", fake_minfo)
+    await _assert_reply(app, score_query.minfo, "minfo 985211", "尚未游玩过该曲目")
+
+
+@pytest.mark.asyncio
+async def test_ginfo_numeric_alias_falls_back_to_name(app: App, db, songs):
+    """ginfo 985211 同款回退：别名命中 1469（DX-only）→ 紫谱缺省 → 无曲线
+    → 暂无统计文案；id 语义（11469=DX 展示 id）不受别名干扰。"""
+    from mocks import seed_service
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    await seed_service(song_service, [*sample_songs(), _numeric_alias_song()])
+    expected = Message(
+        [
+            MessageSegment.at(12345678),
+            MessageSegment.text(" 该谱面暂无游玩统计（新谱样本不足或曲线数据未加载）"),
+        ]
+    )
+    await _send_image_reply(
+        app, score_query.ginfo, "ginfo 985211", expected, with_session=False
+    )
+
+
 @requires_assets
 @pytest.mark.asyncio
 async def test_minfo_alias_lists_entry_ids(app: App, db, songs, monkeypatch):

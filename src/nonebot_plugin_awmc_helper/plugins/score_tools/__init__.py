@@ -79,11 +79,12 @@ async def _(
     if args in ("帮助", ""):
         await spec_help_text(_score_line_spec)
     level_index, is_utage, candidates, line = split_args(args)
-    if line is None:
+    if line is None or not candidates:
         # 格式错误静默：「分数线多少」类闲聊与漏写线的残片同路，不回话
         # （裸发仍出用法；曲目解析未命中保留下方「未找到」回复）。
         # 缺色不再是格式错误（2026-11-29 定案：缺色默认紫出卡），旧
-        # 「无色且非裸数字静默」分支随缺色语义取消
+        # 「无色且非裸数字静默」分支随缺色语义取消；末 token 纯数字被当线
+        # 吃掉后无查询键（分数线 985211）同样无解可查，维持静默
         return
 
     # 解析链单源在 core 侧 resolve.resolve_color_chart（linfo 定数历史共用，

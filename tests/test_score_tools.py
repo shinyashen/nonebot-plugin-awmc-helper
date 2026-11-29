@@ -769,6 +769,123 @@ async def test_score_line_no_color_multi_song_lists_entries(app: App, songs):
     await _assert_reply(app, score_tools.score_line_cmd, "分数线 糖糖 100", expected)
 
 
+def _numeric_alias_song():
+    """纯数字别名样例：「411Ψ892」（根 id 1469，Tanchiky，DX-only）+ 真实
+    社区别名「985211」（部署别名库实测）。6 位数字 ≥ 宴谱 id 下限 100000：
+    数字入口先按宴 diff_id 判定（miss 即 None，不落 %10000 折根），再回退
+    名称链——本曲钉住该路径不与 id 语义互串。"""
+    from mocks import make_diff, make_song
+    from maimai_py import Genre, SongType, LevelIndex
+
+    return make_song(
+        1469,
+        '"411Ψ892"',
+        artist="Tanchiky",
+        genre=Genre.ゲームバラエティ,
+        aliases=["985211"],
+        version=25000,
+        diffs=[
+            make_diff(
+                type=SongType.DX,
+                level_index=LevelIndex.MASTER,
+                level="14",
+                level_value=14.6,
+                version=25000,
+            )
+        ],
+    )
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_score_line_numeric_alias_falls_back_to_name(app: App, db, songs):
+    """纯数字别名（985211 → 411Ψ892）：数字入口 miss 后回退别名链出卡。
+
+    分数线 985211 100：6 位数字先按 id 形态解析（宴 diff_id miss → None），
+    回退后别名精确命中 1469，缺色默认紫 → DX MASTER 卡。"""
+    from mocks import seed_service
+
+    from nonebot_plugin_awmc_helper.plugins import score_tools
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    song = _numeric_alias_song()
+    await seed_service(song_service, [*sample_songs(), song])
+    diff = song.difficulties.dx[0]
+    await _assert_image_reply(
+        app,
+        score_tools.score_line_cmd,
+        "分数线 985211 100",
+        lambda: _card_of(song, diff),
+    )
+
+
+@pytest.mark.asyncio
+async def test_score_line_bare_number_without_line_silent(app: App, db, songs):
+    """末 token 纯数字被当线吃掉后无查询键（分数线 985211）：维持静默。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.plugins import score_tools
+
+    await seed_service_with_alias_song()
+    for text in ("分数线 985211", "分数线 39"):
+        event = fake_group_message_event_v11(message=text, user_id=12345678)
+        async with app.test_matcher(score_tools.score_line_cmd) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ctx.receive_event(bot, event)
+            ctx.should_call_api(
+                "get_group_info",
+                {"group_id": 87654321},
+                result={
+                    "group_id": 87654321,
+                    "group_name": "g",
+                    "member_count": 1,
+                    "max_member_count": 10,
+                },
+            )
+            ctx.should_call_api(
+                "get_group_member_info",
+                {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+                result={
+                    "user_id": 12345678,
+                    "role": "member",
+                    "card": "",
+                    "nickname": "t",
+                },
+            )
+            ctx.should_finished()
+
+
+async def seed_service_with_alias_song():
+    from mocks import seed_service
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    await seed_service(song_service, [*sample_songs(), _numeric_alias_song()])
+
+
+@pytest.mark.asyncio
+async def test_linfo_numeric_alias_falls_back_to_name(app: App, db, songs):
+    """linfo 985211：无线形态数字被 split_args 当线吃掉后还原为查询键，
+    回退别名链命中 1469（DX-only），无定数历史 → 「定数没变过」文本。"""
+    from nonebot_plugin_awmc_helper.plugins import score_tools
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    await seed_service_with_alias_song()
+    song = await song_service.by_id(1469)
+    assert song is not None
+    await _assert_reply(
+        app,
+        score_tools.linfo_cmd,
+        "linfo 985211",
+        f"「{song.title}」紫谱面定数没变过（国服现行 14.6）",
+    )
+
+
 @requires_assets
 @pytest.mark.asyncio
 async def test_linfo_cn_absent_uses_jp_scope(app: App, songs, db, monkeypatch):
