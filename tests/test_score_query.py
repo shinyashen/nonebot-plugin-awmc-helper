@@ -3,7 +3,7 @@
 import asyncio
 
 import pytest
-from mocks import requires_assets, sample_songs
+from mocks import sample_songs, requires_assets
 from nonebug import App
 
 BASE_DF = "https://www.diving-fish.com/api/maimaidxprober"

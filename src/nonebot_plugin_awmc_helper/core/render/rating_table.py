@@ -10,7 +10,7 @@ from typing import Any
 from collections.abc import Callable
 
 from PIL import Image, ImageDraw
-from maimai_py import Song, FCType, FSType, RateType, SongDifficulty, SongType
+from maimai_py import Song, FCType, FSType, RateType, SongType, SongDifficulty
 
 from . import table_template
 from .fonts import FONT_NUM, font

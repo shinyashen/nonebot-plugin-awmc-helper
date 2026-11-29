@@ -306,7 +306,7 @@ async def test_cond_table_score_match_per_chart_type(songs, monkeypatch):
     里靠后的 SD 成绩覆盖。键补类型后各格取各自谱面的成绩（2026-11-29 修）。
     """
     from PIL import Image as PILImage
-    from maimai_py import RateType, ScoreExtend, SongType, LevelIndex
+    from maimai_py import RateType, SongType, LevelIndex, ScoreExtend
 
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import rating_table
@@ -338,7 +338,8 @@ async def test_cond_table_score_match_per_chart_type(songs, monkeypatch):
     assert song is not None
     sd = song.get_difficulty(SongType.STANDARD, LevelIndex.MASTER)
     dx = song.get_difficulty(SongType.DX, LevelIndex.MASTER)
-    assert sd is not None and dx is not None
+    assert sd is not None
+    assert dx is not None
     assert sd.level == dx.level == "13"  # 同根同槽：事故形态锚点
 
     def score(type_, ach):
