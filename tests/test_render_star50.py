@@ -31,6 +31,7 @@ def _row(song_id=1, *, dx=2900, dx_max=3000, const=13.5, dx_star=None):
     )
 
 
+@requires_assets
 def test_dx_star67_icon_geometry():
     """6★/7★ 合成图：槽位尺寸、非空、数字与✦取金黄系（1★ 形状 5★ 色）。"""
     from nonebot_plugin_awmc_helper.core.render.star_rate import dx_star67_icon
@@ -51,6 +52,7 @@ def test_dx_star67_icon_geometry():
         assert g > b
 
 
+@requires_assets
 def test_dx_star67_icon_official_path_untouched():
     """1-5★ 走官方素材：合成函数不接管官方档（assets.dx_star_icon 未动）。"""
     from nonebot_plugin_awmc_helper.core.render.assets import assets
