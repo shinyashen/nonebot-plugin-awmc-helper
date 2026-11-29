@@ -155,7 +155,7 @@ def star50_help(theme: str = DEFAULT_THEME) -> bytes:
         )
         draw.text(
             (px + pill_w / 2, y0 + 50),
-            "100%" if pct == 100 else f"≥{pct}%",
+            "100%" if pct == 100 else f"{pct}%+",
             font=font(16, FONT_NUM),
             fill=_GRAY,
             anchor="mm",
@@ -205,7 +205,7 @@ def star50_help(theme: str = DEFAULT_THEME) -> bytes:
         )
         draw.text((270, y), desc, font=font(22, FONT_HAN), fill=_DARK, anchor="lm")
         draw.text(
-            (1060, y), f"最大 {mx}", font=font(22, FONT_NUM), fill=_GRAY, anchor="rm"
+            (1060, y), f"最大 {mx}", font=font(22, FONT_HAN), fill=_GRAY, anchor="rm"
         )
     draw.text(
         (100, 776),
@@ -222,7 +222,7 @@ def star50_help(theme: str = DEFAULT_THEME) -> bytes:
     )
     cap5 = SHIFT[5]
     ladder = [
-        (name, "—（最低段）" if mn == float("-inf") else f"≥{mn - cap5:.2f}")
+        (name, "<5.50" if mn == float("-inf") else f"≥{mn - cap5:.2f}")
         for name, mn in RANKS
     ]
     for i, (rname, th) in enumerate(ladder):
@@ -230,7 +230,7 @@ def star50_help(theme: str = DEFAULT_THEME) -> bytes:
         x, y = 100 + col * 520, 912 + row * 44
         asset_rel, is_plus = RANK_PLATES[rname]
         draw.text((x, y), rname, font=font(19, FONT_NUM), fill=_DARK, anchor="lm")
-        draw.text((x + 178, y), th, font=font(19, FONT_NUM), fill=_GRAY, anchor="lm")
+        draw.text((x + 178, y), th, font=font(19, FONT_HAN), fill=_GRAY, anchor="lm")
         thumb = Image.open(Path(assets.static_path()) / "mai" / "pic" / asset_rel)
         thumb = thumb.convert("RGBA").resize((150, 28))
         im.alpha_composite(thumb, (x + 250, y - 14))
