@@ -50,6 +50,7 @@ from ..constants import (
     DX_VERSION_CODES,
     UTAGE_LEVEL_STRIDE,
     SOURCE_NAME_TO_VERSION,
+    root_song_id,
     normalize_text,
     level_from_value,
     align_version_code,
@@ -267,7 +268,7 @@ def parse_maimaiinfo(all_data: dict[str, dict], dschange: dict) -> dict[int, Ent
             song_id, level_id = utage_ids(int(key))
         else:
             kind = "sd" if item.get("type") == "SD" else "dx"
-            song_id, level_id = int(key) % DX_ID_OFFSET, 0
+            song_id, level_id = root_song_id(int(key)), 0
         info = item.get("basic_info", {})
         entry = songs.setdefault(song_id, Entry(song_id=song_id))
         entry.title = entry.title or info.get("title", "")
@@ -470,7 +471,7 @@ def parse_lxns(song_list: dict, *, today: date | None = None) -> dict[int, Entry
                 pass  # 非法日期不拦（按在列处理，宁滥勿删）
         raw_id = int(item["id"])
         # 落雪 raw_id 三命名空间（SD/DX/宴）统一取根：DX_OFFSET 与宴步进同为 10000
-        song_id = raw_id % DX_ID_OFFSET
+        song_id = root_song_id(raw_id)
         entry = songs.setdefault(song_id, Entry(song_id=song_id))
         entry.title = entry.title or item.get("title", "")
         entry.artist = entry.artist or item.get("artist", "")
@@ -2263,7 +2264,7 @@ def pending_to_song(pending: PendingSong) -> Song:
 def parse_pending_item(payload: dict) -> PendingSong | None:
     """otoge 条目 → :class:`PendingSong`；**可查 gate** 不满足返回 None。
 
-    gate（Q33 用户口径）：标题非空且至少一张 sd/dx 谱面的定数（``*_i``）
+    gate（用户口径）：标题非空且至少一张 sd/dx 谱面的定数（``*_i``）
     可解析为浮点——``?``/空/缺都不算；不满足说明该曲还没有可展示的核心
     信息，继续留在 pending 等 otoge/官方补数。
     """
@@ -2405,7 +2406,7 @@ async def _excluded_song_ids() -> set[int]:
     from ..config import plugin_config
 
     return {
-        int(x) % DX_ID_OFFSET
+        root_song_id(int(x))
         for x in plugin_config.awmc_song_denylist
         if isinstance(x, (int, float)) and int(x) > 0
     }

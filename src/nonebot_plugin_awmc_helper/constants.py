@@ -478,3 +478,14 @@ def chart_display_id(song, diff) -> int:
     if isinstance(diff, SongDifficultyUtage):
         return diff.diff_id
     return song.get_divingfish_id(diff.type, diff.level_index)
+
+
+def root_song_id(raw_id: int) -> int:
+    """任意机台 id（SD 根 id / DX 展示 id / 宴 6 位 diff_id）→ 曲级根 id。
+
+    宴 id = UTAGE_ID_BASE + level_id × UTAGE_LEVEL_STRIDE + 根 id，两项
+    均为 DX_ID_OFFSET 整倍数，取模精确折回宿主根 id。结果只可用于**键
+    归一/集合匹配**（别名折叠、轮询键、disabled 集、封面命名），不得作
+    为 ``by_id`` 直查键——宴 id 归一根后会误配同根普通曲（宿主定位走
+    ``songs.by_utage_id``）。"""
+    return raw_id % DX_ID_OFFSET

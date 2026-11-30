@@ -306,3 +306,37 @@ async def test_poll_utage_rotation_not_triggered(
     )
     await songs_mod._hourly_cn_poll()
     assert triggered == []
+
+
+@pytest.mark.asyncio
+async def test_poll_titles_skip_utage_entries(db, cn_mock, no_templates, monkeypatch):
+    """通知 titles 跳过宴条目：6 位 id 折根不再以 [X] 宴标题覆盖宿主根键。
+
+    真实宴轮换 [回]ハム太郎とっとこうた(111113) 随载荷进入 titles 构建；
+    旧实现按根 id 折叠会把 titles[1113] 覆盖成 [回] 前缀宴标题（宴 id
+    数值恒更大、dict 后者覆盖）。修复后宴条目不进映射——宿主不在载荷时
+    1113 键干脆不存在。
+    """
+    from nonebot_plugin_awmc_helper.core import songs as songs_mod
+
+    triggered = []
+
+    async def fake_on_update(a, r, t):
+        triggered.append((a, r, t))
+
+    monkeypatch.setattr(songs_mod, "_on_cn_update", fake_on_update)
+    await songs_mod._hourly_cn_poll()  # 基线
+
+    # 双源普通新增（1301）触发一次通知；宴轮换仅落雪侧在列，不构成更新
+    cn_mock.get(f"{LXNS_BASE}/api/v0/maimai/song/list", params={"notes": "false"}).mock(
+        return_value=httpx.Response(
+            200, json=make_lxns(with_new=True, with_utage_new=True)
+        )
+    )
+    cn_mock.get(DF_URL).mock(
+        return_value=httpx.Response(200, json=make_divingfish(with_new=True))
+    )
+    await songs_mod._hourly_cn_poll()
+    assert triggered, "双源普通新增应触发一次通知"
+    assert triggered[0][0] == {1301}
+    assert 1113 not in triggered[0][2]

@@ -8,11 +8,11 @@ id 规则（2026-10-24 实测，见 ``local/reference/chart-preview-notes.md`` �
 （BLACK ROSE 1001 ↔ 11001、ラグトレイン 1355 ↔ 11355），因此 DX 谱面直接取
 根 id+10000，SD 谱面先试根 id、404 再试 +10000 兜底；音频按 %10000 取根。
 全部无需 token。宿主为落雪的公开素材服务（SEGA 版权内容，热链口径经用户
-拍板，见 QUESTIONS.md Q61 结案记录）。
+拍板定案）。
 """
 
 from . import ExtError, ext_request
-from ...constants import DX_ID_OFFSET
+from ...constants import DX_ID_OFFSET, root_song_id
 from ..render.chart_audio import SOUND_NAMES
 
 ASSETS_BASE = "https://assets2.lxns.net"
@@ -36,10 +36,9 @@ async def fetch_chart_text(root_id: int, *, dx: bool) -> tuple[str, int]:
     if text is not None:
         return text, primary
     fallback = primary + DX_ID_OFFSET if not dx else root_id
-    if fallback != primary:
-        text = await _fetch_chart_file(fallback)
-        if text is not None:
-            return text, fallback
+    text = await _fetch_chart_file(fallback)
+    if text is not None:
+        return text, fallback
     raise ChartNotAvailableError(
         f"素材站没有该谱面数据（id {root_id} {'DX' if dx else 'SD'}）"
     )
@@ -76,7 +75,7 @@ async def fetch_music(root_id: int) -> bytes:
     """拉取整曲 mp3（64kbps 整曲；404 抛 :class:`ChartNotAvailableError`）。"""
     resp = await ext_request(
         "GET",
-        f"{ASSETS_BASE}/maimai/music/{root_id % DX_ID_OFFSET}.mp3",
+        f"{ASSETS_BASE}/maimai/music/{root_song_id(root_id)}.mp3",
         name="落雪曲目音频",
         retries=0,
         timeout=120,

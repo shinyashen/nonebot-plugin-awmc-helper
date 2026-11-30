@@ -22,7 +22,7 @@ from maimai_py import Genre
 from . import ExtError, ExtNetworkError, get_client
 from .. import store, songdb
 from ...config import plugin_config
-from ...constants import GENRE_TO_ZH, DX_ID_OFFSET, normalize_text
+from ...constants import GENRE_TO_ZH, DX_ID_OFFSET, root_song_id, normalize_text
 
 _PORTAL_ORIGIN = "https://portal.mumur.net"
 _HOSTS = (
@@ -321,7 +321,7 @@ def entry_to_doc(
     if not sheets:
         return None
     doc["sheets"] = sheets
-    return music_id % DX_ID_OFFSET, doc
+    return root_song_id(music_id), doc
 
 
 def _otoge_fact(item: dict) -> dict | None:
@@ -355,7 +355,7 @@ def harvest_aliases(entries: list[dict]) -> dict[int, list[str]]:
     """条目别名收割（根 id 折叠 → 原始别名；归一化在 provider 合并层做）。"""
     out: dict[int, list[str]] = {}
     for entry in entries:
-        root = int(entry["id"]) % DX_ID_OFFSET
+        root = root_song_id(int(entry["id"]))
         aliases = [a["alias"] for a in entry.get("aliases") or [] if a.get("alias")]
         if aliases:
             out.setdefault(root, []).extend(aliases)
@@ -439,9 +439,7 @@ async def _walk_targets(budget_seconds: float) -> dict:
     # 断点续走时此前各晚已落库的成果；新增/删除别名以 MuNET 现态为准的强同步
     # 仅在单晚走完全程时成立，多晚拼接对存活曲只增不删——别名列表近似只增）
     await store.upsert_song_aliases(_SOURCE, collected)
-    pruned = await store.prune_song_aliases(
-        _SOURCE, {t % DX_ID_OFFSET for t in targets}
-    )
+    pruned = await store.prune_song_aliases(_SOURCE, {root_song_id(t) for t in targets})
     await store.kv_set(
         _WALK_KV, {"cursor": None, "finished_at": time.time(), "count": len(collected)}
     )

@@ -1,4 +1,5 @@
-"""柚子逐牌曲单缓存与国服牌子过筛（Q60 定案：只作查询时过筛，不进曲库管线）。
+"""柚子逐牌曲单缓存与国服牌子过筛（定案：只作查询时过筛，不进曲库管线；
+决策见 song-db-design.md 牌单过筛节）。
 
 数据 = 柚子 ``maimaidx/music/get_plate``（Hoshino 完成表曲单同源），逐牌
 白名单语义——同时承载「日服已删・国服在列」曲的排除（真代 ハッピーシンセ
@@ -38,7 +39,7 @@ from .plates import (
     plate_version_range,
 )
 from .ext.yuzu import get_plate_list
-from ..constants import DX_ID_OFFSET
+from ..constants import DX_ID_OFFSET, root_song_id
 
 _KV_KEY = "yuzu_plate_list"
 """kv_cache 键：``{"fetched_at": 秒, "content": 柚子原始 content}``。"""
@@ -206,7 +207,7 @@ async def _disabled_fetch() -> "frozenset[int]":
     songs = (await fetch_song_list(notes=False)).get("songs", [])
     _disabled_cache = {
         "ids": frozenset(
-            int(s["id"]) % DX_ID_OFFSET for s in songs if s.get("disabled")
+            root_song_id(int(s["id"])) for s in songs if s.get("disabled")
         ),
         "fetched_at": time.time(),
     }
@@ -222,7 +223,7 @@ def is_current_batch_newcomer(song) -> bool:
 async def plate_admission(
     song, diff, *, plate_ids, remaster_ids=None, disabled=None
 ) -> bool:
-    """国服牌子入表判定：白名单（Q60）∨ 当期新曲受控放行。
+    """国服牌子入表判定：白名单 ∨ 当期新曲受控放行。
 
     放行面 = :func:`is_current_batch_newcomer` 且**落雪 disabled 删除检查
     通过**；``disabled=None``（检查不可用）不放行（fail-closed）。
@@ -231,7 +232,7 @@ async def plate_admission(
         return True
     if disabled is None or not is_newcomer_diff(diff):
         return False
-    return song.id % DX_ID_OFFSET not in disabled
+    return root_song_id(song.id) not in disabled
 
 
 def admission_fingerprint(
@@ -281,11 +282,11 @@ class _FilteredPlates:
                 obj.song.id in self._ids or obj.song.id + DX_ID_OFFSET in self._ids
             ):
                 # 当期新曲受控放行（2026-10-30）：删除检查 fail-closed
-                # （disabled 集为根 id 空间，与库对象一致；% 归一兜底）
+                # （disabled 集为根 id 空间，与库对象一致；root_song_id 归一）
                 if not (
                     self._disabled is not None
                     and is_current_batch_newcomer(obj.song)
-                    and obj.song.id % DX_ID_OFFSET not in self._disabled
+                    and root_song_id(obj.song.id) not in self._disabled
                 ):
                     continue  # （song 级判定：库对象不带谱面版本，CN 视图组级口径）
             levels = obj.levels
@@ -344,7 +345,7 @@ async def collect_plate_entries(
     entries、入表状态指纹三处共用——任一消费方各写各的过滤必然漂移（11876
     错位事故：底图含放行曲、叠章不含，行数不一致全网错位）。
 
-    区间（in_plate_scope）→ 白名单（Q60）→ 当期新曲受控放行（删除检查
+    区间（in_plate_scope）→ 白名单 → 当期新曲受控放行（删除检查
     fail-closed，惰性拉 disabled）。返回 ``(entries, bypass)``：entries 为
     ``(song, diff)`` 列表；bypass 为经受控放行的根 id 元组（底图指纹用）。
     """

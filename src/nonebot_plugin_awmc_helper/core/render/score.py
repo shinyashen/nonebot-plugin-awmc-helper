@@ -27,10 +27,10 @@ from .assets import assets
 from .best50 import draw_score_row
 from .nb_chart import major_type_of
 from ...constants import (
-    DX_ID_OFFSET,
     LEVEL_INDEX_EN,
     THEME_PRISM_PLUS,
     ds_text,
+    root_song_id,
     chart_display_id,
 )
 from .table_layout import (
@@ -90,7 +90,7 @@ class DrawScore:
     def _design_text(self) -> str:
         return credit_text(self._service)
 
-    # -- 推分推荐卡（R3，NB draw_rise / while_rise_pic） ---------------------
+    # -- 推分推荐卡（对齐 NB 版 draw_rise / while_rise_pic） ------------------
 
     def _while_rise_pic(self, data: list[dict], base_x: int) -> None:
         """循环绘制上分推荐行卡。
@@ -245,7 +245,7 @@ class DrawScore:
         )
         return image_to_bytes(self._im.crop((200, 0, 1200, total_height)))
 
-    # -- 等级进度卡（R4，NB whiledraw / _while_pic / draw_plan / draw_category）
+    # -- 等级进度卡（对齐 NB 版 whiledraw / _while_pic / draw_plan / draw_category）
 
     def whiledraw(
         self,
@@ -272,7 +272,7 @@ class DrawScore:
         """绘制未游玩谱面小卡（20 列 × N 行，border_progress_* 难度框）。
 
         ``items``：**(游戏内谱面 id, level_index, level_value)**——NB 显示
-        per-type id（DX 曲 10231 形状）；曲绘按根 id（% 10000）回退链取。
+        per-type id（DX 曲 10231 形状）；曲绘按根 id（root_song_id 归一）回退链取。
         """
         dr = ImageDraw.Draw(self._im)
         step, start_x = 65, 55
@@ -282,7 +282,7 @@ class DrawScore:
             y = start_y + row * step
             # Hoshino 图层序：先曲绘后难度框（框缘压住曲绘边一像素）
             self._im.alpha_composite(
-                assets.cover(song_id % DX_ID_OFFSET).resize((55, 55)), (x, y)
+                assets.cover(root_song_id(song_id)).resize((55, 55)), (x, y)
             )
             self._im.alpha_composite(
                 assets.pic(f"border_progress_{LEVEL_INDEX_EN[li]}.png"), (x - 4, y - 4)

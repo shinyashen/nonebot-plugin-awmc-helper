@@ -57,6 +57,7 @@ from ...constants import (
     DEFAULT_THEME,
     SERVICE_DISPLAY,
     ds_text,
+    root_song_id,
 )
 from .table_layout import (
     B50_B15_TOP,
@@ -224,7 +225,7 @@ def cover_song_id(score: ScoreExtend) -> int:
     根 id 收录其官方曲绘（已与 otoge-db 官方 jacket 逐一比对确认），取模
     同样命中。新版本素材包未收录的新宴谱宿主由 cover 候选链落占位图。
     """
-    return score.id % DX_ID_OFFSET
+    return root_song_id(score.id)
 
 
 def dani_plate_num(course_rank: int) -> str:

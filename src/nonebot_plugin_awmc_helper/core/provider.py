@@ -25,7 +25,7 @@ from maimai_py.providers.yuzu import YuzuProvider
 
 from . import store, songdb
 from .songdb import Scope
-from ..constants import DX_ID_OFFSET, normalize_text, strip_chart_prefix
+from ..constants import root_song_id, normalize_text, strip_chart_prefix
 
 # 别名源标识（get_aliases 拉取注册、munet 写库 source 键、songs 合并清单共用；
 # 顺序即合并优先序，拉取方法与持久化开关的接线留在 get_aliases 本地）
@@ -91,7 +91,7 @@ class AwmcAliasProvider(IAliasProvider):
         """最近一次合并的完整别名库（含仅日服曲目条目），日服 fallback 搜索用。"""
 
     async def get_aliases(self, client) -> dict[int, list[str]]:
-        """三源合并，返回**去前后缀**别名库（维护口径，Q31）。
+        """三源合并，返回**去前后缀**别名库（入库前剥谱面类型前后缀的维护口径，已定案）。
 
         每条别名经 ``strip_chart_prefix`` 剥离谱面类型前缀（dx/标准/标/宴 +
         该曲宴谱汉字裸写与 [汉字] 括号形式）与后缀（dx/标准，dx 前置 ASCII
@@ -170,7 +170,7 @@ class AwmcAliasProvider(IAliasProvider):
 
     async def _fetch_lxns(self, client) -> list[tuple[int, list[str]]]:
         raw = await self._lxns.get_aliases(client)
-        return [(int(sid) % DX_ID_OFFSET, aliases) for sid, aliases in raw.items()]
+        return [(root_song_id(int(sid)), aliases) for sid, aliases in raw.items()]
 
     async def _fetch_munet(self, client) -> list[tuple[int, list[str]]]:
         """MuNET 别名快照（库内读，永不失败）：全量走查离线写入，见

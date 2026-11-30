@@ -42,6 +42,7 @@ from ..constants import (
     DX_ID_OFFSET,
     UTAGE_ID_BASE,
     CHART_TYPE_BY_PREFIX,
+    root_song_id,
     normalize_text,
     strip_chart_prefix,
 )
@@ -301,8 +302,6 @@ class SongService:
         self._ready = asyncio.Event()
         # 别名索引：归一化别名 → 曲目 id 集合（三源合并，同名可对应多曲）
         self._alias_index: dict[str, set[int]] = {}
-        # 标题精确索引（小写）→ song_id
-        self._title_index: dict[str, int] = {}
         # 宴谱汉字集（前缀剥离用）：运行时全部宴谱的 kanji 及其简体形态
         self._utage_kanji: set[str] = set()
         # 宴谱 diff_id → 宿主根 id（CN 运行时视图；by_utage_id 定位用）
@@ -441,11 +440,9 @@ class SongService:
 
     async def _apply_to_cache(self, all_songs: list[Song]) -> None:
         index: dict[str, set[int]] = {}
-        titles: dict[str, int] = {}
         utage_kanji: set[str] = set()
         utage_index: dict[int, int] = {}
         for song in all_songs:
-            titles[song.title.lower()] = song.id
             for alias in song.aliases or []:
                 index.setdefault(normalize_text(alias), set()).add(song.id)
             for diff in song.get_difficulties(SongType.UTAGE):
@@ -457,7 +454,6 @@ class SongService:
         for la in await store.get_local_aliases():
             index.setdefault(normalize_text(la.alias), set()).add(la.song_id)
         self._alias_index = index
-        self._title_index = titles
         self._utage_kanji = utage_kanji
         self._utage_index = utage_index
         self._ready.set()
@@ -663,7 +659,7 @@ class SongService:
     async def jp_by_id(self, song_id: int) -> Song | None:
         """日服视图按根 id 取曲（id 搜索的 fallback）。"""
         jp = await self._jp_songs_map()
-        return jp.get(song_id % DX_ID_OFFSET)
+        return jp.get(root_song_id(song_id))
 
     # -- pending 兜底（id 未收录新曲）---------------------------------
 
@@ -928,7 +924,7 @@ class SongService:
         查询先过 QUERY_ALIASES 解析（中文昵称/单字，显式语境专用）→ 等价类
         needle 集（本名/別名義/curated 名义串），任一 needle 整串包含于
         note_designer 即命中；精确命中排前。用户可见行为变化：由旧版
-        「实名精确相等」扩展为等价类包含式（Q55 拍板）。匹配域为标准/DX
+        「实名精确相等」扩展为等价类包含式（已定案）。匹配域为标准/DX
         谱面——宴谱谱师不参与（2026-11-14 用户拍板，随搜索域排宴）。
         """
         from .designer import match as _designer_match
@@ -1146,7 +1142,7 @@ def _poll_keys(items: list[dict]) -> set[songdb.DetectKey]:
     for s in items:
         if s.get("disabled"):
             continue
-        raw_id, base = int(s["id"]), int(s["id"]) % DX_ID_OFFSET
+        raw_id, base = int(s["id"]), root_song_id(int(s["id"]))
         if raw_id >= UTAGE_ID_BASE:
             continue
         diffs = s.get("difficulties", {})
@@ -1185,9 +1181,13 @@ async def _hourly_cn_poll() -> None:
         if i < DX_ID_OFFSET:
             df_keys.add((i, "sd"))
         elif i < UTAGE_ID_BASE:
-            df_keys.add((i % DX_ID_OFFSET, "dx"))
+            df_keys.add((root_song_id(i), "dx"))
+    # 通知文案按宿主根 id 取曲名：跳过宴条目——宴 id 数值恒更大，dict
+    # 后者覆盖会让 titles[根 id] 变成 [X] 前缀的宴标题而非宿主曲名
     titles = {
-        int(s["id"]) % DX_ID_OFFSET: s.get("title", "") for s in light.get("songs", [])
+        root_song_id(int(s["id"])): s.get("title", "")
+        for s in light.get("songs", [])
+        if int(s["id"]) < UTAGE_ID_BASE
     }
     known = {
         (int(sid), kind)
