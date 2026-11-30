@@ -398,7 +398,7 @@ async def _(
     )
     if arcade is None:
         await UniMessage.text(" 已订阅的机厅中未找到该机厅").finish(at_sender=True)
-    # 正则已约束 amount_raw ∈ 数字/＋/+/－/-：else 分支不可达（死代码清理）
+    # 数字直取人数、符号按 1 计（正则已约束字符集）
     if amount_raw in ("＋", "+", "－", "-"):
         amount = 1
     else:
