@@ -17,6 +17,7 @@ from .preview import (
 )
 from ...config import plugin_config
 from ...core.ext import ExtError
+from ...constants import root_song_id
 from ...core.help import CommandSpec, help_registry
 from ...core.songs import song_service
 from ...core.types import SongType, LevelIndex
@@ -45,6 +46,8 @@ _NOT_FOUND = (
     "未找到该歌曲，请确认曲名/别名，或先用「查歌」确认 id 后用"
     "「谱面预览 <难度色>+id」指定"
 )
+
+_NO_UTAGE_TEXT = " 该曲目没有宴谱；宴谱请用「谱面预览 宴+<6 位 diff_id>」指定"
 
 
 def _parse_args(
@@ -80,7 +83,7 @@ def _parse_args(
 def _dedupe_entries(entries: list) -> list:
     """按「根 id + 谱面类型」去重（CN/日服视图同曲会各出一条，展示 id 相同）。
 
-    根 id = ``song.id % 10000``：CN 视图曲 id 带 10000 段，日服视图不带；同一
+    根 id = ``root_song_id(song.id)``：CN 视图曲 id 带 10000 段，日服视图不带；同一
     曲在别名链里可能同时命中两个视图对象，不去重就会在「请用 id 指定」列表里
     出现重复行。SD/DX 双谱曲 prefer 不同 → 两条都保留，由用户按 id 选择。
     """
@@ -91,7 +94,7 @@ def _dedupe_entries(entries: list) -> list:
         # 根 id + 类型 + 条目 id：CN/日服同曲同谱面（展示 id 相同）去重；
         # 宴谱不同 diff_id 是不同谱面，必须保留（只按根 id+类型去重会把
         # 同宿主的多张宴谱吞掉）。
-        key = (song.id % 10000, prefer, entry_id)
+        key = (root_song_id(song.id), prefer, entry_id)
         if key in seen:
             continue
         seen.add(key)
@@ -196,8 +199,6 @@ async def _resolve_normal_entry(name: str):
 
 def _utage_diffs(song) -> list:
     """曲目的宴谱难度列表（不 import maimai_py：按 duck typing 取字段）。"""
-    from ...core.types import SongType
-
     try:
         diffs = song.get_difficulties(SongType.UTAGE)
     except (AttributeError, ValueError):
@@ -206,7 +207,12 @@ def _utage_diffs(song) -> list:
 
 
 async def _resolve_utage_entry(name: str):
-    """宴谱定位：6 位 diff_id 直查；否则找宿主曲再选宴谱（多张列 diff_id）。"""
+    """宴谱定位：6 位 diff_id 直查；否则找宿主曲再选宴谱（多张列 diff_id）。
+
+    数字未命中 id 空间时回退名称链（与 :func:`_resolve_normal_entry` 同款
+    双轨，2026-11-30 定案）：纯数字曲名也可达。全链路找不到 →「未找到」；
+    找到曲但无宴谱 → 统一的「该曲目没有宴谱」。
+    """
     if name.isdigit():
         hit = await song_service.resolve_raw_chart(int(name))
         if hit is not None:
@@ -218,9 +224,13 @@ async def _resolve_utage_entry(name: str):
                 return (uts[0].diff_id, song, None)
             if len(uts) > 1:
                 await _list_utage(uts, song)
-        await UniMessage.text(_NOT_FOUND).finish(at_sender=True)
+            # 数字命中但该曲无宴谱：直接统一文案（不再当曲名找——数字
+            # 在宴模式下语义就是 id）
+            await UniMessage.text(_NO_UTAGE_TEXT).finish(at_sender=True)
 
     entries = _dedupe_entries(await song_service.entries_for_name(name))
+    if not entries:
+        await UniMessage.text(_NOT_FOUND).finish(at_sender=True)
     ut_entries = [entry for entry in entries if entry[2] is None]
     if len(ut_entries) == 1:
         return ut_entries[0]
@@ -237,9 +247,7 @@ async def _resolve_utage_entry(name: str):
             return (uts[0].diff_id, song, None)
         if len(uts) > 1:
             await _list_utage(uts, song)
-    await UniMessage.text(
-        " 该曲目没有宴谱；宴谱请用「谱面预览 宴+<6 位 diff_id>」指定"
-    ).finish(at_sender=True)
+    await UniMessage.text(_NO_UTAGE_TEXT).finish(at_sender=True)
 
 
 async def _list_utage(uts, song) -> None:

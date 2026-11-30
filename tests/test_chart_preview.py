@@ -1237,3 +1237,104 @@ def test_sidecar_roundtrip_keeps_buddy_stats(tmp_path):
     text = matchers._song_info_text((111355, Song(), None), cached)
     assert "音符分布（1P）" in text
     assert "音符分布（2P）" in text
+
+
+@pytest.mark.asyncio
+async def test_command_utage_numeric_miss_falls_back_to_name(
+    app: App, db, cache_dir, songs, monkeypatch, tmp_path
+):
+    """宴+数字未命中 id 空间 → 回退名称链（2026-11-30 定案，与普通模式双轨同款）。"""
+    from fake import fake_group_message_event_v11
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
+    from nonebot_plugin_awmc_helper.plugins.chart_preview.__init__ import chart_preview
+
+    await song_service.inject(songs)
+    song_199 = next(s for s in songs if s.id == 199)
+    fake_out = tmp_path / "utage_fallback.mp4"
+    fake_out.write_bytes(b"\x00" * 64)
+    seen: "dict[str, object]" = {}
+
+    async def fake_resolve(raw_id):
+        return None  # 数字不是任何 id
+
+    async def fake_entries(name, **kwargs):
+        seen["name"] = name
+        return [(111355, song_199, None)]  # 蛸宴条目（prefer None）
+
+    async def fake_prepare(entry, index, range_token=None, hi_speed=7.0):
+        seen["entry"] = entry
+        return _prepared_stub(fake_out)
+
+    async def fake_render(prepared):
+        return _preview_result(fake_out, label="蛸")
+
+    async def fake_deliver(bot, event, entry, result):
+        from nonebot.exception import FinishedException
+
+        raise FinishedException
+
+    monkeypatch.setattr(song_service, "resolve_raw_chart", fake_resolve)
+    monkeypatch.setattr(song_service, "entries_for_name", fake_entries)
+    monkeypatch.setattr(matchers, "prepare_preview", fake_prepare)
+    monkeypatch.setattr(matchers, "render_prepared", fake_render)
+    monkeypatch.setattr(matchers, "_deliver", fake_deliver)
+    async with app.test_matcher(chart_preview) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        event = fake_group_message_event_v11(message="谱面预览 宴+999999")
+        ctx.receive_event(bot, event)
+        ctx.should_call_send(
+            event,
+            Message(
+                [
+                    MessageSegment.at(event.user_id),
+                    MessageSegment.text(
+                        " 谱面预览渲染中：约需 30–90 秒，完成后自动发送。"
+                    ),
+                ]
+            ),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_finished()
+    assert seen["name"] == "999999"  # 数字串作为曲名/别名参与名称链
+    assert seen["entry"] == (111355, song_199, None)
+
+
+@pytest.mark.asyncio
+async def test_command_utage_numeric_hit_no_utage_unified_text(
+    app: App, db, cache_dir, songs, monkeypatch
+):
+    """宴+数字命中宿主但无宴谱 → 统一「该曲目没有宴谱」文案（与名称路一致），
+    且不发「渲染中」提示。"""
+    from fake import fake_group_message_event_v11
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.types import SongType
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
+    from nonebot_plugin_awmc_helper.plugins.chart_preview.__init__ import chart_preview
+
+    await song_service.inject(songs)
+    song_8 = next(s for s in songs if s.id == 8)
+
+    async def fake_resolve(raw_id):
+        return (song_8, SongType.STANDARD, False, None)  # 命中宿主、无宴谱
+
+    monkeypatch.setattr(song_service, "resolve_raw_chart", fake_resolve)
+    async with app.test_matcher(chart_preview) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        event = fake_group_message_event_v11(message="谱面预览 宴+8")
+        ctx.receive_event(bot, event)
+        ctx.should_call_send(
+            event,
+            Message(
+                [
+                    MessageSegment.at(event.user_id),
+                    MessageSegment.text(matchers._NO_UTAGE_TEXT),
+                ]
+            ),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_finished()
