@@ -312,6 +312,19 @@ def rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
     return mask
 
 
+def threshold_bbox(img: Image.Image, threshold: int) -> tuple | None:
+    """alpha 阈值化后的内容包围盒（≤ threshold 视为空白；无内容返回 None）。
+
+    「光晕/淡描边不参与 bbox」类裁切（段位精灵图/版本 logo/星形头）的公共
+    原语；阈值语义统一为 ``v > threshold`` 判实，与三处历史实现逐位一致。
+    """
+
+    def _solid(v: int) -> int:
+        return 255 if v > threshold else 0
+
+    return img.getchannel("A").point(_solid).getbbox()
+
+
 @lru_cache(maxsize=128)
 def _gradient_line(height: int) -> Image.Image:
     """1×height 渐变线（按高度缓存，同一底图高度多次渲染零重算；只读共用）。"""

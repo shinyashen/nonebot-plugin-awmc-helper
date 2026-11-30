@@ -27,6 +27,7 @@ from .tools import (
 from ..utils import paginate
 from .assets import assets
 from .nb_chart import major_type_of, chart_version_of, paste_version_logo
+from .theme_card import draw_credit
 from ...constants import (
     GENRE_TO_ZH,
     THEME_PRISM_PLUS,
@@ -304,14 +305,8 @@ def draw_song_list(
         stroke_width=3,
         stroke_fill=WHITE,
     )
-    draw.text(
-        (500, height - 30),
-        credit_text(),
-        font=font(18, FONT_RODIN),
-        fill=TEXT_BLUE,
-        anchor="mm",
-        stroke_width=3,
-        stroke_fill=WHITE,
+    draw_credit(
+        draw, 500, height - 30, credit_text(), color=TEXT_BLUE, size=18, stroke=3
     )
     return im
 

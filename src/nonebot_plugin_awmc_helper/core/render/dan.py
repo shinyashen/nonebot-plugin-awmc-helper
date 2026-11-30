@@ -35,7 +35,15 @@ from dataclasses import field, dataclass
 from PIL import Image, ImageDraw
 
 from .fonts import FONT_HAN, FONT_NUM, FONT_RODIN, font
-from .tools import WHITE, fit_box, fit_text, fit_width, fit_height, image_to_bytes
+from .tools import (
+    WHITE,
+    fit_box,
+    fit_text,
+    fit_width,
+    fit_height,
+    image_to_bytes,
+    threshold_bbox,
+)
 from .assets import assets
 
 # ---------------------------------------------------------------- 素材定位
@@ -213,13 +221,8 @@ def _cell(sheet: Image.Image, idx: int) -> Image.Image:
 
 
 def _solid_bbox(img: Image.Image, threshold: int = _HALO_THRESHOLD):
-    """实心内容 bbox（alpha ≥ threshold；淡光晕边不算），无内容返回 None。"""
-
-    def _threshold(v: int) -> int:
-        return 255 if v > threshold else 0
-
-    alpha = img.getchannel("A").point(_threshold)
-    return alpha.getbbox()
+    """实心内容 bbox（alpha > threshold；淡光晕边不算），无内容返回 None。"""
+    return threshold_bbox(img, threshold)
 
 
 def _trim_horizontal(img: Image.Image) -> Image.Image:

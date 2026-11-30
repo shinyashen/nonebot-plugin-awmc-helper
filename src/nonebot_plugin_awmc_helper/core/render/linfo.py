@@ -22,20 +22,32 @@
 import math
 
 from PIL import Image, ImageDraw
-from maimai_py import Version, SongType, LevelIndex
+from maimai_py import Version, LevelIndex
 
-from .fonts import FONT_HAN, FONT_NUM, FONT_RODIN, font
-from .tools import credit_text, truncate_hoshino
-from .assets import assets
-from .nb_chart import (
-    paste_logo,
-    major_type_of,
-    version_image,
-    fit_version_logo,
-    paste_version_logo,
+from .fonts import FONT_HAN, FONT_NUM, font
+from .tools import credit_text, image_to_bytes
+from .nb_chart import version_image, fit_version_logo
+from .theme_card import (
+    DARK as _DARK,
 )
-from .score_line import _DARK, _GRAY, _card, _theme_bg, _theme_style
-from ...constants import GENRE_TO_ZH, DIFF_DISPLAY_NAMES, ds_text, chart_display_id
+from .theme_card import (
+    GRAY as _GRAY,
+)
+from .theme_card import (
+    card as _card,
+)
+from .theme_card import (
+    theme_bg as _theme_bg,
+)
+from .theme_card import (
+    draw_credit,
+    draw_page_title,
+    draw_song_info_header,
+)
+from .theme_card import (
+    theme_style as _theme_style,
+)
+from ...constants import DIFF_DISPLAY_NAMES, ds_text
 
 W = 1200
 
@@ -107,64 +119,11 @@ def linfo_card(
     draw = ImageDraw.Draw(im)
 
     # ---- 标题行（与分数线卡同位）----
-    paste_logo(im, theme, (40, 24))
-    draw.text(
-        (600, 84),
-        "定数历史",
-        font=font(52, FONT_HAN),
-        fill=(255, 255, 255, 255),
-        anchor="mm",
-        stroke_width=4,
-        stroke_fill=style["title_stroke"],
-    )
+    draw_page_title(im, draw, theme, "定数历史")
 
     # ---- 歌曲信息卡（复刻分数线歌曲卡版式，难度徽章位让给定数数字）----
-    _card(im, (60, 160, 1140, 470))
-    im.alpha_composite(assets.cover(song.id).resize((242, 242)), (100, 194))
-    draw.text(
-        (390, 214),
-        truncate_hoshino(song.title, 15),
-        font=font(30, FONT_RODIN),
-        fill=_DARK,
-        anchor="lm",
-    )
-    draw.text(
-        (392, 264),
-        truncate_hoshino(song.artist, 21),
-        font=font(21),
-        fill=_GRAY,
-        anchor="lm",
-    )
-    draw.text(
-        (392, 370),
-        f"BPM {song.bpm if song.bpm else '-'}",
-        font=font(23, FONT_NUM),
-        fill=_DARK,
-        anchor="lm",
-    )
-    # 分类行用中文字体（Torus 无 CJK 字形）；长分类截断避让右侧大数字
-    genre = GENRE_TO_ZH.get(song.genre) or song.genre.value or "-"
-    draw.text(
-        (530, 370),
-        truncate_hoshino(genre, 10),
-        font=font(21),
-        fill=_GRAY,
-        anchor="lm",
-    )
-    draw.text(
-        (392, 408),
-        f"ID {chart_display_id(song, diff)}",
-        font=font(22, FONT_NUM),
-        fill=_DARK,
-        anchor="lm",
-    )
-    is_sd = major_type_of(song, diff.type) == SongType.STANDARD
-    type_abbr = "SD" if is_sd else "DX"
-    if badge := assets.type_badge(type_abbr, (80, 30)):
-        im.alpha_composite(badge, (530, 408 - 12))
-    draw.text((624, 408), f"{type_abbr} 谱面", font=font(18), fill=_GRAY, anchor="lm")
-    # 版本 logo（谱面登场版本，日服口径与历史轴一致）
-    paste_version_logo(im, diff.version or song.version, (840, 204, 240, 104), jp=jp)
+    # genre_max=10：长分类截断避让右侧定数大数字（linfo 特有，分数线卡不截）
+    draw_song_info_header(im, draw, song, diff, theme_style=style, genre_max=10, jp=jp)
 
     # 现行定数（原难度徽章位）：大数字 + 标签行与 ID 行同 y 同字号
     jp_val = points[-1][1]
@@ -273,17 +232,9 @@ def linfo_card(
     draw.text(
         (600, tl_y + tl_h - 34), _FOOTNOTE, font=font(17), fill=_GRAY, anchor="mm"
     )
-    draw.text(
-        (600, H - 56),
-        credit_text(),
-        font=font(20, FONT_RODIN),
-        fill=style["accent"],
-        anchor="mm",
-        stroke_width=3,
-        stroke_fill=(255, 255, 255, 255),
+    draw_credit(
+        draw, 600, H - 56, credit_text(), color=style["accent"], size=20, stroke=3
     )
-    from .tools import image_to_bytes
-
     return image_to_bytes(im)
 
 

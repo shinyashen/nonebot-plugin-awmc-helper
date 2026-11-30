@@ -41,6 +41,7 @@ from .tools import (
 )
 from .assets import assets
 from .nb_chart import version_image
+from .theme_card import draw_credit
 from ...constants import LEVEL_INDEX_EN, chart_display_id
 from .table_layout import (
     LV15_COLS,
@@ -74,8 +75,6 @@ from ..plate_source import (
     collect_plate_entries,
 )
 
-FONT_BLUE = TITLE_BLUE
-
 
 def rating_table_dir() -> Path:
     return assets.static_path() / "mai" / "rating_table"
@@ -91,12 +90,8 @@ def plate_table_dir() -> Path:
 
 
 def _credit(im: Image.Image, height: int) -> None:
-    ImageDraw.Draw(im).text(
-        (700, height - 75),
-        credit_text(),
-        font=font(30, FONT_RODIN),
-        fill=FONT_BLUE,
-        anchor="mm",
+    draw_credit(
+        ImageDraw.Draw(im), 700, height - 75, credit_text(), color=TITLE_BLUE, size=30
     )
 
 
@@ -143,7 +138,7 @@ def _rating_grid(
             (70, start_y + 35),
             label if by_level else f".{label.split('.')[-1]}",
             font=font(40, FONT_RODIN),
-            fill=FONT_BLUE,
+            fill=TITLE_BLUE,
             anchor="lm",
             stroke_width=4,
             stroke_fill=WHITE,
@@ -221,7 +216,7 @@ def _rating_grid_15(
                 (x + 100, y + 370),
                 str(chart_display_id(song, diff)),
                 font=font(35, FONT_RODIN),
-                fill=FONT_BLUE,
+                fill=TITLE_BLUE,
                 anchor="mm",
             )
         else:
@@ -231,14 +226,14 @@ def _rating_grid_15(
                 (x + 100, y + 370),
                 "????",
                 font=font(35, FONT_RODIN),
-                fill=FONT_BLUE,
+                fill=TITLE_BLUE,
                 anchor="mm",
             )
             dr.text(
                 (x + 175, y + 280),
                 "UNKNOWN",
                 font=font(30, FONT_RODIN),
-                fill=FONT_BLUE,
+                fill=TITLE_BLUE,
                 anchor="mm",
                 stroke_width=8,
                 stroke_fill=WHITE,
@@ -300,7 +295,7 @@ def _plate_grid(
             (700, height - 140),
             f"Pages {pages + 1}/2",
             font=font(40, FONT_RODIN),
-            fill=FONT_BLUE,
+            fill=TITLE_BLUE,
             anchor="mm",
         )
     _credit(im, height)
@@ -312,7 +307,7 @@ def _plate_grid(
             (72, start_y + 40),
             level,
             font=font(40, FONT_RODIN),
-            fill=FONT_BLUE,
+            fill=TITLE_BLUE,
             anchor="lm",
             stroke_width=4,
             stroke_fill=WHITE,
@@ -747,7 +742,7 @@ def draw_level_header(
             (x, y),
             text,
             font=fnt,
-            fill=FONT_BLUE,
+            fill=TITLE_BLUE,
             anchor="ld",
             stroke_width=8,
             stroke_fill=WHITE,

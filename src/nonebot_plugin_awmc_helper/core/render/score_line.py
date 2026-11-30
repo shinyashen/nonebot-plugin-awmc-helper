@@ -10,108 +10,50 @@
 纯白、透明度只进 alpha 通道，聊天客户端白底下合成即变纯白）。
 """
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 from maimai_py import SongType, LevelIndex, SongDifficulty
 
 from .fonts import FONT_HAN, FONT_NUM, FONT_RODIN, font
 from .tools import (
     WHITE,
-    CHART_COVER,
     CIRCLE_PINK,
     UTAGE_PURPLE,
     ID_TEXT_COLORS,
     credit_text,
     image_to_bytes,
-    theme_text_color,
-    truncate_hoshino,
-    generate_prism_bg,
 )
 from .assets import assets
-from .nb_chart import paste_logo, major_type_of, paste_version_logo
+from .theme_card import (
+    DARK as _DARK,
+)
+from .theme_card import (
+    GRAY as _GRAY,
+)
+from .theme_card import (
+    card as _card,
+)
+from .theme_card import (
+    theme_bg as _theme_bg,
+)
+from .theme_card import (
+    draw_credit,
+    draw_page_title,
+    draw_song_info_header,
+)
+from .theme_card import (
+    theme_style as _theme_style,
+)
 from ...constants import (
-    GENRE_TO_ZH,
-    THEME_CIRCLE,
     DEFAULT_THEME,
     DIFF_DISPLAY_NAMES,
     ds_text,
-    chart_display_id,
 )
 
-# 行卡文字用深灰（半透白卡上对比稳定，双主题共用）
-_DARK = (90, 88, 108, 255)
-_GRAY = (120, 118, 138, 255)
-_CARD_ALPHA = 195
 # 斑马纹（奇偶行透明度区分，用户定稿 80/120）；合成式叠加透出底图淡彩
 _ROW_ALPHA_ODD = 80
 _ROW_ALPHA_EVEN = 120
 
 W, H = 1200, 1400
-
-
-def _theme_style(theme: str) -> dict:
-    """主题配色单源：accent 正文/强调色对齐 :func:`theme_text_color`（tools
-    单源引用），表头、标题描边、分隔线随主题取色（prism 蓝紫系 / circle 粉系）。"""
-    if theme == THEME_CIRCLE:
-        return {
-            "accent": theme_text_color(theme),
-            "title_stroke": (214, 31, 130, 255),
-            "header": CIRCLE_PINK,
-            "divider": (246, 214, 226, 255),
-        }
-    return {
-        "accent": theme_text_color(theme),
-        "title_stroke": (159, 141, 250, 255),
-        "header": (129, 122, 246, 255),
-        "divider": (220, 216, 240, 255),
-    }
-
-
-def _theme_bg(theme: str, height: int | None = None) -> Image.Image:
-    """主题底图：prism_plus 程序渐变（generate_prism_bg）；circle 用主题
-    b50.png 大底图（1400×1600 RGB）缩放到画布尺寸。
-
-    ``height`` 缺省取本卡画布高 ``H``；其他卡面（linfo 定数历史卡等）
-    复用同款主题底图时传入自身高度——渐变/渐隐区间随之自适应，避免
-    绑死 1400 留下大片空底。"""
-    h = height if height is not None else H
-    if theme == THEME_CIRCLE:
-        im = assets.pic("b50.png", theme).convert("RGBA")
-        im = im.resize((W, h), Image.Resampling.LANCZOS)
-        # 底图自带的游乐园装饰带（下部 ~1129-1400）会干扰页脚文字：
-        # 叠一层向下渐隐的粉白，装饰淡出、署名可读（起点按高度等比）
-        fade = Image.new("RGBA", (W, h), (0, 0, 0, 0))
-        fade_draw = ImageDraw.Draw(fade)
-        y0 = round(h * 1120 / H)
-        for y in range(y0, h):
-            alpha = min(235, int((y - y0) * 235 / (h - y0)))
-            fade_draw.line(((0, y), (W, y)), fill=(255, 235, 245, alpha))
-        return Image.alpha_composite(im, fade)
-    return generate_prism_bg(h, width=W)
-
-
-def _card(im: Image.Image, box: tuple[int, int, int, int]) -> None:
-    """白色半透明圆角卡 + 柔和投影。
-
-    ⚠️ 与 :func:`tools.generate_frosted_card` 是**两套独立投影参数**
-    （圆角/底色/blur/偏移均不同，定案：不合并）：本卡投影 = 圆角 30 /
-    底色 (80,60,120,70) / blur 8 / 有效偏移 (6,10)；frosted 卡 = 圆角 25 /
-    (0,0,0,50) / blur 3 / 默认偏移 (10,10)。任一侧调参都只是各自卡面的
-    视觉变更，不会连带另一侧——调参须各自验证，防止「以为单源改一处即可」
-    造成另一卡面投影漂移。
-    """
-    x0, y0, x1, y1 = box
-    w, h = x1 - x0, y1 - y0
-    shadow = Image.new("RGBA", (w + 40, h + 40), (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle(
-        (20, 20, 20 + w, 20 + h), 30, fill=(80, 60, 120, 70)
-    )
-    shadow = shadow.filter(ImageFilter.GaussianBlur(8))
-    im.alpha_composite(shadow, (x0 - 20 + 6, y0 - 20 + 10))
-    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    ImageDraw.Draw(layer).rounded_rectangle(
-        (0, 0, w - 1, h - 1), 30, fill=(255, 255, 255, _CARD_ALPHA)
-    )
-    im.alpha_composite(layer, (x0, y0))
 
 
 def _row_fill(im: Image.Image, box: tuple[int, int, int, int], alpha: int) -> None:
@@ -211,81 +153,13 @@ def score_line_card(
     draw = ImageDraw.Draw(im)
 
     # 标题行：logo 左上 + 主题描边大标题（prism 紫描边 / circle 白描边）
-    paste_logo(im, theme, (40, 24))
-    draw.text(
-        (600, 84),
-        "分数线计算",
-        font=font(52, FONT_HAN),
-        fill=WHITE,
-        anchor="mm",
-        stroke_width=4,
-        stroke_fill=style["title_stroke"],
-    )
+    draw_page_title(im, draw, theme, "分数线计算")
 
     # ---- 歌曲信息卡 ------------------------------------------------------
-    _card(im, (60, 160, 1140, 470))
-    im.alpha_composite(assets.cover(song.id).resize(CHART_COVER), (100, 194))
-    draw.text(
-        (390, 214),
-        truncate_hoshino(song.title, 15),
-        font=font(30, FONT_RODIN),
-        fill=_DARK,
-        anchor="lm",
-    )
-    draw.text(
-        (392, 264),
-        truncate_hoshino(song.artist, 21),
-        font=font(21),
-        fill=_GRAY,
-        anchor="lm",
-    )
-    draw.text(
-        (392, 370),
-        f"BPM {song.bpm if song.bpm else '-'}",
-        font=font(23, FONT_NUM),
-        fill=_DARK,
-        anchor="lm",
-    )
-    # 分类行用中文字体（Torus 无 CJK 字形，东方Project 等会缺字）
-    genre = GENRE_TO_ZH.get(song.genre) or song.genre.value or "-"
-    draw.text((530, 370), genre, font=font(21), fill=_GRAY, anchor="lm")
-    draw.text(
-        (392, 408),
-        f"ID {chart_display_id(song, diff)}",
-        font=font(22, FONT_NUM),
-        fill=_DARK,
-        anchor="lm",
-    )
     is_utage = diff.type == SongType.UTAGE
-    if is_utage:
-        # 宴谱徽章：药丸形（两头整半圆）白边 + 宴色填充 + 宴汉字（日文字体，
-        # 对齐宴会卡的紫描边配色），替代 DX/SD 圆标的位置
-        kanji = getattr(diff, "kanji", "") or "宴"
-        draw.rounded_rectangle(
-            (530, 396, 610, 426),
-            radius=15,
-            fill=UTAGE_PURPLE,
-            outline=WHITE,
-            width=2,
-        )
-        draw.text(
-            (570, 411),
-            kanji,
-            font=font(20 if len(kanji) == 1 else 15, FONT_RODIN),
-            fill=WHITE,
-            anchor="mm",
-        )
-        draw.text((624, 408), "宴谱面", font=font(18), fill=_GRAY, anchor="lm")
-    else:
-        # 分支已保证 diff.type 非宴（is_utage 为 False），major_type_of 以
-        # 谱面自身类型为偏好时与 diff.type 判定等价
-        is_sd = major_type_of(song, diff.type) == SongType.STANDARD
-        type_abbr = "SD" if is_sd else "DX"
-        if badge := assets.type_badge(type_abbr, (80, 30)):
-            im.alpha_composite(badge, (530, 408 - 12))
-        draw.text(
-            (624, 408), f"{type_abbr} 谱面", font=font(18), fill=_GRAY, anchor="lm"
-        )
+    draw_song_info_header(
+        im, draw, song, diff, theme_style=style, utage_badge=is_utage, jp=jp
+    )
 
     # 难度徽章（底边 = 封面底缘 436）：宴谱用宴色；Re:Master 浅紫底深紫字
     # （对齐歌曲行卡 b50_score_remaster 配色）；其余难度彩底白字
@@ -322,8 +196,8 @@ def score_line_card(
         anchor="mm",
     )
 
-    # 版本 logo：与难度徽章水平居中对齐（中心 x=960）
-    paste_version_logo(im, diff.version or song.version, (840, 204, 240, 104), jp=jp)
+    # 版本 logo 已由 draw_song_info_header 落位（与难度徽章水平居中对齐，
+    # 中心 x=960；两区域 bbox 不相交，绘制先后不影响像素）
 
     # ---- 目标线卡 --------------------------------------------------------
     _card(im, (60, 490, 1140, 710))
@@ -436,13 +310,7 @@ def score_line_card(
         fill=_GRAY,
         anchor="mm",
     )
-    draw.text(
-        (600, 1340),
-        credit_text(),
-        font=font(20, FONT_RODIN),
-        fill=style["accent"],
-        anchor="mm",
-        stroke_width=3,
-        stroke_fill=WHITE,
+    draw_credit(
+        draw, 600, 1340, credit_text(), color=style["accent"], size=20, stroke=3
     )
     return image_to_bytes(im)

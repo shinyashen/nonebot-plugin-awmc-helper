@@ -28,6 +28,7 @@ from .nb_chart import (
     chart_version_of,
     paste_version_logo,
 )
+from .theme_card import draw_credit
 from ...constants import (
     SYNC_FILE,
     COMBO_FILE,
@@ -197,13 +198,13 @@ def song_play_data(
         )
 
     # 底部署名行（Hoshino 同款：Data from 嵌入行内、20pt；未绑定省略该句）
-    dr.text(
-        (600, 830),
+    draw_credit(
+        dr,
+        600,
+        830,
         credit_text(service and SERVICE_DISPLAY.get(service, service)),
-        font=font(20, FONT_RODIN),
-        fill=color,
-        anchor="mm",
-        stroke_width=3,
-        stroke_fill=WHITE,
+        color=color,
+        size=20,
+        stroke=3,
     )
     return image_to_bytes(im)

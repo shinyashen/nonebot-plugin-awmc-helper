@@ -23,6 +23,7 @@ from .tools import (
     generate_frosted_card,
 )
 from .assets import assets
+from .theme_card import draw_credit
 from ...constants import DIFF_DISPLAY_NAMES
 from .table_layout import grid_rows, iter_grid
 
@@ -181,11 +182,5 @@ def plate_progress_bytes(
             )
         start_y += (max_row + 1) * _GAP + 100
 
-    dr.text(
-        (700, height - 75),
-        credit_text(service),
-        font=font(22, FONT_RODIN),
-        fill=TITLE_BLUE,
-        anchor="mm",
-    )
+    draw_credit(dr, 700, height - 75, credit_text(service), color=TITLE_BLUE, size=22)
     return image_to_bytes(im)

@@ -16,11 +16,28 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 from .fonts import FONT_HAN, FONT_NUM, font
-from .tools import credit_text, image_to_bytes, theme_text_color
+from .tools import credit_text, image_to_bytes, threshold_bbox, theme_text_color
 from .assets import assets
-from .nb_chart import paste_logo
 from ..star_rate import RANKS, SHIFT, RANK_PLATES, STAR_THRESHOLDS
-from .score_line import _DARK, _GRAY, _card, _theme_bg, _theme_style
+from .theme_card import (
+    DARK as _DARK,
+)
+from .theme_card import (
+    GRAY as _GRAY,
+)
+from .theme_card import (
+    card as _card,
+)
+from .theme_card import (
+    theme_bg as _theme_bg,
+)
+from .theme_card import (
+    draw_credit,
+    draw_page_title,
+)
+from .theme_card import (
+    theme_style as _theme_style,
+)
 from ...constants import DEFAULT_THEME
 
 _ICON_SIZE = (47, 26)
@@ -34,20 +51,8 @@ def dx_star67_icon(star: int, theme: str = DEFAULT_THEME) -> Image.Image | None:
     five = assets.pic_optional("UI_GAM_Gauge_DXScoreIcon_05.png", theme)
     if one is None or five is None:
         return None
-    # 像素访问走 tobytes（RGBA 每像素 4 字节，bytes 索引原生 int，类型干净）
-    w, h = one.size
-    raw = one.convert("RGBA").tobytes()
-
-    def _alpha(x: int, y: int) -> int:
-        return raw[(y * w + x) * 4 + 3]
-
-    cols = [any(_alpha(x, y) > 128 for y in range(h)) for x in range(w)]
-    x0 = cols.index(True)
-    x1 = len(cols) - 1 - cols[::-1].index(True)
-    rows = [any(_alpha(x, y) > 128 for x in range(x0, x1 + 1)) for y in range(h)]
-    y0 = rows.index(True)
-    y1 = len(rows) - 1 - rows[::-1].index(True)
-    single = one.crop((x0, y0, x1 + 1, y1 + 1))
+    # 单颗 ✦ 裁边走公共阈值 bbox 原语（>128 判实，与历史手写扫描逐位一致）
+    single = one.crop(threshold_bbox(one, 128))
     # 5★ 条的黄色本体：r+g-2b 最大的像素（该指标下黄核远高于白色描边）
     fw, fh = five.size
     fraw = five.convert("RGBA").tobytes()
@@ -116,16 +121,7 @@ def star50_help(theme: str = DEFAULT_THEME) -> bytes:
     style = _theme_style(theme)
     im = _theme_bg(theme, _H)
     draw = ImageDraw.Draw(im)
-    paste_logo(im, theme, (40, 24))
-    draw.text(
-        (600, 84),
-        "star50 计算说明",
-        font=font(52, FONT_HAN),
-        fill=(255, 255, 255, 255),
-        anchor="mm",
-        stroke_width=4,
-        stroke_fill=style["title_stroke"],
-    )
+    draw_page_title(im, draw, theme, "star50 计算说明")
 
     def header(x: int, y: int, text: str) -> None:
         draw.text(
@@ -272,13 +268,14 @@ def star50_help(theme: str = DEFAULT_THEME) -> bytes:
         anchor="lm",
     )
 
-    draw.text(
-        (600, _H - 30),
+    draw_credit(
+        draw,
+        600,
+        _H - 30,
         credit_text(),
-        font=font(20),
-        fill=theme_text_color(theme),
-        anchor="mm",
-        stroke_width=3,
-        stroke_fill=(255, 255, 255, 255),
+        color=theme_text_color(theme),
+        size=20,
+        stroke=3,
+        font_name=FONT_HAN,
     )
     return image_to_bytes(im)
