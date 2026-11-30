@@ -9,12 +9,15 @@
 - 难度槽定数小字统一 21pt 垂直居中（Hoshino 已玩 20pt/未玩 25pt 两档）。
 """
 
-from PIL import ImageDraw
-from maimai_py import Song, Genre, SongType, ScoreExtend
+from PIL import Image, ImageDraw
+from maimai_py import Song, Genre, SongType, ScoreExtend, SongDifficultyUtage
 
+from ..calc import rate_type_of
 from .fonts import FONT_HAN, FONT_NUM, FONT_RODIN, font
 from .tools import (
     WHITE,
+    TEXT_BLUE,
+    UTAGE_PURPLE,
     credit_text,
     image_to_bytes,
     theme_text_color,
@@ -26,6 +29,7 @@ from .nb_chart import (
     major_diffs,
     major_type_of,
     chart_version_of,
+    banquet_card_image,
     paste_version_logo,
 )
 from .theme_card import draw_credit
@@ -207,4 +211,104 @@ def song_play_data(
         size=20,
         stroke=3,
     )
+    return image_to_bytes(im)
+
+
+# 宴成绩面板几何（2026-11-30 v5 定稿）：两侧霓虹圆弧区（y≈655-1050）的居中位，
+# 左缘与 kanji 胶囊（x=140）对齐、右缘对称内收；素材实测口径见各元素注释
+_PANEL = (140, 795, 1060, 905)
+_PANEL_ROW_Y = 850
+"""成绩面板矩形与行中心。"""
+
+
+def song_play_banquet_data(
+    song: Song,
+    score: ScoreExtend,
+    utage_diff: SongDifficultyUtage,
+    *,
+    service: str | None = None,
+    jp: bool = False,
+) -> bytes:
+    """minfo 宴谱成绩卡（宴会卡无物量变体 + 成绩面板，v5 定稿版式）。
+
+    ``score``：该张宴谱的成绩行（ScoreExtend，type=UTAGE、id=diff_id）——
+    宴谱一个 kanji 只对应一张谱面，调用方必须先定位到成绩行再进本渲染器，
+    「未游玩/未绑定」由指令层落纯文本/查询卡（渲染器不设空态）。
+
+    成绩面板元素依次：等级（紫描边）→ 达成率 → 评级章 → Ra/DX 蓝框（Ra 槽
+    画短横，宴谱不入 rating）→ FC/FS 章。buddy 谱达成率为左右两机台合计
+    （上限 202，core.calc 既有考证），评级按 ``calc.rate_type_of`` ÷2 查普通
+    档位（SSS+=201）。徽章与 Ra/DX 框内元素按素材实测几何对位：徽章图案
+    本体只占画布 ~81%，72×72 才能盖住 54px 白圆；ra_dx 素材 176×80、分隔线
+    y≈39.5，缩 112×48 后上行中心 +12 / 下行 +35，DX 星 32×19 贴紫柱内
+    （右缘不越白区）。
+    """
+    im = banquet_card_image(
+        song,
+        utage_diff,
+        jp=jp,
+        play=True,
+        credit=credit_text(service and SERVICE_DISPLAY.get(service, service)),
+    )
+    mr = ImageDraw.Draw(im)
+    overlay = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(overlay).rounded_rectangle(
+        _PANEL, radius=18, fill=(16, 22, 48, 175), outline=UTAGE_PURPLE, width=3
+    )
+    im.alpha_composite(overlay)
+
+    def t(
+        pos,
+        text,
+        size,
+        *,
+        anchor="mm",
+        font_type=FONT_RODIN,
+        fill=WHITE,
+        sw=0,
+        stroke=None,
+    ):
+        mr.text(
+            pos,
+            text,
+            font=font(size, font_type),
+            fill=fill,
+            anchor=anchor,
+            stroke_width=sw,
+            stroke_fill=stroke,
+        )
+
+    y = _PANEL_ROW_Y
+    # 等级（紫描边延续 kanji 牌配色）→ 达成率（buddy 为两机台合计，如实显示）
+    t((168, y), f"Lv. {utage_diff.level}", 28, anchor="lm", sw=3, stroke=UTAGE_PURPLE)
+    ach = score.achievements or 0
+    t((321, y), f"{ach:.4f}%", 36, anchor="lm")
+    # 评级章：buddy ÷2 查普通档位（calc.rate_type_of 单源）
+    if badge := assets.rate_badge(rate_type_of(utage_diff, ach), size=(110, 50)):
+        im.alpha_composite(badge, (594, y - 25))
+    # Ra/DX 蓝框：Ra 槽填短横（宴谱不入 rating），DX 槽 = 星 + 分/上限
+    im.alpha_composite(assets.pic("ra_dx.png").resize((112, 48)), (752, y - 24))
+    if score.dx_star and (icon := assets.dx_star_icon(score.dx_star)):
+        im.alpha_composite(icon.resize((32, 19)), (756, y + 2))
+    t((826, y - 12), "-", 15, font_type=FONT_NUM, fill=TEXT_BLUE)
+    level_dx_score = score.level_dx_score or utage_diff.level_dx_score
+    t(
+        (826, y + 11),
+        f"{score.dx_score or 0}/{level_dx_score}",
+        14,
+        font_type=FONT_NUM,
+        fill=TEXT_BLUE,
+    )
+    # FC/FS 章（白圆底板圆心 y+27 对齐行中心；72×72 徽章按圆心-36 盖画）
+    im.alpha_composite(assets.pic("fcfs.png"), (912, y - 27))
+    if score.fc:
+        im.alpha_composite(
+            assets.play_bonus(COMBO_FILE[score.fc.name.lower()], (72, 72)),
+            (902, y - 37),
+        )
+    if score.fs:
+        im.alpha_composite(
+            assets.play_bonus(SYNC_FILE[score.fs.name.lower()], (72, 72)),
+            (968, y - 37),
+        )
     return image_to_bytes(im)

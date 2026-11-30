@@ -446,39 +446,36 @@ def song_chart_info(
     return image_to_bytes(im)
 
 
-def song_chart_banquet_info(song: Song, utage_diffs=None, jp: bool = False) -> bytes:
-    """宴会场谱面卡（Hoshino/NB chart.py::song_chart_banquet_info 1:1 移植）。
+def banquet_card_image(
+    song: Song,
+    utage_diff=None,
+    jp: bool = False,
+    *,
+    play: bool = False,
+    credit: str | None = None,
+) -> Image.Image:
+    """宴会卡绘制共享体（查询卡与 minfo 宴成绩卡两变体单源）。
 
-    底图 ``chart_info_enkaijou.png``（1200×1200）：左侧曲绘与 utg 玩家牌、
-    右侧标题/曲师/BPM/ID/分类（白字描边），下方 kanji 牌 + 等级 + 六列
-    notes（total/tap/hold/slide/touch/brak）。
+    ``play=False``（缺省）：现行查询卡（Hoshino/NB 1:1 移植版式）——kanji 牌 +
+    Lv + utg 玩家牌 + 六列物量行 + 默认署名；``play=True``：minfo 宴成绩卡底
+    （2026-11-30 定稿 v5 版式）——保留 kanji 牌/双人标记/上半信息区，**不画**
+    玩家牌、物量行与 Lv（等级挪入成绩面板），署名可带数据源（成绩面板由
+    :func:`core.render.info.song_play_banquet_data` 在本图上续画）。
 
-    ``utage_diffs``：要画的宴谱。一个宴谱 id（diff_id）只对应一张谱面——
-    卡片恒只画其中一张：id/条目召唤传命中的那张；缺省取宿主曲第一张
-    （kanji/等级/描述同源，不会出现牌信息与物量行不同谱）。
-    ``jp=True``：宿主曲为日服限定（JP 视图对象）——「新曲だよ!」徽章是
-    国服当前版本口径，日服曲不渲染（同 :func:`song_chart_info` 的 jp 口径）。
+    ``utage_diff``：要画的宴谱（None 取宿主曲第一张，查询卡缺省语义）；
+    ``jp=True``：宿主曲为日服限定，不渲染国服「新曲」标、版本 logo 用日服
+    世代图。
     """
     im = assets.canvas("chart_info_enkaijou.png")
     mr = ImageDraw.Draw(im)
     # 宴卡双主题色：紫描边（UTAGE_PURPLE，tools 单源）+ 白字
     stroke = UTAGE_PURPLE
-
-    utage_diffs = list(
-        utage_diffs
-        if utage_diffs is not None
-        else song.get_difficulties(SongType.UTAGE)
-    )
-    # 一个宴谱 id 只对应一张谱面：卡片恒取一张（缺省=宿主曲第一张）
-    utage_diffs = utage_diffs[:1]
-    first = next(iter(utage_diffs), None)
+    first = utage_diff
     is_buddy = bool(getattr(first, "is_buddy", False))
 
-    # kanji 牌底、双人宴标记与玩家牌
-    im.alpha_composite(
-        assets.pic("utg_kanji.png"),
-        (140, 660 if is_buddy else 730),
-    )
+    # kanji 牌底与双人宴标记（两变体共用；玩家牌与 Lv 仅查询卡画）
+    kanji_y = 660 if is_buddy else 730
+    im.alpha_composite(assets.pic("utg_kanji.png"), (140, kanji_y))
     if is_buddy:
         # 底图 utg_2p 自带 TOTAL..BREAK 表头与 1P/2P 两条数据行，行位 820/920
         p_y, base_y, step_y = 715, 820, 100
@@ -488,7 +485,8 @@ def song_chart_banquet_info(song: Song, utage_diffs=None, jp: bool = False) -> b
         # 底图 utg_1p 只有一条 1P 数据行，行位 890
         p_y, base_y, step_y = 785, 890, 0
         player_file = "utg_1p.png"
-    im.alpha_composite(assets.pic(player_file), (98, p_y))
+    if not play:
+        im.alpha_composite(assets.pic(player_file), (98, p_y))
 
     # logo / 新曲标
     paste_logo(im, THEME_PRISM_PLUS, (10, 35))
@@ -530,62 +528,90 @@ def song_chart_banquet_info(song: Song, utage_diffs=None, jp: bool = False) -> b
     ban_artist = truncate_hoshino(song.artist, 50)
     t((407, 320), ban_artist, 20, anchor="lm", sw=3)
     t((460, 393), str(song.bpm), 24, anchor="lm", sw=3)
-    utage_id = next((getattr(d, "diff_id", None) for d in utage_diffs), None)
-    card_id = utage_id if utage_id is not None else song.id
-    t((405, 475), f"ID {card_id}", 22, anchor="lm", sw=3)
+    card_id = getattr(first, "diff_id", None) if first else None
+    t(
+        (405, 475),
+        f"ID {card_id if card_id is not None else song.id}",
+        22,
+        anchor="lm",
+        sw=3,
+    )
     t((680, 475), GENRE_TO_ZH.get(song.genre, song.genre.value), 22, sw=3, han=True)
     # 描述（Hoshino 原版不截断，直接绘制）
     t((595, 595), getattr(first, "description", ""), 25)
-    # 等级（玩家牌内）
-    t((180, p_y + 28), f"Lv. {first.level if first else '?'}", 24, sw=3)
-    # 六列 notes（total/tap/hold/slide/touch/brak）：卡片只画一张宴谱；
-    # buddy 谱物量在 buddy_notes 左右手两组（主物量列入库即存左右合计），
-    # 按底图 1P/2P 行各占一行（NB 原版同款展开）；buddy_notes 缺失（快照降级
-    # 回填为 None）时回退顶层行（此时为合计值）
-    if first is not None:
-        buddy = getattr(first, "buddy_notes", None)
-        if getattr(first, "is_buddy", False) and buddy is not None:
-            rows = [
-                (
-                    buddy.left_tap_num,
-                    buddy.left_hold_num,
-                    buddy.left_slide_num,
-                    buddy.left_touch_num,
-                    buddy.left_break_num,
-                ),
-                (
-                    buddy.right_tap_num,
-                    buddy.right_hold_num,
-                    buddy.right_slide_num,
-                    buddy.right_touch_num,
-                    buddy.right_break_num,
-                ),
-            ]
-        else:
-            rows = [
-                (
-                    first.tap_num,
-                    first.hold_num,
-                    first.slide_num,
-                    first.touch_num,
-                    first.break_num,
-                )
-            ]
-        for row, notes in enumerate(rows):
-            values = (sum(notes), *notes)
-            for n, value in enumerate(values):
-                t((330 + 140 * n, base_y + step_y * row), str(value), 25, sw=3)
+    if not play:
+        # 等级与六列 notes 仅查询卡画（成绩卡等级在成绩面板内）；
+        # buddy 谱物量在 buddy_notes 左右手两组（主物量列入库即存左右合计），
+        # 按底图 1P/2P 行各占一行（NB 原版同款展开）；buddy_notes 缺失（快照
+        # 降级回填为 None）时回退顶层行（此时为合计值）
+        t((180, p_y + 28), f"Lv. {first.level if first else '?'}", 24, sw=3)
+        if first is not None:
+            buddy = getattr(first, "buddy_notes", None)
+            if getattr(first, "is_buddy", False) and buddy is not None:
+                rows = [
+                    (
+                        buddy.left_tap_num,
+                        buddy.left_hold_num,
+                        buddy.left_slide_num,
+                        buddy.left_touch_num,
+                        buddy.left_break_num,
+                    ),
+                    (
+                        buddy.right_tap_num,
+                        buddy.right_hold_num,
+                        buddy.right_slide_num,
+                        buddy.right_touch_num,
+                        buddy.right_break_num,
+                    ),
+                ]
+            else:
+                rows = [
+                    (
+                        first.tap_num,
+                        first.hold_num,
+                        first.slide_num,
+                        first.touch_num,
+                        first.break_num,
+                    )
+                ]
+            for row, notes in enumerate(rows):
+                values = (sum(notes), *notes)
+                for n, value in enumerate(values):
+                    t((330 + 140 * n, base_y + step_y * row), str(value), 25, sw=3)
 
     mr.text(
         (600, 1100),
-        credit_text(),
+        credit if credit is not None else credit_text(),
         font=font(25, FONT_RODIN),
         fill=stroke,
         anchor="mm",
         stroke_width=3,
         stroke_fill=WHITE,
     )
-    return image_to_bytes(im)
+    return im
+
+
+def song_chart_banquet_info(song: Song, utage_diffs=None, jp: bool = False) -> bytes:
+    """宴会场谱面卡（Hoshino/NB chart.py::song_chart_banquet_info 1:1 移植）。
+
+    底图 ``chart_info_enkaijou.png``（1200×1200）：左侧曲绘与 utg 玩家牌、
+    右侧标题/曲师/BPM/ID/分类（白字描边），下方 kanji 牌 + 等级 + 六列
+    notes（total/tap/hold/slide/touch/brak）。
+
+    ``utage_diffs``：要画的宴谱。一个宴谱 id（diff_id）只对应一张谱面——
+    卡片恒只画其中一张：id/条目召唤传命中的那张；缺省取宿主曲第一张
+    （kanji/等级/描述同源，不会出现牌信息与物量行不同谱）。
+    ``jp=True``：宿主曲为日服限定（JP 视图对象）——「新曲だよ!」徽章是
+    国服当前版本口径，日服曲不渲染（同 :func:`song_chart_info` 的 jp 口径）。
+    """
+    utage_diffs = list(
+        utage_diffs
+        if utage_diffs is not None
+        else song.get_difficulties(SongType.UTAGE)
+    )
+    # 一个宴谱 id 只对应一张谱面：卡片恒取一张（缺省=宿主曲第一张）
+    first = next(iter(utage_diffs[:1]), None)
+    return image_to_bytes(banquet_card_image(song, first, jp))
 
 
 def is_banquet(song: Song) -> bool:

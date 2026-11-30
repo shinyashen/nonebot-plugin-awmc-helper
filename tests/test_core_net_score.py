@@ -8,7 +8,13 @@
 import respx
 import pytest
 import nonebot
-from mocks import make_diff, make_song, requires_assets
+from mocks import (
+    make_diff,
+    make_song,
+    make_utage,
+    requires_assets,
+    make_buddy_notes,
+)
 from nonebug import App
 
 BASE = "https://maimaidx.jp"
@@ -236,6 +242,173 @@ async def test_build_b50_sorted_and_capped(net_service, jp_view):
 
     ratings = [s.dx_rating for s in bests.scores_b35]
     assert ratings == sorted(ratings, reverse=True)
+
+
+@pytest.fixture
+def utage_jp_view(monkeypatch):
+    """注入带宴谱宿主的 JP 视图：チルノ（DX + 蛸宴 + 协宴 buddy 构造场景）。"""
+    from maimai_py import SongType, LevelIndex
+
+    from nonebot_plugin_awmc_helper.core import songdb
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    songs = [
+        make_song(
+            199,
+            "チルノのパーフェクトさんすう教室",
+            diffs=[
+                make_diff(
+                    type=SongType.DX,
+                    level_index=LevelIndex.MASTER,
+                    level="13",
+                    level_value=13.0,
+                    version=26000,
+                )
+            ],
+            utage=[
+                # 蛸宴（真实值）：100199 / 12.7
+                make_utage(
+                    diff_id=100199,
+                    level="12+",
+                    level_value=12.7,
+                    kanji="蛸",
+                    version=24000,
+                ),
+                # 协宴 buddy（真实 [協]ラグトレイン 左右物量，挂同宿主构造场景）
+                make_utage(
+                    diff_id=110199,
+                    level="13?",
+                    level_value=13.0,
+                    kanji="協",
+                    is_buddy=True,
+                    buddy_notes=make_buddy_notes(),
+                    tap_num=355,
+                    hold_num=139,
+                    slide_num=106,
+                    touch_num=266,
+                    break_num=389,
+                    version=23000,
+                ),
+            ],
+        ),
+    ]
+
+    async def fake_jp_all():
+        return songs
+
+    monkeypatch.setattr(song_service, "jp_all", fake_jp_all)
+    monkeypatch.setattr(songdb, "CURRENT_FINGERPRINT", "net-utage-fp")
+    return songs
+
+
+@pytest.mark.asyncio
+async def test_utage_records_assembled(net_service, utage_jp_view):
+    """宴谱记录组装：kanji 前缀剥除定位宿主、id=diff_id、buddy 评级 ÷2。"""
+    from maimai_py import SongType
+
+    from nonebot_plugin_awmc_helper.core.ext.net import NetRecord
+
+    records = [
+        # [協]buddy 宴：合计达成率 196.4412 → 评级按 ÷2（98.2206 → SP）
+        NetRecord(
+            title="[協]チルノのパーフェクトさんすう教室",
+            type="utage",
+            difficulty="utage",
+            achievement=196.4412,
+            dx_score=3520,
+            dx_score_total=3765,
+            fc="fc",
+            fs="fsd",
+        ),
+        # [蛸]单机宴：普通达成率口径
+        NetRecord(
+            title="[蛸]チルノのパーフェクトさんすう教室",
+            type="utage",
+            difficulty="utage",
+            achievement=99.9876,
+            dx_score=900,
+            dx_score_total=927,
+        ),
+        # kanji 不配对（宿主无「玉」宴）→ 跳过
+        NetRecord(
+            title="[玉]チルノのパーフェクトさんすう教室",
+            type="utage",
+            difficulty="utage",
+            achievement=100.0,
+        ),
+        # 无前缀 → 无法定位 → 跳过
+        NetRecord(
+            title="チルノのパーフェクトさんすう教室",
+            type="utage",
+            difficulty="utage",
+            achievement=100.0,
+        ),
+    ]
+    scores = await net_service.assemble(records)
+    assert [s.id for s in scores] == [110199, 100199]  # 宴行 id = diff_id 原样
+
+    buddy = scores[0]
+    assert buddy.type == SongType.UTAGE
+    assert buddy.achievements == 196.4412
+    assert buddy.rate.name == "SP"  # 196.4412 ÷2 = 98.2206 → SP
+    assert buddy.dx_rating == 0  # 宴谱不入 rating
+    assert buddy.level_dx_score == 3765  # buddy 物量列 = 左右合计 ×3
+    assert buddy.fc.name == "FC"
+    assert buddy.fs.name == "FSD"
+
+    solo = scores[1]
+    assert solo.id == 100199
+    assert solo.rate.name == "SSP"  # 99.9876 → SSP（普通档位）
+    assert solo.level_dx_score == 927
+
+    # b50 组装侧滤宴行：rating 与 b35/b15 与无宴数据时一致
+    bests = net_service.bests_of(scores)
+    assert bests.scores == []
+
+
+@pytest.mark.asyncio
+async def test_get_minfo_scores_includes_utage_rows(
+    net_service, utage_jp_view, monkeypatch
+):
+    """minfo 取该曲成绩含宴行（diff_id 折根比对）；宿主多张宴谱一并返回。"""
+    from nonebot_plugin_awmc_helper.core.ext.net import NetRecord
+
+    records = [
+        NetRecord(
+            title="チルノのパーフェクトさんすう教室",
+            type="dx",
+            difficulty="master",
+            achievement=100.0,
+            dx_score=1500,
+            dx_score_total=2000,
+        ),
+        NetRecord(
+            title="[蛸]チルノのパーフェクトさんすう教室",
+            type="utage",
+            difficulty="utage",
+            achievement=99.9876,
+            dx_score=900,
+            dx_score_total=927,
+        ),
+        # 宿主 199 的另一张宴谱：一并返回（指令层按 diff_id 精确挑行）
+        NetRecord(
+            title="[協]チルノのパーフェクトさんすう教室",
+            type="utage",
+            difficulty="utage",
+            achievement=196.4412,
+        ),
+    ]
+    scores = await net_service.assemble(records)
+    assert len(scores) == 3
+
+    async def fake_get_scores(b):
+        return scores, True
+
+    monkeypatch.setattr(net_service, "get_scores", fake_get_scores)
+    song = utage_jp_view[0]
+    hit = await net_service.get_minfo_scores(None, song)
+    assert hit is not None
+    assert {s.id for s in hit} == {song.id, 100199, 110199}
 
 
 @pytest.mark.asyncio

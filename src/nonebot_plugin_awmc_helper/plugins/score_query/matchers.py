@@ -26,6 +26,7 @@ from ...core.score import UserScoreError, score_service
 from ...core.songs import (
     ChartEntry,
     song_service,
+    utage_diff_of,
     chart_of_color,
     chart_entries_many,
     entries_list_with_flags,
@@ -183,21 +184,55 @@ async def _finish_entry_list(entries: "list[ChartEntry]") -> None:
     await UniMessage.text(f" {text}").finish(at_sender=True)
 
 
-async def _send_play_card(song, info, binding, prefer) -> None:
+async def _send_play_card(song, info, binding: UserBinding, prefer) -> None:
     """minfo 单曲成绩卡渲染与发送出口（NET/CN 两链共用，行为零变化）。
 
     按基准 info.py 版式渲染真实成绩卡（主类型在定位时定好：数字 id 按形状、
-    唯一命中条目按其类型；双条目/多曲已由调用方列出 id 终止）。
-    ``binding`` 可空（CN 代查未绑定走此形态）：此时不标数据源、落默认主题。
+    唯一命中条目按其类型；双条目/多曲已由调用方列出 id 终止）。绑定恒非空
+    （matcher 门禁保证），数据源署名与主题随绑定。
     """
     png = info_render.song_play_data(
         song,
         info.scores,
-        service=binding.service if binding is not None else None,
-        theme=(binding.theme or DEFAULT_THEME)
-        if binding is not None
-        else DEFAULT_THEME,
+        service=binding.service,
+        theme=binding.theme or DEFAULT_THEME,
         prefer_type=prefer,
+    )
+    await UniMessage.image(raw=png).finish(at_sender=True)
+
+
+async def _minfo_utage_card(entry: ChartEntry, binding: UserBinding) -> None:
+    """minfo 宴条目 → 宴成绩卡（CN/NET 两链共用收尾，2026-11-30 新增）。
+
+    宴谱一个 kanji 只对应一张谱面，成绩行按 diff_id 精确匹配（宿主挂多张
+    宴谱时，玩过他张不算玩过本张）；唯一谱面无成绩 → 纯文本「尚未游玩」
+    （普通曲「任一难度玩过即渲染」的口径对单谱宴条目无对应物，用户拍板）。
+    未绑定在 matcher 门禁（SessionQueryBinding）出引导，不入本分支。
+    """
+    entry_id, song, _ = entry
+    diff = utage_diff_of(song, entry_id)
+    if diff is None:  # 防御：条目派生自该谱面，正常不可达
+        await UniMessage.text(" 没有找到该宴谱").finish(at_sender=True)
+    jp = score_service.view_of(binding.service) == "jp"
+    if jp:
+        await score_service.notify_fetch_if_needed(binding)
+    info = await score_service.get_minfo(
+        song, binding, SongType.UTAGE, notify_slow=slow_notice()
+    )
+    score = (
+        next(
+            (s for s in info.scores if s.type == SongType.UTAGE and s.id == entry_id),
+            None,
+        )
+        if info is not None
+        else None
+    )
+    if score is None:
+        await UniMessage.text(" 尚未游玩过该曲目").finish(at_sender=True)
+    if jp:  # 日服宿主封面在线兜底（与 _minfo_net 同口径）
+        await jp_cover.get_cover_path(song.id)
+    png = info_render.song_play_banquet_data(
+        song, score, diff, service=binding.service, jp=jp
     )
     await UniMessage.image(raw=png).finish(at_sender=True)
 
@@ -209,6 +244,8 @@ async def _minfo_net(key: str, binding) -> None:
     NET 抓取缓存（窗口内 b50/minfo 共享一份）、渲染前补拉日服曲绘。
     """
     entries = await _minfo_entries(key, "jp")
+    if len(entries) == 1 and entries[0][2] is None:  # 单条目宴谱 → 宴成绩卡
+        await _minfo_utage_card(entries[0], binding)
     song_ids = {s.id for _, s, _ in entries}
     if len(song_ids) > 1:  # 关键词命中多曲：列 id 供用户指定（不查成绩）
         await _finish_entry_list(entries)
@@ -547,19 +584,24 @@ async def _(
 @minfo.handle()
 @handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
 async def _(
-    session: Session = UniSession(),
-    event: Event | None = None,
+    binding: UserBinding = SessionQueryBinding(),
     message: Message = CommandArg(),
 ):
-    # extract_plain_text 丢弃 at 段：minfo 231 @某人 → 代查某人该曲成绩
+    # extract_plain_text 丢弃 at 段：minfo 231 @某人 → 代查某人该曲成绩。
+    # 绑定门禁（SessionQueryBinding）对齐 Hoshino GetUserAndAuth：无法装配
+    # 凭据（非 QQ 平台未绑定等）出绑定引导，而不是画全「未游玩」的纯谱面卡
+    # ——QQ 平台 user_id 本就可作水鱼公开键，门禁照常放行走真实查询
     key = message.extract_plain_text().strip()
     if not key:
         await UniMessage.text(" 用法：minfo <曲目ID|曲名|别名>").finish(at_sender=True)
-    binding, _ = await resolve_session_query(session, event)
-    if binding is not None and score_service.view_of(binding.service) == "jp":
+    if score_service.view_of(binding.service) == "jp":
         # 数据源为日服视图（现即 NET）：曲走 JP 视图解析 + NET 成绩链路
         await _minfo_net(key, binding)
     entries = await _minfo_entries(key, "cn")
+    if (
+        len(entries) == 1 and entries[0][2] is None and entries[0][0] >= UTAGE_ID_BASE
+    ):  # 单条目宴谱（6 位 diff_id、无主类型偏好）→ 宴成绩卡
+        await _minfo_utage_card(entries[0], binding)
     if len({s.id for _, s, _ in entries}) > 1:  # 关键词命中多曲：列 id（不查成绩）
         await _finish_entry_list(entries)
     prefer = entries[0][2] if len(entries) == 1 else None
@@ -695,12 +737,15 @@ help_registry.declare(
             name="minfo",
             aliases=("Minfo", "MINFO", "info", "Info", "INFO"),
             capability=Capability.MINFO,
-            brief="单曲成绩卡（ID/曲名/别名定位，@某人代查）",
+            brief="单曲成绩卡（ID/曲名/别名定位，@某人代查，含宴谱）",
             detail=(
                 "格式：minfo <ID|曲名|别名> [@某人]\n"
                 "曲名/别名同时命中标准谱与 DX 谱时列出两条 id，"
                 "写 minfo dx<别名> 可直接看 DX 谱；\n"
-                "要看的谱面没有任何难度成绩时提示「尚未游玩过该曲目」。"
+                "6 位 id（宴谱 diff_id）出宴谱成绩卡：buddy 双人谱的达成率为\n"
+                "左右两机台合计（上限 202%），评级章按 ÷2 档位（SSS+=201）；\n"
+                "要看的谱面没有任何难度成绩时提示「尚未游玩过该曲目」\n"
+                "（宴谱仅一张谱面，无成绩同样只提示文本）。"
             ),
         ),
         CommandSpec(

@@ -638,19 +638,129 @@ async def test_minfo_numeric_alias_falls_back_to_name(app: App, db, songs, monke
 
 @pytest.mark.asyncio
 async def test_minfo_utage_diff_id_resolves_host(app: App, db, songs, monkeypatch):
-    """6 位宴谱 diff_id（100199）经 by_utage_id 定位宿主出成绩卡。
+    """6 位宴谱 diff_id（100199）→ 宴成绩卡分支，未游玩按 UTAGE 类型收窄。
 
-    旧数字路径 by_id 对 6 位 id 取 %10000 折根（100199→曲 1199，样例库
-    不存在 → 未找到）——错曲形态从未可达；现按 diff_id 定位宿主 199
-    （get_minfo 文档口径：宴谱条目 prefer None，任一类型有成绩即算玩过）。"""
+    宴谱一个 kanji 只对应一张谱面：get_minfo 按 SongType.UTAGE 收窄（宿主
+    普通谱有分不算玩过宴谱），无成绩 → 纯文本（2026-11-30 拍板，单谱宴
+    条目无「任一难度玩过即渲染」的对应物）。"""
+    from maimai_py import SongType
+
     from nonebot_plugin_awmc_helper.plugins import score_query
     from nonebot_plugin_awmc_helper.core.score import score_service
 
+    seen: list = []
+
     async def fake_minfo(song, binding, song_type=None, notify_slow=None):
+        seen.append(song_type)
         return None
 
     monkeypatch.setattr(score_service, "get_minfo", fake_minfo)
     await _assert_reply(app, score_query.minfo, "minfo 100199", "尚未游玩过该曲目")
+    assert seen == [SongType.UTAGE]
+
+
+def _utage_score_extend(diff_id: int, *, buddy: bool = False):
+    """宴谱成绩行（ScoreExtend，id=diff_id；buddy 达成率为左右合计构造值）。"""
+    import dataclasses
+
+    from maimai_py import (
+        Score,
+        FCType,
+        FSType,
+        RateType,
+        SongType,
+        LevelIndex,
+        ScoreExtend,
+    )
+
+    achievements = 196.4412 if buddy else 99.1234
+    base = Score(
+        id=diff_id,
+        level="13?" if buddy else "12+",
+        level_index=LevelIndex.BASIC,
+        achievements=achievements,
+        fc=FCType.FC,
+        fs=FSType.FSD if buddy else None,
+        dx_score=3520 if buddy else 900,
+        dx_rating=0,
+        play_count=None,
+        play_time=None,
+        rate=RateType._from_achievement(achievements / 2 if buddy else achievements),
+        type=SongType.UTAGE,
+    )
+    return ScoreExtend(
+        **dataclasses.asdict(base),
+        title="チルノのパーフェクトさんすう教室",
+        level_value=13.0 if buddy else 12.7,
+        level_dx_score=3765 if buddy else 927,
+        dx_star=3 if buddy else 4,
+        version=24000,
+    )
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_minfo_utage_played_draws_banquet_card(app: App, db, songs, monkeypatch):
+    """minfo 100199 已游玩 → 宴成绩卡（song_play_banquet_data 同路径渲染）。"""
+    import base64
+
+    from maimai_py import PlayerSong
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.render.info import song_play_banquet_data
+
+    host = await song_service.by_id(199)
+    assert host is not None
+    diff = host.difficulties.utage[0]
+    score = _utage_score_extend(diff.diff_id)
+    expected_png = song_play_banquet_data(host, score, diff, service="divingfish")
+
+    async def fake_minfo(song, binding, song_type=None, notify_slow=None):
+        return PlayerSong(song, [score])
+
+    monkeypatch.setattr(score_service, "get_minfo", fake_minfo)
+    await _send_image_reply(
+        app,
+        score_query.minfo,
+        "minfo 100199",
+        Message(
+            [
+                MessageSegment.at(12345678),
+                MessageSegment.image(
+                    f"base64://{base64.b64encode(expected_png).decode()}"
+                ),
+            ]
+        ),
+    )
+
+
+@requires_assets
+def test_minfo_utage_buddy_card_renders(db):
+    """buddy 宴成绩卡：合计达成率 >100 如实显示、评级按 ÷2 档位落章。"""
+    import io
+
+    from PIL import Image
+    from mocks import make_utage, make_buddy_notes
+
+    from nonebot_plugin_awmc_helper.core.render.info import song_play_banquet_data
+
+    song = next(s for s in sample_songs() if s.id == 199)
+    diff = make_utage(
+        is_buddy=True,
+        buddy_notes=make_buddy_notes(),
+        tap_num=355,
+        hold_num=139,
+        slide_num=106,
+        touch_num=266,
+        break_num=389,
+    )
+    png = song_play_banquet_data(
+        song, _utage_score_extend(100199, buddy=True), diff, service="divingfish"
+    )
+    assert Image.open(io.BytesIO(png)).size == (1200, 1200)
 
 
 @pytest.mark.asyncio

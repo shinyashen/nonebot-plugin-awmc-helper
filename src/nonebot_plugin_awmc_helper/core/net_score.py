@@ -11,6 +11,7 @@ NET 记录页无谱面内部 id（曲名即唯一线索，dxrating 同样按标�
 抓取与组装分层：本模块不感知绑定语义与用户文案，冷却检查在 core.score 分派处。
 """
 
+import re
 import time
 from typing import TypeVar
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from maimai_py import (
     FSType,
     RateType,
     SongType,
+    LevelIndex,
     PlayerBests,
     ScoreExtend,
     SongDifficulty,
@@ -32,14 +34,19 @@ from maimai_py.utils import ScoreCoefficient
 
 from . import store
 from .calc import build_bests, score_extend
-from .songs import song_service
+from .songs import song_service, utage_diff_by_kanji
 from ..config import plugin_config
 from .ext.net import NetPlayer, NetRecord, NetCredentials, MaimaiNetClient
-from ..constants import LEVEL_INDEX_BY_EN, normalize_text
+from ..constants import LEVEL_INDEX_BY_EN, root_song_id, normalize_text
 
 # NET 记录的 fc/fs 字符串（fc/fcp/ap/app、sync/fs/fsp/fsd/fsdp）本就是
 # maimai_py 枚举名的小写形式，直接按名转枚举（与上游 providers/lxns.py 同口径）
 _FlagT = TypeVar("_FlagT", FCType, FSType)
+
+# 宴谱记录标题的 kanji 前缀（机台库标题形态「[蛸]チルノの…」，ASCII 方括号
+# 为主；全角【】一并容忍）。NET 记录页无谱面内部 id，宴谱靠「剥前缀得宿主
+# 标题 + kanji 对位」定位
+_UTAGE_TITLE_PREFIX = re.compile(r"^[\[【]([^\]】])[\]】]")
 
 
 def _flag_of(enum_cls: type[_FlagT], value: str | None) -> _FlagT | None:
@@ -214,11 +221,20 @@ class NetScoreService:
         return self.bests_of(scores)
 
     async def get_minfo_scores(self, binding, song: Song) -> list[ScoreExtend] | None:
-        """该曲全部谱面成绩（未游玩返回 None）；随窗口缓存复用。"""
+        """该曲全部谱面成绩（未游玩返回 None）；随窗口缓存复用。
+
+        SD/DX 行 Score.id 为根 id（见 _to_score_extend）直接比较；宴行 id 为
+        6 位 diff_id（>100000），按 ``root_song_id`` 折根后与宿主根 id 比对
+        （% 10000 会误配同号普通曲，constants 单源折根）。
+        """
         scores, _ = await self.get_scores(binding)
-        # Score.id 为根 id（见 _to_score_extend）：直接比较，宴谱 6 位 id 也
-        # 不会误配同号普通曲（% 10000 会）
-        return ([s for s in scores if s.id == song.id]) or None
+        hit = [
+            s
+            for s in scores
+            if s.id == song.id
+            or (s.type == SongType.UTAGE and root_song_id(s.id) == song.id)
+        ]
+        return hit or None
 
     async def build_b50(self, records: list[NetRecord]) -> PlayerBests:
         """NET 记录 → 日服 B50（纯组装，不触发抓取）。
@@ -259,7 +275,13 @@ class NetScoreService:
     def _resolve_chart(
         self, index: dict[str, list[Song]], record: NetRecord
     ) -> _Chart | None:
-        """NET 记录 → 日服谱面；同名曲先按谱面类型过滤，唯一命中才有效。"""
+        """NET 记录 → 日服谱面；同名曲先按谱面类型过滤，唯一命中才有效。
+
+        宴谱记录（type=utage）走 kanji 前缀定位：剥「[X]」前缀得宿主标题 →
+        宿主的宴谱组按 kanji 对位（kanji 即官方给同宿主多张宴谱的区分标识）。
+        """
+        if record.type == "utage":
+            return self._resolve_utage_chart(index, record)
         song_type = SongType.DX if record.type == "dx" else SongType.STANDARD
         level_index = LEVEL_INDEX_BY_EN.get(record.difficulty)
         if level_index is None:
@@ -271,21 +293,62 @@ class NetScoreService:
                 hits.append(_Chart(song=song, diff=diff))
         return hits[0] if len(hits) == 1 else None
 
+    @staticmethod
+    def _resolve_utage_chart(
+        index: dict[str, list[Song]], record: NetRecord
+    ) -> _Chart | None:
+        """宴谱记录 → 日服宿主曲的该张宴谱（kanji 前缀剥除 + 对位）。
+
+        前缀缺失/宿主无宴谱组/kanji 不配对/多义命中 → None（组装层照常记
+        unmatched 警告，不阻塞其余记录）。
+        """
+        m = _UTAGE_TITLE_PREFIX.match(record.title)
+        if m is None:
+            return None
+        kanji, host_title = m.group(1), normalize_text(record.title[m.end() :])
+        hits = []
+        for song in index.get(host_title, []):
+            diff = utage_diff_by_kanji(song, kanji)
+            if diff is not None:
+                hits.append(_Chart(song=song, diff=diff))
+        return hits[0] if len(hits) == 1 else None
+
     def _to_score_extend(self, chart: _Chart, record: NetRecord) -> ScoreExtend:
         """日服谱面 + NET 记录 → ScoreExtend（字段约定对齐 maimai_py Score 族）。"""
         song, diff = chart.song, chart.diff
+        utage = record.type == "utage"
         # Song 本身无 type（SD/DX 折叠在根 id 下，谱面类型从 NET 记录取）
-        score_type = SongType.DX if record.type == "dx" else SongType.STANDARD
-        ra = int(ScoreCoefficient(record.achievement).ra(diff.level_value))
-        # DX 理论分 = 物量合计 × 3（maimai_py 单一事实源，勿手写展开）
+        score_type = (
+            SongType.UTAGE
+            if utage
+            else SongType.DX
+            if record.type == "dx"
+            else SongType.STANDARD
+        )
+        # 宴谱不入 rating：RA 仅保持与 CN 源宴行同构（水鱼宴行存 ra），
+        # b50/minfo 渲染均不消费；评级 buddy 按合计÷2 查档（SSS+=201 口径）
+        ra = (
+            0
+            if utage
+            else int(ScoreCoefficient(record.achievement).ra(diff.level_value))
+        )
+        rate = (
+            RateType._from_achievement(record.achievement / 2)
+            if utage and bool(getattr(diff, "is_buddy", False))
+            else RateType._from_achievement(record.achievement)
+        )
+        # DX 理论分 = 物量合计 × 3（maimai_py 单一事实源，勿手写展开；buddy
+        # 宴谱物量列即左右合计，与成绩行 dx_score 的合计口径对齐）
         level_dx_score = diff.level_dx_score
-        # Score.id 一律为根 id（SD/DX 同根，类型由 Score.type 区分），对齐
-        # maimai_py 各源成绩的归一根 id 约定（水鱼 _deser_score % 10000、落雪
-        # API 本就根 id；宴谱 id > 100000 原样保留，本模块抓取不含宴谱）
+        # Score.id：SD/DX 为根 id（水鱼 _deser_score % 10000、落雪 API 本就根
+        # id）；宴谱为 6 位 diff_id 原样保留（对齐 maimai_py 水鱼/落雪两 provider
+        # 的宴行约定，minfo 按 diff_id 精确对位成绩行）
         score = Score(
-            id=song.id,
+            id=diff.diff_id if utage else song.id,
             level=diff.level,
-            level_index=LEVEL_INDEX_BY_EN[record.difficulty],
+            level_index=(
+                LevelIndex.BASIC if utage else LEVEL_INDEX_BY_EN[record.difficulty]
+            ),  # 宴行恒 LevelIndex(0)（maimai_py 反序列化同口径）
             achievements=record.achievement,
             fc=_flag_of(FCType, record.fc),
             fs=_flag_of(FSType, record.fs),
@@ -293,7 +356,7 @@ class NetScoreService:
             dx_rating=ra,
             play_count=None,
             play_time=None,
-            rate=RateType._from_achievement(record.achievement),
+            rate=rate,
             type=score_type,
         )
         return score_extend(
@@ -309,8 +372,8 @@ class NetScoreService:
     def bests_of(scores: list[ScoreExtend]) -> PlayerBests:
         """按 maimai_py MaimaiScores.configure 同口径组装 b35/b15 与总 rating。
 
-        宴谱先滤（本模块抓取不含宴谱页，保险再滤一次），排序/拆分/求和
-        收敛 core.calc.build_bests（版本侧用日服现行版本）。
+        宴谱先滤（2026-11-30 起抓取含宴谱页 diff=10，此滤即真实生效），
+        排序/拆分/求和收敛 core.calc.build_bests（版本侧用日服现行版本）。
         """
         return build_bests(
             [s for s in scores if s.type in (SongType.STANDARD, SongType.DX)],

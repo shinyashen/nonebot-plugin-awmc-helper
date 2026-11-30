@@ -164,6 +164,23 @@ def utage_diff_of(song: Song, diff_id: int) -> "SongDifficultyUtage | None":
     )
 
 
+def utage_diff_by_kanji(song: Song, kanji: str) -> "SongDifficultyUtage | None":
+    """曲目 → 指定 kanji 的**该张**宴谱（NET 记录 kanji 对位用，未命中 None）。
+
+    kanji 是官方对同宿主多张宴谱的区分标识（记录页无 6 位 diff_id 可入手，
+    如 NET 记录「[蛸]チルノの…」）；与 :func:`utage_diff_of` 并列的精确比对
+    单源。
+    """
+    return next(
+        (
+            d
+            for d in song.get_difficulties(SongType.UTAGE)
+            if isinstance(d, SongDifficultyUtage) and d.kanji == kanji
+        ),
+        None,
+    )
+
+
 def _alias_lookup(
     index: dict[str, set[int]], alias: str, extra_prefixes: set[str]
 ) -> "tuple[set[int], tuple[str, str, str] | None]":

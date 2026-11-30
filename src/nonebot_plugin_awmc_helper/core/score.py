@@ -103,16 +103,20 @@ class ScoreService:
         song_type: SongType | None = None,
         notify_slow=None,
     ) -> PlayerSong | None:
-        """单曲成绩（未绑定时仅谱面信息，路由到水鱼公开路径）。
+        """单曲成绩。
 
         已绑定且有凭据但无成绩时返回 None（= 未游玩，对齐 Hoshino 原版按条目
-        id 查询的 ``MusicNotPlayError`` →「您未游玩过曲目」语义）；未绑定时成绩
-        为空的 PlayerSong 原样返回，供纯谱面视图渲染。
+        id 查询的 ``MusicNotPlayError`` →「您未游玩过曲目」语义）；binding 为
+        None 的形态（API 容错保留）成绩为空的 PlayerSong 原样返回——minfo
+        指令经 ``SessionQueryBinding`` 门禁后必传绑定（未绑定出引导文案，
+        2026-11-30 对齐 Hoshino GetUserAndAuth），不再有「未绑定纯谱面卡」
+        消费方。
 
         ``song_type``：本次查询指向的谱面类型（数字 id 形状 / 唯一命中条目的
         类型）。给出时**该类型**无成绩即算未游玩——双谱曲「标准谱有分、DX 谱
         没分」时查 DX 谱应提示未游玩，而不是画一张全「未游玩」的空卡；为 None
-        时任一类型有成绩即算玩过（名称命中多条目、宴谱条目等场景）。
+        时任一类型有成绩即算玩过（名称命中多条目等场景；宴条目按
+        ``SongType.UTAGE`` 收窄，指令层再按 diff_id 精确到成绩行）。
         """
         src = source_of(binding.service if binding is not None else SERVICE_DIVINGFISH)
         return await src.get_minfo(song, binding, song_type, notify_slow)

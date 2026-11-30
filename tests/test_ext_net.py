@@ -114,6 +114,29 @@ RECORD_PAGE = """
 """
 
 
+# 宴谱页（diff=10）最小构造：无 standard/dx 类型图标与 toggle（官方宴谱块
+# 形态，dxrating 同款 override 依据）；标题带 kanji 前缀（[協]ラグトレイン
+# 为真实宴条目，达成率 196.4412 为左右合计口径的构造合理值）
+UTAGE_RECORD_PAGE = """
+<html><body><div class="wrapper">
+<form id="u1"><div class="w_450 m_15 p_r f_0">
+  <div class="music_name_block">[協]ラグトレイン</div>
+  <img class="h_20 f_l" src="/maimai-mobile/img/diff_utage.png">
+  <div class="music_score_block w_112">196.4412%</div>
+  <div class="music_score_block w_190">3,520,000 / 3,765,000</div>
+  <form><img class="f_r" src="/maimai-mobile/img/Music/fc.png"></form>
+  <form><img class="f_r" src="/maimai-mobile/img/Music/fsd.png"></form>
+</div></form>
+<form id="u2"><div class="w_450 m_15 p_r f_0">
+  <div class="music_name_block">[蛸]チルノのパーフェクトさんすう教室</div>
+  <img class="h_20 f_l" src="/maimai-mobile/img/diff_utage.png">
+  <div class="music_score_block w_112">99.9876%</div>
+  <div class="music_score_block w_190">900 / 927</div>
+</div></form>
+</div></body></html>
+"""
+
+
 @pytest.fixture
 def net_mock():
     with respx.mock(assert_all_called=False) as mock:
@@ -138,12 +161,16 @@ def _mock_login_flow(m, *, login_page=LOGIN_PAGE, login_redirect=None, home_page
     m.get(f"{MOBILE}/collection/nameplate").respond(302)
 
 
-def _mock_record_pages(m, *, page=RECORD_PAGE):
+def _mock_record_pages(m, *, page=RECORD_PAGE, utage_page=UTAGE_RECORD_PAGE):
     for d in range(5):
         m.get(
             f"{MOBILE}/record/musicGenre/search/",
             params={"genre": "99", "diff": str(d)},
         ).respond(text=page)
+    m.get(
+        f"{MOBILE}/record/musicGenre/search/",
+        params={"genre": "99", "diff": "10"},
+    ).respond(text=utage_page)
 
 
 @pytest.mark.asyncio
@@ -173,7 +200,7 @@ async def test_parse_record_block(net_ext):
 
 @pytest.mark.asyncio
 async def test_login_and_fetch(net_mock, net_ext):
-    """登录成功 → 选卡 → 逐难度抓 5 页记录。"""
+    """登录成功 → 选卡 → 逐难度抓 5 页记录 + 宴谱页（diff=10）。"""
     _mock_login_flow(net_mock)
     _mock_record_pages(net_mock)
     client = net_ext.MaimaiNetClient()
@@ -182,8 +209,13 @@ async def test_login_and_fetch(net_mock, net_ext):
         records = await client.fetch_music_records()
     finally:
         await client.aclose()
-    assert len(records) == 10  # 5 页 × 2 有效块
-    assert {r.title for r in records} == {"物語はここから", "True Love Song"}
+    assert len(records) == 12  # 5 页 × 2 有效块 + 宴谱页 2 块
+    assert {r.title for r in records} == {
+        "物語はここから",
+        "True Love Song",
+        "[協]ラグトレイン",
+        "[蛸]チルノのパーフェクトさんすう教室",
+    }
 
 
 @pytest.mark.asyncio
@@ -229,7 +261,7 @@ async def test_login_token_error(net_mock, net_ext):
 async def test_fetch_parse_error_on_empty_page(net_mock, net_ext):
     """登录态下记录页解析不到任何块 → parse_error（页面改版信号）。"""
     _mock_login_flow(net_mock)
-    for d in range(5):
+    for d in (*range(5), 10):
         net_mock.get(
             f"{MOBILE}/record/musicGenre/search/",
             params={"genre": "99", "diff": str(d)},
@@ -250,6 +282,38 @@ async def test_achievement_out_of_range_dropped(net_ext):
     page = RECORD_PAGE.replace("100.5000%", "200.0000%")
     records = net_ext._parse_music_records(page)
     assert [r.title for r in records] == ["True Love Song"]
+
+
+def test_parse_utage_records(net_ext):
+    """宴谱块解析：type=utage override（无类型图标/toggle）、buddy 合计达成率
+    196.4412 ≤202 放行、fc/fs 徽章语义照常。"""
+    records = net_ext._parse_music_records(UTAGE_RECORD_PAGE)
+    assert len(records) == 2
+
+    buddy = records[0]
+    assert buddy.title == "[協]ラグトレイン"
+    assert buddy.type == "utage"
+    assert buddy.difficulty == "utage"
+    assert buddy.achievement == 196.4412  # buddy 左右合计口径（≤202 放行）
+    assert buddy.fc == "fc"
+    assert buddy.fs == "fsd"
+
+    solo = records[1]
+    assert solo.title == "[蛸]チルノのパーフェクトさんすう教室"
+    assert solo.type == "utage"
+    assert solo.achievement == 99.9876
+    assert solo.fc is None
+    assert solo.fs is None
+
+
+def test_utage_achievement_over_cap_dropped(net_ext):
+    """宴谱达成率 >202（解析噪声）仍整条丢弃；201（SSS+ 合计线）放行。"""
+    over = UTAGE_RECORD_PAGE.replace("196.4412%", "202.0001%")
+    assert [r.title for r in net_ext._parse_music_records(over)] == [
+        "[蛸]チルノのパーフェクトさんすう教室"
+    ]
+    at_cap = UTAGE_RECORD_PAGE.replace("196.4412%", "201.0000%")
+    assert len(net_ext._parse_music_records(at_cap)) == 2
 
 
 def test_parse_player_identity(net_ext):

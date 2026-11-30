@@ -59,8 +59,11 @@ COMMON_HEADERS = {
     "sec-ch-ua-platform": '"macOS"',
 }
 
-# B50 参与谱面的 diff 参数（0-4 = basic..remaster；10 = 宴谱页，不参与 rating 暂不抓）
+# B50 参与谱面的 diff 参数（0-4 = basic..remaster）与宴谱页（10，不参与
+# rating，minfo 宴成绩需要；2026-11-30 起一并抓取）
 B50_DIFF_PARAMS: tuple[int, ...] = (0, 1, 2, 3, 4)
+UTAGE_DIFF_PARAM = 10
+RECORD_DIFF_PARAMS: tuple[int, ...] = (*B50_DIFF_PARAMS, UTAGE_DIFF_PARAM)
 
 # デフォルト头像文件名（img/Icon/ 哈希）：两实测账号（2026-09-27 联调账号、
 # 2026-09-28 作者账号 shinya，均从未更换头像）同哈希，据此判定为全服初始头像；
@@ -260,14 +263,16 @@ class MaimaiNetClient:
         return _parse_equipped_nameplate(resp.text)
 
     async def fetch_music_records(self) -> list[NetRecord]:
-        """逐难度抓全曲记录页并解析（B50 参与：standard/dx 全难度）。
+        """逐难度抓全曲记录页并解析（standard/dx 全难度 + 宴谱页 diff=10）。
 
         实测（2026-09-26）：未游玩该难度的账号页面仍返回全曲块，
         只是块内无成绩字段 → 单页解析 0 条是**合法状态**，不报错；
         页面连记录块都缺失（改版/登录态丢失回登录页）才判 parse_error。
+        宴谱页（diff=10）不参与 rating，为 minfo 宴成绩一并抓取
+        （2026-11-30）；b50 组装侧本就过滤 utage 行，无副作用。
         """
         records: list[NetRecord] = []
-        for diff in B50_DIFF_PARAMS:
+        for diff in RECORD_DIFF_PARAMS:
             resp = await self._request(
                 "GET",
                 f"{BASE}/record/musicGenre/search/",
@@ -392,14 +397,22 @@ def _parse_record_block(block: Tag) -> NetRecord | None:
     if not title:
         return None
 
-    rate_el = block.select_one(".music_score_block.w_112")
-    achievement = _parse_achievement(rate_el.get_text(strip=True) if rate_el else "")
-    if achievement is None:
-        return None
-
     type_ = _parse_type(block)
     difficulty = _parse_difficulty(block)
+    # 宴谱块无 standard/dx 类型图标与 toggle（dxrating 同款 override）：
+    # 难度图标 diff_utage.png 即 type=utage
+    if difficulty == "utage":
+        type_ = "utage"
     if not type_ or not difficulty:
+        return None
+
+    rate_el = block.select_one(".music_score_block.w_112")
+    achievement = _parse_achievement(
+        rate_el.get_text(strip=True) if rate_el else "",
+        # buddy 宴谱达成率为左右两机台合计，上限 202（core.calc 既有考证）
+        cap=202 if type_ == "utage" else 101,
+    )
+    if achievement is None:
         return None
 
     dx_score, dx_total = _parse_dx_score(block)
@@ -428,8 +441,12 @@ def _parse_record_block(block: Tag) -> NetRecord | None:
     )
 
 
-def _parse_achievement(text: str) -> float | None:
-    """达成率 ``100.5000%`` → 百分制 100.5（dxrating 万分位还原）。"""
+def _parse_achievement(text: str, *, cap: float = 101) -> float | None:
+    """达成率 ``100.5000%`` → 百分制 100.5（dxrating 万分位还原）。
+
+    ``cap``：合法上界（普通谱 101；宴谱 buddy 合计 202），越界视为解析噪声
+    丢弃——先判型再解析（宴谱块按 202 放行，普通谱维持 101 防噪声口径）。
+    """
     if not text:
         return None
     raw = text.replace("%", "").replace(".", "")
@@ -437,7 +454,7 @@ def _parse_achievement(text: str) -> float | None:
         rate = int(raw) / 10000
     except ValueError:
         return None
-    return rate if 0 <= rate <= 101 else None
+    return rate if 0 <= rate <= cap else None
 
 
 def _attr_text(tag: Tag, name: str) -> str:
