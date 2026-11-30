@@ -62,6 +62,13 @@ def score_list_height(total: int, page: int, end_page: int) -> int:
 
     非末页整 80 条 4 段；末页按实际条数算行数与段数。调用方在结果上加
     固定头部高度得画布总高（DrawScore 构造参数）。
+
+    ⚠️ 本式裸写的 109/130/80/20/5 是 NB 分数列表的自有版式数字：109 = 行卡
+    底图（b50_score_*.png）图高，130 = 段间距，80/20/5 = 每段条数/段行数/
+    列数——与 :data:`~core.render.table_layout` 的 ``SCORE_ROW_GAP``（114，
+    网格行**步进**，行卡图高 + 间隙）等 ``SCORE_ROW_*`` 常量**语义不同、
+    数值不同、不可互相替换**：本式是高度预算算式，``SCORE_ROW_*`` 驱动
+    :meth:`DrawScore.whiledraw` 的落格坐标，两侧必须按各自口径并存。
     """
     to_page = 80 if page < end_page else (total % 80 or 80)
     line = (to_page + 4) // 5

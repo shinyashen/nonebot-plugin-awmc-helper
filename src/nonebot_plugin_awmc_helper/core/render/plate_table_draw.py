@@ -27,7 +27,7 @@ from .table_layout import (
     grid_height,
     level_page_key,
 )
-from .plate_progress import progress_header
+from .plate_progress import paste_progress, progress_header
 
 
 def _plate_icon(kind: str, score):
@@ -248,18 +248,14 @@ def draw_plate_table(
         x = stats_start_x + li * stats_gap_x
         count, total = slot_counts[li], slot_total[li]
         group_progress = count / total if total else 0
-        if group_progress:
-            im.alpha_composite(
-                progress_small.crop(
-                    (
-                        0,
-                        0,
-                        int(bar_width * group_progress),
-                        min(46, progress_small.height),
-                    )
-                ),
-                (x - bar_x, 326),
-            )
+        paste_progress(
+            im,
+            progress_small,
+            (x - bar_x, 326),
+            width=bar_width,
+            ratio=group_progress,
+            height=46,
+        )
         dr.text(
             (x, stats_start_y),
             str(count),

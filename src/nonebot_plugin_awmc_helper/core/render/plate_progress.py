@@ -37,13 +37,34 @@ _MAX_ROWS = 4
 """每槽节网格最大行数（NB _get_display_row_count）。"""
 
 
+def paste_progress(
+    im: Image.Image,
+    img: Image.Image,
+    pos: tuple[int, int],
+    *,
+    width: int,
+    ratio: float,
+    height: int | None = None,
+) -> None:
+    """进度条按比例裁剪贴图（进度总览/完成表两版式公共原语）。
+
+    取 ``img`` 左上角 ``int(width * ratio)`` 宽、``height or 素材全高`` 高的
+    条带原尺寸叠于 ``pos``；``ratio <= 0``（空进度）不画。``width`` 是
+    「满进度条宽」（progress_big 993 / progress_small 系 176|230，各素材
+    不同）；``height`` 供 progress_small 系裁掉素材下部空边（46），不传即
+    全高（Hoshino 按 92 高裁而素材包 progress_big 实为 43，全高即其口径）。
+    """
+    if ratio <= 0:
+        return
+    crop_h = img.height if height is None else min(height, img.height)
+    im.alpha_composite(img.crop((0, 0, int(width * ratio), crop_h)), pos)
+
+
 def _progress_bar(im: Image.Image, y: int, progress: float) -> None:
     """总进度条（progress_big 按 993 宽裁剪；高度以素材实际为准）。"""
-    if progress <= 0:
-        return
-    big = assets.pic("progress_big.png")
-    # Hoshino 按 92 高裁，素材包此素材为 43 高：裁剪高度取素材实际值
-    im.alpha_composite(big.crop((0, 0, int(993 * progress), big.height)), (204, y))
+    paste_progress(
+        im, assets.pic("progress_big.png"), (204, y), width=993, ratio=progress
+    )
 
 
 def progress_header(
