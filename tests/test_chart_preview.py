@@ -1,10 +1,12 @@
 """awmc.chart_preview 谱面预览子插件测试。
 
-- matcher 流程：patch preview 层的 build_preview/cached_path（不真渲染），
-  断言 定位/多命中列表/渲染提示与视频发送 链路；曲库 = mocks.sample_songs
+- matcher 流程：patch preview 层的 prepare_preview/render_prepared/
+  cached_path（不真渲染），断言 定位/多命中列表/渲染提示与视频发送 链路，
+  以及「找不到」时不发渲染提示直接回错；曲库 = mocks.sample_songs
   （199 チルノ，SD/DX/宴多条目）。
-- 编排（build_preview）：respx mock assets2（谱面 = 真实快照 199.txt，
-  音频 = ffmpeg 生成静音 mp3）+ 真渲染 2.5s 限长（无 ffmpeg 跳过）。
+- 编排（build_preview = prepare+render 直连）：respx mock assets2（谱面 =
+  真实快照 199.txt，音频 = ffmpeg 生成静音 mp3）+ 真渲染 2.5s 限长（无
+  ffmpeg 跳过）。
 """
 
 from pathlib import Path
@@ -34,6 +36,29 @@ def _preview_result(path: Path, label: str = "13+", range_text: str | None = Non
         ex_counts={"TAP": 10, "HOLD": 0, "SLIDE": 2, "TOUCH": 0, "BREAK": 0},
     )
     return PreviewResult(path=path, label=label, stats=stats, range_text=range_text)
+
+
+def _prepared_stub(out: Path):
+    """测试用 _PreparedPreview（谱面数据占位：渲染阶段另行打桩不消费）。"""
+    from nonebot_plugin_awmc_helper.plugins.chart_preview.preview import (
+        _PreparedPreview,
+    )
+
+    return _PreparedPreview(
+        out=out,
+        song_id=8,
+        hi_speed=7.0,
+        site_chart=None,  # type: ignore[arg-type]
+        buddy_chart=None,
+        stats=_preview_result(out).stats,
+        buddy_stats=None,
+        level_label="13+",
+        range_text=None,
+        preroll_measures=0,
+        clip_start=0.0,
+        clip_end=None,
+        notes_start=None,
+    )
 
 
 @pytest.fixture
@@ -138,6 +163,69 @@ async def test_command_not_found(app: App, db, cache_dir, songs):
 
 
 @pytest.mark.asyncio
+async def test_command_missing_difficulty_no_hint(app: App, db, cache_dir, songs):
+    """难度不存在（白+8，样例 8 无 Re:Master）→ 直接回错，不发「渲染中」提示。
+
+    prepare 前置后，「找不到」类失败发生在提示之前（QoL：用户不该看到
+    「渲染中 30–90 秒」后紧跟一条找不到）。
+    """
+    from fake import fake_group_message_event_v11
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.plugins.chart_preview.__init__ import chart_preview
+
+    await song_service.inject(songs)
+    async with app.test_matcher(chart_preview) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        event = fake_group_message_event_v11(message="谱面预览 白+8")
+        ctx.receive_event(bot, event)
+        ctx.should_call_send(
+            event,
+            Message(
+                [
+                    MessageSegment.at(event.user_id),
+                    MessageSegment.text(" 该曲目没有 Re:Master 难度"),
+                ]
+            ),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_command_chart_data_missing_no_hint(app: App, db, cache_dir, songs):
+    """素材站无谱面（落雪/moant 双 404）→ 直接回错，不发「渲染中」提示。"""
+    from fake import fake_group_message_event_v11
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.plugins.chart_preview.__init__ import chart_preview
+
+    await song_service.inject(songs)
+    with respx.mock(assert_all_called=False) as m:
+        m.get(url__regex=rf"^{BASE}/maimai/chart/\d+\.txt").respond(status_code=404)
+        m.get(MOANT_ROUTE).respond(status_code=404)
+        async with app.test_matcher(chart_preview) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            event = fake_group_message_event_v11(message="谱面预览 紫+8")
+            ctx.receive_event(bot, event)
+            ctx.should_call_send(
+                event,
+                Message(
+                    [
+                        MessageSegment.at(event.user_id),
+                        MessageSegment.text(" 素材站没有该谱面数据（id 8 SD）"),
+                    ]
+                ),
+                result=None,
+                bot=bot,
+            )
+            ctx.should_finished()
+
+
+@pytest.mark.asyncio
 async def test_command_multi_hits_lists_ids(app: App, db, cache_dir, songs):
     """别名命中多条目（199 宿主：SD/DX/宴）→ 列表并提示用 id 指定。"""
     from fake import fake_group_message_event_v11
@@ -186,13 +274,17 @@ async def test_command_single_hit_sends_video(
     fake_out = tmp_path / "fake_preview.mp4"
     fake_out.write_bytes(b"\x00" * 128)
 
-    async def fake_build(entry, index, range_token=None, hi_speed=7.0):
+    async def fake_prepare(entry, index, range_token=None, hi_speed=7.0):
         assert index == 3  # 紫 → Master
         assert range_token is None
         assert hi_speed == 7.0
+        return _prepared_stub(fake_out)
+
+    async def fake_render(prepared):
         return _preview_result(fake_out)
 
-    monkeypatch.setattr(matchers, "build_preview", fake_build)
+    monkeypatch.setattr(matchers, "prepare_preview", fake_prepare)
+    monkeypatch.setattr(matchers, "render_prepared", fake_render)
 
     async def fake_deliver(bot, event, entry, result):
         from nonebot.exception import FinishedException
@@ -365,13 +457,17 @@ async def test_command_range_hint_and_build(
     fake_out.write_bytes(b"\x00" * 128)
     seen = {}
 
-    async def fake_build(entry, index, range_token=None, hi_speed=7.0):
+    async def fake_prepare(entry, index, range_token=None, hi_speed=7.0):
         seen["index"] = index
         seen["range"] = range_token
         seen["speed"] = hi_speed
+        return _prepared_stub(fake_out)
+
+    async def fake_render(prepared):
         return _preview_result(fake_out, range_text="0:35-1:20")
 
-    monkeypatch.setattr(matchers, "build_preview", fake_build)
+    monkeypatch.setattr(matchers, "prepare_preview", fake_prepare)
+    monkeypatch.setattr(matchers, "render_prepared", fake_render)
 
     async def fake_deliver(bot, event, entry, result):
         from nonebot.exception import FinishedException
@@ -505,13 +601,17 @@ async def test_command_speed_and_range_args(
     fake_out.write_bytes(b"\x00" * 64)
     seen = {}
 
-    async def fake_build(entry, index, range_token=None, hi_speed=7.0):
+    async def fake_prepare(entry, index, range_token=None, hi_speed=7.0):
         seen["index"] = index
         seen["range"] = range_token
         seen["speed"] = hi_speed
+        return _prepared_stub(fake_out)
+
+    async def fake_render(prepared):
         return _preview_result(fake_out)
 
-    monkeypatch.setattr(matchers, "build_preview", fake_build)
+    monkeypatch.setattr(matchers, "prepare_preview", fake_prepare)
+    monkeypatch.setattr(matchers, "render_prepared", fake_render)
 
     async def fake_deliver(bot, event, entry, result):
         from nonebot.exception import FinishedException
@@ -562,12 +662,16 @@ async def test_command_missing_color_defaults_master(
     fake_out.write_bytes(b"\x00" * 128)
     seen: "dict[str, object]" = {}
 
-    async def fake_build(entry, index, range_token=None, hi_speed=7.0):
+    async def fake_prepare(entry, index, range_token=None, hi_speed=7.0):
         seen["entry"] = entry
         seen["index"] = index
+        return _prepared_stub(fake_out)
+
+    async def fake_render(prepared):
         return _preview_result(fake_out)
 
-    monkeypatch.setattr(matchers, "build_preview", fake_build)
+    monkeypatch.setattr(matchers, "prepare_preview", fake_prepare)
+    monkeypatch.setattr(matchers, "render_prepared", fake_render)
 
     async def fake_deliver(bot, event, entry, result):
         from nonebot.exception import FinishedException
@@ -644,10 +748,14 @@ async def test_command_forward_message(
     fake_out = tmp_path / "forward.mp4"
     fake_out.write_bytes(b"\x00" * 64)
 
-    async def fake_build(entry, index, range_token=None, hi_speed=7.0):
+    async def fake_prepare(entry, index, range_token=None, hi_speed=7.0):
+        return _prepared_stub(fake_out)
+
+    async def fake_render(prepared):
         return _preview_result(fake_out)
 
-    monkeypatch.setattr(matchers, "build_preview", fake_build)
+    monkeypatch.setattr(matchers, "prepare_preview", fake_prepare)
+    monkeypatch.setattr(matchers, "render_prepared", fake_render)
     await song_service.inject(songs)
     async with app.test_matcher(chart_preview) as ctx:
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
@@ -696,10 +804,14 @@ async def test_command_forward_fallback(
     entry = (8, song_8, SongType.STANDARD)
     result = _preview_result(fake_out)
 
-    async def fake_build(entry_, index, range_token=None, hi_speed=7.0):
+    async def fake_prepare(entry_, index, range_token=None, hi_speed=7.0):
+        return _prepared_stub(fake_out)
+
+    async def fake_render(prepared):
         return result
 
-    monkeypatch.setattr(matchers, "build_preview", fake_build)
+    monkeypatch.setattr(matchers, "prepare_preview", fake_prepare)
+    monkeypatch.setattr(matchers, "render_prepared", fake_render)
     await song_service.inject(songs)
     expected_text = (
         matchers._song_info_text(entry, result) + "\n\n" + matchers._tips_text()
@@ -786,7 +898,7 @@ async def test_deliver_node_order(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_command_ffmpeg_unavailable_message(
-    app: App, db, cache_dir, songs, monkeypatch
+    app: App, db, cache_dir, songs, monkeypatch, tmp_path
 ):
     """ffmpeg 不可用 → 用户看到具体排查文案，而非笼统「出错了」。"""
     from fake import fake_group_message_event_v11
@@ -798,12 +910,16 @@ async def test_command_ffmpeg_unavailable_message(
     )
     from nonebot_plugin_awmc_helper.plugins.chart_preview.__init__ import chart_preview
 
-    async def fake_build(*args, **kwargs):
+    async def fake_prepare(entry, index, range_token=None, hi_speed=7.0):
+        return _prepared_stub(tmp_path / "ffmpeg.mp4")
+
+    async def fake_render(prepared):
         raise FFmpegUnavailableError(
             "谱面预览需要服务器安装 ffmpeg，但当前未找到（PATH 中没有 ffmpeg）。"
         )
 
-    monkeypatch.setattr(matchers, "build_preview", fake_build)
+    monkeypatch.setattr(matchers, "prepare_preview", fake_prepare)
+    monkeypatch.setattr(matchers, "render_prepared", fake_render)
     await song_service.inject(songs)
     async with app.test_matcher(chart_preview) as ctx:
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
@@ -891,7 +1007,10 @@ async def test_command_alias_duplicate_views_not_listed(
     fake_out = tmp_path / "dedupe.mp4"
     fake_out.write_bytes(b"\x00" * 64)
 
-    async def fake_build(entry, index, range_token=None, hi_speed=7.0):
+    async def fake_prepare(entry, index, range_token=None, hi_speed=7.0):
+        return _prepared_stub(fake_out)
+
+    async def fake_render(prepared):
         return _preview_result(fake_out)
 
     async def fake_deliver(bot, event, entry, result):
@@ -900,7 +1019,8 @@ async def test_command_alias_duplicate_views_not_listed(
         raise FinishedException
 
     monkeypatch.setattr(song_service, "entries_for_name", fake_entries)
-    monkeypatch.setattr(matchers, "build_preview", fake_build)
+    monkeypatch.setattr(matchers, "prepare_preview", fake_prepare)
+    monkeypatch.setattr(matchers, "render_prepared", fake_render)
     monkeypatch.setattr(matchers, "_deliver", fake_deliver)
     async with app.test_matcher(chart_preview) as ctx:
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
@@ -1035,8 +1155,11 @@ async def test_command_utage_resolves_diff_id_from_host(
     fake_out.write_bytes(b"\x00" * 64)
     seen = {}
 
-    async def fake_build(entry, index, range_token=None, hi_speed=7.0):
+    async def fake_prepare(entry, index, range_token=None, hi_speed=7.0):
         seen["entry"] = entry
+        return _prepared_stub(fake_out)
+
+    async def fake_render(prepared):
         return _preview_result(fake_out, label="蛸")
 
     async def fake_deliver(bot, event, entry, result):
@@ -1044,7 +1167,8 @@ async def test_command_utage_resolves_diff_id_from_host(
 
         raise FinishedException
 
-    monkeypatch.setattr(matchers, "build_preview", fake_build)
+    monkeypatch.setattr(matchers, "prepare_preview", fake_prepare)
+    monkeypatch.setattr(matchers, "render_prepared", fake_render)
     monkeypatch.setattr(matchers, "_deliver", fake_deliver)
     async with app.test_matcher(chart_preview) as ctx:
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))

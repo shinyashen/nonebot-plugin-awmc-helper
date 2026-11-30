@@ -1,6 +1,7 @@
 """谱面预览指令入口与帮助声明。"""
 
 import re
+from typing import NoReturn
 
 from nonebot import on_command
 from nonebot.params import CommandArg
@@ -8,7 +9,12 @@ from nonebot.adapters import Bot, Event
 from nonebot.exception import FinishedException
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from .preview import PreviewResult, cached_path, build_preview
+from .preview import (
+    PreviewResult,
+    cached_path,
+    prepare_preview,
+    render_prepared,
+)
 from ...config import plugin_config
 from ...core.ext import ExtError
 from ...core.help import CommandSpec, help_registry
@@ -144,8 +150,11 @@ async def _deliver(
     event: Event,
     entry,
     result: PreviewResult,
-) -> None:
-    """发送视频 + 歌曲信息 + 视频信息：优先合并转发，失败/不支持降级普通消息。"""
+) -> NoReturn:
+    """发送视频 + 歌曲信息 + 视频信息：优先合并转发，失败/不支持降级普通消息。
+
+    两条发送路径均以 FinishedException 终止 matcher，故标注 NoReturn。
+    """
     video = UniMessage.video(path=str(result.path))
     song_text = _song_info_text(entry, result)
     tips_text = _tips_text()
@@ -258,6 +267,13 @@ async def _(bot: Bot, event: Event, args=CommandArg()):
     else:
         entry = await _resolve_normal_entry(name)
 
+    # 先走渲染前置阶段：难度存在性、素材站有没有谱面等「找不到」类检查
+    # 全部在提示之前完成——失败直接回错，不让用户白等「渲染中」（QoL：
+    # 提示只发给真的会开始渲染的请求）。缓存完整命中返回 PreviewResult，
+    # 同样无提示直接发送
+    prepared = await prepare_preview(entry, index, range_token, speed)
+    if isinstance(prepared, PreviewResult):
+        await _deliver(bot, event, entry, prepared)
     if cached_path(entry, index, range_token, speed) is None:
         hint = (
             " 片段渲染中：约需 20–60 秒，完成后自动发送。"
@@ -265,7 +281,7 @@ async def _(bot: Bot, event: Event, args=CommandArg()):
             else " 谱面预览渲染中：约需 30–90 秒，完成后自动发送。"
         )
         await UniMessage.text(hint).send(at_sender=True)
-    result = await build_preview(entry, index, range_token, speed)
+    result = await render_prepared(prepared)
     await _deliver(bot, event, entry, result)
 
 

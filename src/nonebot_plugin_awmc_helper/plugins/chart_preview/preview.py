@@ -32,7 +32,7 @@ from ...core.ext.lxns_assets import (
     fetch_hit_sounds,
     fetch_chart_text_by_id,
 )
-from ...core.render.chart_notes import parse_site_chart
+from ...core.render.chart_notes import SiteChart, parse_site_chart
 from ...core.render.chart_range import (
     snap_range,
     add_preroll,
@@ -128,6 +128,25 @@ class PreviewResult:
     range_text: str | None = None
     preroll_measures: int = 0
     buddy_stats: ChartStats | None = None  # buddy 宴谱 2P 侧统计（1P 在 stats）
+
+
+@dataclass(frozen=True)
+class _PreparedPreview:
+    """prepare 阶段产物：谱面数据就绪，只差音频抓取与渲染。"""
+
+    out: Path
+    song_id: int
+    hi_speed: float
+    site_chart: SiteChart
+    buddy_chart: SiteChart | None
+    stats: ChartStats
+    buddy_stats: ChartStats | None
+    level_label: str
+    range_text: str | None
+    preroll_measures: int
+    clip_start: float
+    clip_end: float | None
+    notes_start: float | None
 
 
 def cache_dir() -> Path:
@@ -399,16 +418,23 @@ async def _load_chart_text_by_id(official_id: int) -> str:
         return text
 
 
-async def build_preview(
+async def prepare_preview(
     entry: ChartEntry,
     index: int,
     range_token: str | None = None,
     hi_speed: float = 7.0,
-) -> PreviewResult:
-    """谱面类型条目 + 难度序 → 渲染好的 mp4 路径与难度标签。
+) -> "PreviewResult | _PreparedPreview":
+    """渲染前置阶段：难度校验 + 谱面文本抓取解析。
 
-    失败抛 ValueError/ExtError（message 面向用户）。``index`` 为 LevelIndex
-    序号；宴谱条目（prefer=None）忽略该参数，谱面由条目 diff_id 定位。
+    **所有可能「找不到」的检查都收在本阶段**（难度存在性、素材站有没有
+    该谱面、谱面数据缺不缺该难度、buddy 双谱定位），供 matcher 在发
+    「渲染中」提示之前完成——失败直接回错，不让用户白等提示。
+
+    返回 ``PreviewResult`` = 缓存完整命中（可直接发送，无需渲染）；
+    返回 ``_PreparedPreview`` = 谱面数据就绪，交 :func:`render_prepared`
+    出产物。失败抛 ValueError/ExtError（message 面向用户）。``index`` 为
+    LevelIndex 序号；宴谱条目（prefer=None）忽略该参数，谱面由条目
+    diff_id 定位。
     """
     display_id, song, prefer = entry
     is_utage = prefer is None
@@ -484,7 +510,7 @@ async def build_preview(
         )
     else:
         stats = compute_chart_stats(site_chart, utage_diff or diff)
-    clip = None
+
     clip_start = 0.0
     clip_end = None
     notes_start = None
@@ -494,8 +520,8 @@ async def build_preview(
         parsed = parse_range_token(range_token)
         if parsed is None:
             raise ValueError("片段范围格式应形如 0:35-1:20 或 35-80（单位秒）")
-        clip = snap_range(site_chart, parsed[0], parsed[1])
         preroll = max(0, plugin_config.awmc_chart_preview_preroll_measures)
+        clip = snap_range(site_chart, parsed[0], parsed[1])
         clip_start, notes_start, clip_end = add_preroll(site_chart, clip, preroll)
         preroll_measures = preroll
         start_label = "0:00" if parsed[0] is None else format_time(clip.start_ms)
@@ -503,21 +529,45 @@ async def build_preview(
         range_text = f"{start_label}-{end_label}"
         level_label = f"{level_label} · {range_text}"
 
+    return _PreparedPreview(
+        out=out,
+        song_id=song.id,
+        hi_speed=hi_speed,
+        site_chart=site_chart,
+        buddy_chart=buddy_chart,
+        stats=stats,
+        buddy_stats=buddy_stats,
+        level_label=level_label,
+        range_text=range_text,
+        preroll_measures=preroll_measures,
+        clip_start=clip_start,
+        clip_end=clip_end,
+        notes_start=notes_start,
+    )
+
+
+async def render_prepared(prepared: _PreparedPreview) -> PreviewResult:
+    """渲染执行阶段：抓音频（缺失出无声视频）→ 线程池渲染 → 写统计侧车。
+
+    入参来自 :func:`prepare_preview`（谱面数据已就绪，本阶段不再有
+    「找不到」类失败）。
+    """
+    out = prepared.out
     if out.exists():
         # 旧缓存（或无侧车）补建统计侧车后直接返回，不重复渲染
         result = PreviewResult(
             path=out,
-            label=level_label,
-            stats=stats,
-            range_text=range_text,
-            preroll_measures=preroll_measures,
-            buddy_stats=buddy_stats,
+            label=prepared.level_label,
+            stats=prepared.stats,
+            range_text=prepared.range_text,
+            preroll_measures=prepared.preroll_measures,
+            buddy_stats=prepared.buddy_stats,
         )
         _write_stats(result)
         return result
 
     try:
-        audio = await fetch_music(song.id)
+        audio = await fetch_music(prepared.song_id)
     except ChartNotAvailableError:
         audio = None  # 个别无音频场景：出无声视频
     hit_sounds = None
@@ -527,7 +577,7 @@ async def build_preview(
     limit = plugin_config.awmc_chart_preview_limit_seconds or None
     await asyncio.to_thread(
         render_chart_video,
-        site_chart,
+        prepared.site_chart,
         audio=audio,
         out_path=out,
         limit_seconds=limit,
@@ -537,21 +587,40 @@ async def build_preview(
         sound_effects=hit_sounds,
         sound_offset_ms=plugin_config.awmc_chart_preview_sound_offset_ms,
         loudness_lufs=plugin_config.awmc_chart_preview_loudness_lufs,
-        start_ms=clip_start,
-        end_ms=clip_end,
-        notes_start_ms=notes_start,
-        hi_speed=hi_speed,
+        start_ms=prepared.clip_start,
+        end_ms=prepared.clip_end,
+        notes_start_ms=prepared.notes_start,
+        hi_speed=prepared.hi_speed,
         ffmpeg=plugin_config.awmc_chart_preview_ffmpeg,
-        buddy_chart=buddy_chart,
+        buddy_chart=prepared.buddy_chart,
     )
     result = PreviewResult(
         path=out,
-        label=level_label,
-        stats=stats,
-        range_text=range_text,
-        preroll_measures=preroll_measures,
-        buddy_stats=buddy_stats,
+        label=prepared.level_label,
+        stats=prepared.stats,
+        range_text=prepared.range_text,
+        preroll_measures=prepared.preroll_measures,
+        buddy_stats=prepared.buddy_stats,
     )
     _write_stats(result)
     _sweep_cache(plugin_config.awmc_chart_preview_cache_mb)
     return result
+
+
+async def build_preview(
+    entry: ChartEntry,
+    index: int,
+    range_token: str | None = None,
+    hi_speed: float = 7.0,
+) -> PreviewResult:
+    """谱面类型条目 + 难度序 → 渲染好的 mp4 路径与难度标签。
+
+    :func:`prepare_preview`（全部「找不到」类检查与抓取解析）+ 命中缓存
+    直返 + :func:`render_prepared`（音频/渲染/缓存）的直连组合；需要在
+    两阶段之间插「渲染中」提示的调用方（matcher）应分别使用两函数。
+    失败抛 ValueError/ExtError（message 面向用户）。
+    """
+    prepared = await prepare_preview(entry, index, range_token, hi_speed)
+    if isinstance(prepared, PreviewResult):
+        return prepared
+    return await render_prepared(prepared)
