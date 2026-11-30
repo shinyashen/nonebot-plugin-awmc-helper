@@ -385,8 +385,10 @@ async def _net_call(coro):
     try:
         return await coro
     except NetError as e:
-        raise UserScoreError(NET_ERROR_MESSAGES.get(e.code, str(e))) from e
+        # 与 _map_error 的 NetError 分支同款（映射表转专项文案），单点委托
+        raise _map_error(e) from e
     except NetScoreError as e:
+        # NetScoreError 非 ExtError 子类、_map_error 无其分支，保留本地映射
         raise UserScoreError(str(e)) from e
 
 
@@ -472,7 +474,13 @@ class ProberSource(SourceBase):
     隐私限制走 PrivacyLimitationError 映射），保留在基座属行为等价迁移。
     """
 
-    async def get_player(self, binding: UserBinding, notify_slow=None):
+    async def get_player(
+        self,
+        binding: UserBinding,
+        notify_slow=None,
+        *,
+        propagate_identifier_error: bool = False,
+    ):
         await song_service.ensure_loaded()
         return await _run(
             binding,
@@ -481,6 +489,7 @@ class ProberSource(SourceBase):
                 provider=binding_service.provider(binding),
             ),
             notify_slow,
+            propagate_identifier_error=propagate_identifier_error,
         )
 
     async def get_b50(
@@ -606,19 +615,13 @@ class DivingFishSource(ProberSource):
         水鱼账号未绑本 QQ 又没绑用户名、或绑定用户名有误的授权用户，公开键
         必 400——b50 卡头先取资料，整条指令即败（2026-11-06 生产实况：OAuth
         换票与成绩读写均正常，只有这一步失败）。此时走
-        :meth:`_player_via_oauth`。``propagate_identifier_error`` 让查无此人
-        裸穿上抛（水鱼绑定不走落雪续期阶梯），供此处区分确定性失败。
+        :meth:`_player_via_oauth`。装配与基座同源（``propagate_identifier_error``
+        让查无此人裸穿上抛，水鱼绑定不走落雪续期阶梯，供此处区分确定性失败）。
         """
         await song_service.ensure_loaded()
         try:
-            return await _run(
-                binding,
-                lambda: client.players(
-                    binding_service.identifier(binding),
-                    provider=binding_service.provider(binding),
-                ),
-                notify_slow,
-                propagate_identifier_error=True,
+            return await super().get_player(
+                binding, notify_slow, propagate_identifier_error=True
             )
         except InvalidPlayerIdentifierError as e:
             return await self._player_via_oauth(binding, e)

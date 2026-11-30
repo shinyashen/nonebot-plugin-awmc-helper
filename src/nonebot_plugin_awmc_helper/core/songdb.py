@@ -1394,6 +1394,18 @@ def apply_missing(
             if song_id not in jp_known_songs:
                 group.version = None
     # 两侧皆无（按源在列信号判定）→ 整曲删除；无信号源时回落版本列
+    # 组/谱面/定数键先按曲分桶收集一遍（O(表) 一次）：删除循环内不再逐曲
+    # 全表扫描（大清理轮次原为 O(曲库×删除数)）；桶序即键序，单曲内删除
+    # 次序与逐曲扫描一致
+    groups_by_song: dict[int, list[tuple[int, str]]] = {}
+    charts_by_song: dict[int, list[tuple[int, str, int]]] = {}
+    levels_by_song: dict[int, list[tuple[int, str, int]]] = {}
+    for key in state.groups:
+        groups_by_song.setdefault(key[0], []).append(key)
+    for key in state.charts:
+        charts_by_song.setdefault(key[0], []).append(key)
+    for key in state.levels:
+        levels_by_song.setdefault(key[0], []).append(key)
     removed_ids: list[int] = []
     for song_id in list(state.songs):
         row = state.songs[song_id]
@@ -1413,11 +1425,11 @@ def apply_missing(
             cn_present = any(g.version_cn is not None for g in groups)
         if not groups or (not jp_present and not cn_present):
             state.songs.pop(song_id, None)
-            for key in [k for k in state.groups if k[0] == song_id]:
+            for key in groups_by_song.get(song_id, ()):
                 del state.groups[key]
-            for key in [k for k in state.charts if k[0] == song_id]:
+            for key in charts_by_song.get(song_id, ()):
                 del state.charts[key]
-            for key in [k for k in state.levels if k[0] == song_id]:
+            for key in levels_by_song.get(song_id, ()):
                 del state.levels[key]
             removed_ids.append(song_id)
     # 懒索引按 song_id 键控：删除只影响被删曲自己的条目，循环内查其他曲仍准确
@@ -1747,15 +1759,16 @@ def build_song(
 
 
 def all_songs(state: State, scope: Scope) -> list[Song]:
-    """整库物化（scope 内至少一个组有数据的曲），按 id 升序。"""
-    index: dict[int, dict[tuple[str, int], store.SongChart]] = {}
-    for (song_id, kind, level_id), row in state.charts.items():
-        index.setdefault(song_id, {})[(kind, level_id)] = row
+    """整库物化（scope 内至少一个组有数据的曲），按 id 升序。
+
+    谱面索引走 ``state.charts_of_song`` 的懒建缓存（首次访问一次全表分桶，
+    与本地自建 dict 同构，不再各写一份）。
+    """
     cn_current = state.cn_current_version() if scope == "cn" else None
     result = []
     for song_id in sorted(state.songs):
         if song := build_song(
-            state, song_id, scope, index.get(song_id, {}), cn_current
+            state, song_id, scope, state.charts_of_song(song_id), cn_current
         ):
             result.append(song)
     return result

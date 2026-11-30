@@ -512,6 +512,39 @@ def max_sort_key(s: ScoreExtend):
     return (s.dx_rating or 0, s.dx_score or 0, s.achievements or 0, s.level_value)
 
 
+def score_extend(
+    score: Score,
+    *,
+    title: str,
+    level_value: float,
+    level_dx_score: int,
+    version: int | None,
+    dx_score: "int | None" = None,
+) -> ScoreExtend:
+    """Score → ScoreExtend 装配单源（maxbest 理论满分行与 NET 记录映射共用）。
+
+    组装即 ``ScoreExtend(**{**asdict(score), 五个附字段})``；DX 星阈值表
+    单源 maimai_py ``MaimaiScores._calcuate_dx_star``，``dx_score`` falsy
+    （记录缺失/物量缺失谱面的 0）与 ``level_dx_score`` falsy 一律 None——
+    直接除会 ZeroDivisionError（上游 ``_get_extended`` 调用侧同款守卫）。
+    """
+    dx_star = (
+        MaimaiScores._calcuate_dx_star(dx_score, level_dx_score)
+        if dx_score and level_dx_score
+        else None
+    )
+    return ScoreExtend(
+        **{
+            **asdict(score),
+            "title": title,
+            "level_value": level_value,
+            "level_dx_score": level_dx_score,
+            "dx_star": dx_star,
+            "version": version,
+        }
+    )
+
+
 def max_scores(songs: "list[Song]", *, legacy: bool = False) -> list[ScoreExtend]:
     """视图曲库谱面 → 理论满分成绩行（max50 上界卡用，与用户成绩无关）。
 
@@ -548,21 +581,13 @@ def max_scores(songs: "list[Song]", *, legacy: bool = False) -> list[ScoreExtend
                 type=diff.type,
             )
             rows.append(
-                ScoreExtend(
-                    **{
-                        **asdict(score),
-                        "title": song.title,
-                        "level_value": ds,
-                        "level_dx_score": dx_score,
-                        # 阈值表单源 maimai_py（net_score._dx_star 同款 falsy 守卫：
-                        # 物量缺失的谱面 dx_score=0，直接除会 ZeroDivisionError）
-                        "dx_star": (
-                            MaimaiScores._calcuate_dx_star(dx_score, dx_score)
-                            if dx_score
-                            else None
-                        ),
-                        "version": diff.version,
-                    }
+                score_extend(
+                    score,
+                    title=song.title,
+                    level_value=ds,
+                    level_dx_score=dx_score,
+                    version=diff.version,
+                    dx_score=dx_score,
                 )
             )
     return rows

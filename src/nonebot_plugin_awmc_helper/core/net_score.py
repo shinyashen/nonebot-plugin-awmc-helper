@@ -13,7 +13,7 @@ NET 记录页无谱面内部 id（曲名即唯一线索，dxrating 同样按标�
 
 import time
 from typing import TypeVar
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 from nonebot import logger
 from maimai_py import (
@@ -29,10 +29,9 @@ from maimai_py import (
     current_version_jp,
 )
 from maimai_py.utils import ScoreCoefficient
-from maimai_py.maimai import MaimaiScores
 
 from . import store
-from .calc import build_bests
+from .calc import build_bests, score_extend
 from .songs import song_service
 from ..config import plugin_config
 from .ext.net import NetPlayer, NetRecord, NetCredentials, MaimaiNetClient
@@ -297,27 +296,14 @@ class NetScoreService:
             rate=RateType._from_achievement(record.achievement),
             type=score_type,
         )
-        return ScoreExtend(
-            **{
-                **asdict(score),
-                "title": song.title,
-                "level_value": diff.level_value,
-                "level_dx_score": level_dx_score,
-                "dx_star": self._dx_star(record.dx_score, level_dx_score),
-                "version": diff.version,
-            }
+        return score_extend(
+            score,
+            title=song.title,
+            level_value=diff.level_value,
+            level_dx_score=level_dx_score,
+            version=diff.version,
+            dx_score=record.dx_score,
         )
-
-    @staticmethod
-    def _dx_star(dx_score: int | None, level_dx_score: int) -> int | None:
-        """DX 星：阈值表单源 maimai_py（``MaimaiScores._calcuate_dx_star``）。
-
-        本地仅保留「dx_score 缺失返回 None」的空值回退（上游
-        ``_get_extended`` 在调用侧也是同款 ``if score.dx_score else None``）。
-        """
-        if not dx_score or not level_dx_score:
-            return None
-        return MaimaiScores._calcuate_dx_star(dx_score, level_dx_score)
 
     @staticmethod
     def bests_of(scores: list[ScoreExtend]) -> PlayerBests:

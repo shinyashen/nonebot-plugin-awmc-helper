@@ -26,7 +26,7 @@ from maimai_py import (
 from maimai_py.enums import plate_aliases
 from maimai_py.models import PlateObject
 
-from ..constants import PLATE_CHARS, chart_display_id, align_version_code
+from ..constants import PLATE_CHARS, DX_ERA_START, chart_display_id, align_version_code
 
 _LEGACY_PLATES = ("舞", "霸")
 """旧作全集牌：横跨全部旧框版本，主类型为 SD。"""
@@ -214,7 +214,7 @@ def plate_version_range(version: str, *, jp: bool = False) -> tuple[int, int] | 
         return (v, v)
     mapping = plate_to_version_jp if jp else plate_to_version
     if version in _LEGACY_PLATES:
-        vals = [v.value for v in mapping.values() if v < Version.MAIMAI_DX]
+        vals = [v.value for v in mapping.values() if v < DX_ERA_START]
         return (min(vals), max(vals)) if vals else None
     pv = mapping.get(version)
     if pv is None:
@@ -254,14 +254,22 @@ def version_code_of(diff: SongDifficulty) -> int | None:
     return align_version_code(diff.version) if diff.version is not None else None
 
 
+def is_current_batch_code(code: int | None) -> bool:
+    """当期批次版本码判据（纯码比较）：国服后缀批次码（25505 等）大于库
+    ``current_version`` 即当期新曲——maimai_py 未跟进期间的唯一放行面，库
+    跟进后自动退役回纯白名单。曲级/谱面级调用方各自传组级/谱面原始码
+    （判级语义在各调用方：入表判定必须用谱面原始码，勿用组级码抹平当期
+    判据，be8ce08 定案）。"""
+    return code is not None and code > current_version.value
+
+
 def is_newcomer_diff(diff: SongDifficulty) -> bool:
-    """当期批次新曲谱面：谱面**原始版本码**大于库 ``current_version``（国服
-    后缀批次码如 25505，maimai_py 未跟进期间）。
+    """当期批次新曲谱面（判据单源 :func:`is_current_batch_code`）。
 
     必须用 diff 原始码（不经 align）：align(25505)=25500 会把当期判据抹平；
     也不能用 song.version（组级口径，与谱面归属在混组形态下不一致）。
     """
-    return diff.version is not None and diff.version > current_version.value
+    return is_current_batch_code(diff.version)
 
 
 def in_plate_scope(song: Song, diff: SongDifficulty, lo: int, hi: int) -> bool:

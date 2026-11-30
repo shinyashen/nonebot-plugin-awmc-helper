@@ -32,7 +32,7 @@ _alias_graph_at: float = 0.0
 _alias_graph_failed_at: float = 0.0
 
 
-def fold_kana(text: str) -> str:
+def _fold_kana(text: str) -> str:
     """平假名 → 片假名（单射，零歧义）；供 needle/署名双侧统一折叠。
 
     价值在查询侧（输入「ハッピー」命中 はっぴー）与未来数据的脚本变体；
@@ -164,7 +164,7 @@ def _norm(text: str) -> str:
     空白剥离与多源核对口径一致（designer-alias-notes.md §5.6）——涂鸦名/
     长串名义的空格差异在 wiki 与机器数据间普遍存在，无语义。
     """
-    return _WS_RE.sub("", fold_kana(normalize_text(text)))
+    return _WS_RE.sub("", _fold_kana(normalize_text(text)))
 
 
 # CURATED 归一缓存（模块常量，构建一次；build_needles 每次调用不再逐条 NFKC+zhconv）
@@ -173,7 +173,7 @@ _NORM_CURATED: "dict[str, tuple[str, set[str]]]" = {
 }
 
 
-def resolve_class(name: str) -> "set[str]":
+def _resolve_class(name: str) -> "set[str]":
     """查询名（原始串）→ 等价类成员集（归一后形态）。
 
     解析顺序：查询别名（L3+）→ 别名图主名/别名（L1）→ curated 成员名
@@ -210,15 +210,15 @@ def build_needles(
     """
     if alias_graph is not None:
         use_memo(alias_graph)
-    members = resolve_class(name)
+    members = _resolve_class(name)
     # 反向注入：该名参与的 curated 名义串 W（members ∩ CURATED[W] 非空）
     needles = set(members)
-    folded = {fold_kana(m) for m in members}
+    folded = {_fold_kana(m) for m in members}
     needles |= folded
     for w_norm, (_w_raw, w_members) in _NORM_CURATED.items():
         if w_members & members:
             needles.add(w_norm)
-            needles.add(fold_kana(w_norm))
+            needles.add(_fold_kana(w_norm))
     return needles
 
 

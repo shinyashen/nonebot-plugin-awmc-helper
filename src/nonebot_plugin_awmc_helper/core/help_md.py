@@ -17,7 +17,7 @@ scripts/gen_commands.py 生成本模块的输出，tests/test_gen_commands.py �
   第三方指南（``source`` 不以 ``awmc.`` 开头）不进主插件手册。
 """
 
-from .help import PluginHelp, CommandSpec, HelpRegistry, _source_tag
+from .help import PluginHelp, CommandSpec, HelpRegistry, _visible, _source_tag
 
 # ------------------------------------------------------------ 静态模板段
 
@@ -100,10 +100,6 @@ _COMBO_AFTER_CATEGORY = "score"
 _GUIDES_NOTE = "跨插件完整流程发送「舞萌帮助 <指南名>」查看。"
 
 # ---------------------------------------------------------------- 行内渲染
-
-
-def _visible(spec: CommandSpec, include_hidden: bool) -> bool:
-    return include_hidden or not spec.hidden
 
 
 def _esc(text: str) -> str:

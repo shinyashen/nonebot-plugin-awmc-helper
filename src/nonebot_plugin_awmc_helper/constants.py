@@ -201,12 +201,18 @@ SOURCE_NAME_TO_VERSION: dict[str, Version] = {
     "maimai MiLK PLUS": Version.MAIMAI_MILK_PLUS,
 }
 
+# 旧框/DX 世代分界单一事实源：DX 世代起点（枚举成员，=20000）。
+# maimai_py Version 枚举中 MAIMAI_FINALE(19900) 与 MAIMAI_DX(20000) 相邻、
+# 中间无其他成员，故「> MAIMAI_FINALE」⇔「≥ DX_ERA_START」对任意整数版本码
+# 等价——旧框/DX 判定统一引用本常量，勿再各写 FINALE/DX 边界
+DX_ERA_START = Version.MAIMAI_DX
+
 # DX 时代版本轴 = Version 枚举 MAIMAI_DX..MAIMAI_DX_CIRCLE_PLUS 的值切片：
 # 01 文档标准 JSON 的 sd/dx `level` 扁平列表即按此轴逐版本对齐（导出固定 14 列，
 # 「不包含旧框版本的定数，均从 dx 初代版本开始统计」；MAGiCAL/FUTURE 不在轴上，
 # 导入侧由 songdb._points_from_flat 以枚举已知码 +500 递推扩展）
 DX_VERSION_CODES: list[int] = [
-    v.value for v in Version if Version.MAIMAI_DX <= v <= Version.MAIMAI_DX_CIRCLE_PLUS
+    v.value for v in Version if DX_ERA_START <= v <= Version.MAIMAI_DX_CIRCLE_PLUS
 ]
 
 

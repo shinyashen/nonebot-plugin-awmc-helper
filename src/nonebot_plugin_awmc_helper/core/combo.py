@@ -64,6 +64,7 @@ from .designer import match as _designer_match
 from .designer import build_needles as _designer_needles
 from ..constants import (
     RATE_TO_ZH,
+    DX_ERA_START,
     ERA_YEAR_TO_CODE,
     COLOR_TO_LEVEL_INDEX,
     ds_text,
@@ -218,7 +219,7 @@ _APPLICABILITY: "dict[CondType, frozenset[OutputKind]]" = {
 }
 
 
-def applicability_of(cond: Cond) -> "frozenset[OutputKind]":
+def _applicability_of(cond: Cond) -> "frozenset[OutputKind]":
     """条件的适用输出口径（Cond 显式声明优先，缺省按 §9.7 矩阵）。"""
     return (
         cond.applicability
@@ -229,7 +230,7 @@ def applicability_of(cond: Cond) -> "frozenset[OutputKind]":
 
 def inapplicable(conds: "list[Cond]", output: OutputKind) -> "list[Cond]":
     """§9.7 适用矩阵校验：返回对 ``output`` 不适用的条件。"""
-    return [c for c in conds if output not in applicability_of(c)]
+    return [c for c in conds if output not in _applicability_of(c)]
 
 
 def plan_of(conds: "list[Cond]") -> "tuple[Callable[[Any, Any, Any], bool], str, str]":
@@ -726,7 +727,7 @@ def _version_codes(chars: "tuple[str, ...]") -> frozenset[int]:
         if ch == "真":
             codes |= {Version.MAIMAI.value, Version.MAIMAI_PLUS.value}
         elif ch == "舞":
-            codes |= {v.value for v in Version if v < Version.MAIMAI_DX}
+            codes |= {v.value for v in Version if v < DX_ERA_START}
         else:
             codes.add(plate_to_version[ch].value)
     return frozenset(codes)
@@ -1028,9 +1029,7 @@ def _build_fit_map(
                 continue  # 宴谱成绩本就不入成绩流（默认排除口径）
             curve = diff.curve
             if curve is not None and curve.fit_level_value:
-                fit_map[(song.id, diff.type, diff.level_index)] = (
-                    round(curve.fit_level_value * 10) / 10
-                )
+                fit_map[_chart_key(song, diff)] = round(curve.fit_level_value * 10) / 10
     return fit_map
 
 
@@ -1314,15 +1313,11 @@ def _asm_era(t: Token, nxt: "Token | None"):
                 key=f"era:{which}",
                 label="dx" if which == "dx" else "旧框",
                 chart=(
-                    (
-                        lambda s, d, _cur: (
-                            (version_code_of(d) or 0) > Version.MAIMAI_FINALE.value
-                        )
-                    )
+                    (lambda s, d, _cur: (version_code_of(d) or 0) >= DX_ERA_START.value)
                     if which == "dx"
                     else (
                         lambda s, d, _cur: (
-                            0 < (version_code_of(d) or 0) <= Version.MAIMAI_FINALE.value
+                            0 < (version_code_of(d) or 0) < DX_ERA_START.value
                         )
                     )
                 ),
@@ -1484,7 +1479,7 @@ def _empty_message(conds: "list[Cond]", cur: int) -> str:
     if ver is None:
         return "没有符合条件的谱面"
     codes: "frozenset[int]" = ver.value
-    dx_bound = Version.MAIMAI_DX.value
+    dx_bound = DX_ERA_START.value
     all_old = all(code < dx_bound for code in codes)
     all_new = all(code >= dx_bound for code in codes)
     era = next((c for c in conds if c.ctype is CondType.ERA), None)
@@ -1523,16 +1518,21 @@ def _chart_key(song: Song, diff: SongDifficulty) -> "tuple[int, SongType, LevelI
     return (song.id, diff.type, diff.level_index)
 
 
+def _is_jp_view(binding) -> bool:
+    """绑定源是否日服视图（曲库池与现行版本码分界的共用判定；
+    ``binding=None`` = 无绑定，走 CN 视图）。"""
+    return binding is not None and score_service.view_of(binding.service) == "jp"
+
+
 async def _songs_of(binding) -> "list[Song]":
-    """绑定源视图曲库（``binding=None`` = CN 视图；定数表等纯曲库输出用）。"""
-    jp = binding is not None and score_service.view_of(binding.service) == "jp"
+    """绑定源视图曲库（定数表等纯曲库输出用）。"""
+    jp = _is_jp_view(binding)
     return await (song_service.jp_all() if jp else song_service.get_all())
 
 
 def _current_of(binding) -> int:
     """绑定源视图的现行版本码（CN 25500 / JP 27000 分界）。"""
-    jp = binding is not None and score_service.view_of(binding.service) == "jp"
-    return current_version_jp.value if jp else current_version.value
+    return current_version_jp.value if _is_jp_view(binding) else current_version.value
 
 
 def _group_by_type(conds: "list[Cond]", attr: str) -> "dict[CondType, list[Cond]]":

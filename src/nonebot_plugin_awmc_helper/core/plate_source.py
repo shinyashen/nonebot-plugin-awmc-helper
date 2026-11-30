@@ -26,7 +26,7 @@ import asyncio
 import hashlib
 
 from nonebot import logger
-from maimai_py import LevelIndex, PlateObject, current_version
+from maimai_py import LevelIndex, PlateObject
 
 from . import store
 from .plates import (
@@ -37,6 +37,7 @@ from .plates import (
     is_newcomer_diff,
     plate_entry_allowed,
     plate_version_range,
+    is_current_batch_code,
 )
 from .ext.yuzu import get_plate_list
 from ..constants import DX_ID_OFFSET, root_song_id
@@ -214,25 +215,40 @@ async def _disabled_fetch() -> "frozenset[int]":
     return _disabled_cache["ids"]
 
 
-def is_current_batch_newcomer(song) -> bool:
-    """当期批次新曲：曲版本码大于库 ``current_version``（国服后缀批次码，
-    maimai_py 未跟进期间）——唯一放行面，库跟进后自动退役回纯白名单。"""
-    return song.version > current_version.value
+def _is_current_batch_newcomer(song) -> bool:
+    """当期批次新曲（**曲级**判据）：组级版本码经 :func:`plates.is_current_batch_code`
+    判定——唯一放行面，库跟进后自动退役回纯白名单。"""
+    return is_current_batch_code(song.version)
 
 
-async def plate_admission(
+def _newcomer_admitted(
+    song_id: int, *, disabled: "frozenset[int] | None", newcomer: bool
+) -> bool:
+    """当期新曲受控放行子判定（plate_admission 与 _FilteredPlates._apply 共用）：
+
+    ``newcomer`` 判级由调用方按对象形态给（谱面级 ``is_newcomer_diff`` /
+    曲级 ``_is_current_batch_newcomer``——be8ce08 定案，混组形态下组级码会
+    抹平当期判据，调用级不得互换）；``disabled`` 集不可用不放行
+    （fail-closed，防当版本删除曲经双源确认滞后窗口混入）；当期批次且不在
+    落雪 disabled 根 id 集（与库对象同为根 id 空间，root_song_id 归一兜底）
+    内才放行。
+    """
+    return disabled is not None and newcomer and root_song_id(song_id) not in disabled
+
+
+async def _plate_admission(
     song, diff, *, plate_ids, remaster_ids=None, disabled=None
 ) -> bool:
-    """国服牌子入表判定：白名单 ∨ 当期新曲受控放行。
+    """国服牌子入表判定：白名单 ∨ 当期新曲受控放行（谱面级判据）。
 
-    放行面 = :func:`is_current_batch_newcomer` 且**落雪 disabled 删除检查
-    通过**；``disabled=None``（检查不可用）不放行（fail-closed）。
+    放行面 = :func:`is_newcomer_diff` 且**落雪 disabled 删除检查通过**
+    （:func:`_newcomer_admitted`，``disabled=None`` 检查不可用不放行）。
     """
     if plate_entry_allowed(plate_ids, song, diff, remaster_ids=remaster_ids):
         return True
-    if disabled is None or not is_newcomer_diff(diff):
-        return False
-    return root_song_id(song.id) not in disabled
+    return _newcomer_admitted(
+        song.id, disabled=disabled, newcomer=is_newcomer_diff(diff)
+    )
 
 
 def admission_fingerprint(
@@ -281,14 +297,14 @@ class _FilteredPlates:
             if self._ids is not None and not (
                 obj.song.id in self._ids or obj.song.id + DX_ID_OFFSET in self._ids
             ):
-                # 当期新曲受控放行（2026-10-30）：删除检查 fail-closed
-                # （disabled 集为根 id 空间，与库对象一致；root_song_id 归一）
-                if not (
-                    self._disabled is not None
-                    and is_current_batch_newcomer(obj.song)
-                    and root_song_id(obj.song.id) not in self._disabled
+                # 当期新曲受控放行（2026-10-30）：song 级判定（库对象不带谱面
+                # 版本，CN 视图组级口径），删除检查 fail-closed
+                if not _newcomer_admitted(
+                    obj.song.id,
+                    disabled=self._disabled,
+                    newcomer=_is_current_batch_newcomer(obj.song),
                 ):
-                    continue  # （song 级判定：库对象不带谱面版本，CN 视图组级口径）
+                    continue
             levels = obj.levels
             if (
                 self._full_set
@@ -324,7 +340,7 @@ async def filter_cn_plates(plate: str, plates: PlatesView) -> PlatesView:
     disabled = None
     if ids is not None:
         objs = await plates.get_cleared() + await plates.get_remained()
-        if any(is_current_batch_newcomer(o.song) for o in objs):
+        if any(_is_current_batch_newcomer(o.song) for o in objs):
             disabled = await cn_disabled_ids()
     return _FilteredPlates(
         plates,
@@ -372,7 +388,7 @@ async def collect_plate_entries(
             if not whitelisted and plate_ids is not None:
                 if disabled is None and is_newcomer_diff(diff):
                     disabled = await cn_disabled_ids()
-                if not await plate_admission(
+                if not await _plate_admission(
                     song,
                     diff,
                     plate_ids=plate_ids,

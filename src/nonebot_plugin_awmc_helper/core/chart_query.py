@@ -13,7 +13,7 @@ from __future__ import annotations
 from .types import LevelIndex
 from ..constants import COLOR_TO_LEVEL_INDEX
 
-UTAGE_PREFIX = "宴"
+_UTAGE_PREFIX = "宴"
 
 
 def split_color_query(text: str) -> tuple[LevelIndex | None, bool, str]:
@@ -30,14 +30,14 @@ def split_color_query(text: str) -> tuple[LevelIndex | None, bool, str]:
         tail = tail.strip()
         if head in COLOR_TO_LEVEL_INDEX:
             return COLOR_TO_LEVEL_INDEX[head], False, tail or text
-        if head == UTAGE_PREFIX:
+        if head == _UTAGE_PREFIX:
             return None, True, tail or text
         return None, False, text
     if text and text[0] in COLOR_TO_LEVEL_INDEX:
         level = COLOR_TO_LEVEL_INDEX[text[0]]
         stripped = text[1:].strip()
         return level, False, stripped if stripped else text
-    if text.startswith(UTAGE_PREFIX):
-        stripped = text[len(UTAGE_PREFIX) :].strip()
+    if text.startswith(_UTAGE_PREFIX):
+        stripped = text[len(_UTAGE_PREFIX) :].strip()
         return None, True, stripped if stripped else text
     return None, False, text
