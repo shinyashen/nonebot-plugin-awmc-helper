@@ -24,7 +24,7 @@ from ...core.songs import (
     cn_song_map,
     song_service,
     chart_of_color,
-    entries_list_text,
+    entries_list_with_flags,
 )
 from ...core.types import Song, SongType, LevelIndex, SongDifficultyUtage
 from ...core.binding import UserBinding
@@ -137,10 +137,7 @@ async def resolve_color_chart(
             song, entry_type, *_ = next(iter(by_key.values()))
             return (song, entry_type, False, None, line_index), "", True
         if by_key:
-            songs = [s for _, s, _ in entries]
-            cn_songs = await cn_song_map(songs)
-            flags = [cn_songs[s.id] is None for s in songs]
-            return None, entries_list_text(entries, flags, hint=pick_hint), True
+            return None, await entries_list_with_flags(entries, hint=pick_hint), True
         return None, "", False
 
     async def _default_master(entries):
@@ -149,11 +146,8 @@ async def resolve_color_chart(
         DX 优先，生效色返 None 由调用方落默认）；多曲命中列条目引导指定
         id。"""
         if len({s.id for _, s, _ in entries}) > 1:
-            songs = [s for _, s, _ in entries]
-            cn_songs = await cn_song_map(songs)
-            flags = [cn_songs[s.id] is None for s in songs]
             await UniMessage.text(
-                " " + entries_list_text(entries, flags, hint=pick_hint)
+                " " + await entries_list_with_flags(entries, hint=pick_hint)
             ).finish(at_sender=True)
         return (next(s for _, s, _ in entries), None, False, None, None)
 
@@ -183,10 +177,8 @@ async def resolve_color_chart(
             return (song, None, jp, uts[0], None)
         entries: list[ChartEntry] = [(d.diff_id, song, None) for d in uts]
         entries.sort(key=lambda e: e[0])
-        cn_songs = await cn_song_map([song])
-        flags = [cn_songs[song.id] is None]
         await UniMessage.text(
-            " " + entries_list_text(entries, flags, hint=utage_hint)
+            " " + await entries_list_with_flags(entries, hint=utage_hint)
         ).finish(at_sender=True)
 
     if is_utage:
@@ -246,11 +238,8 @@ async def resolve_color_chart(
                 cn_songs = await cn_song_map([song])
                 resolved = (song, None, cn_songs[song.id] is None, utage_diff, None)
             else:
-                songs = [s for _, s, _ in chosen]
-                cn_songs = await cn_song_map(songs)
-                flags = [cn_songs[s.id] is None for s in songs]
                 await UniMessage.text(
-                    " " + entries_list_text(chosen, flags, hint=utage_hint)
+                    " " + await entries_list_with_flags(chosen, hint=utage_hint)
                 ).finish(at_sender=True)
     elif level_index is not None and candidates and candidates[0]:
         stripped, full = candidates[0], candidates[-1]

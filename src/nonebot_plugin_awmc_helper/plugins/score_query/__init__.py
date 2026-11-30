@@ -21,10 +21,13 @@ __plugin_meta__ = PluginMetadata(
 )
 
 from .matchers import (  # noqa: F401
+    b40,
     b50,
     ap50,
     ginfo,
     minfo,
+    b40max,
+    b50max,
     combo50,
     star5_cmd,
     star6_cmd,

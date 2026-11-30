@@ -25,11 +25,10 @@ from ...core.combo import (
 from ...core.score import UserScoreError, score_service
 from ...core.songs import (
     ChartEntry,
-    cn_song_map,
     song_service,
     chart_of_color,
-    entries_list_text,
     chart_entries_many,
+    entries_list_with_flags,
     prefer_type_from_raw_id,
 )
 from ...core.types import SongType, LevelIndex
@@ -123,10 +122,8 @@ async def _resolve_song(key: str):
         # 多命中列表与查歌「是什么歌」同源（core entries_list_text：谱面 id +
         # 日服限定标注 + 截断说明；曾手拼曲级 id 列表与 core 格式漂移）
         entries = chart_entries_many(songs)
-        cn_songs = await cn_song_map([s for _, s, _ in entries])
-        flags = [cn_songs[s.id] is None for _, s, _ in entries]
-        text = entries_list_text(
-            entries, flags, hint="※ 请使用「ginfo <ID>」指定曲目", limit=10
+        text = await entries_list_with_flags(
+            entries, hint="※ 请使用「ginfo <ID>」指定曲目", limit=10
         )
         await UniMessage.text(f" {text}").finish(at_sender=True)
     return songs[0]
@@ -177,10 +174,8 @@ async def _finish_entry_list(entries: "list[ChartEntry]") -> None:
     提示指回 minfo 自身（``minfo <ID>`` 直出对应谱面成绩卡）：2026-09-28
     一致性整理（9dbfd95）改 ginfo 歧义提示时误伤过这里——ginfo 是全服
     游玩统计，minfo 用户按它走会到另一个功能上（2026-11-29 回滚）。"""
-    cn_songs = await cn_song_map([s for _, s, _ in entries])
-    flags = [cn_songs[s.id] is None for _, s, _ in entries]
-    text = entries_list_text(
-        entries, flags, hint="※ 请使用「minfo <ID>」查询指定谱面", limit=10
+    text = await entries_list_with_flags(
+        entries, hint="※ 请使用「minfo <ID>」查询指定谱面", limit=10
     )
     await UniMessage.text(f" {text}").finish(at_sender=True)
 

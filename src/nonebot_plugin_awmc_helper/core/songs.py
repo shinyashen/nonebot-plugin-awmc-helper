@@ -295,6 +295,18 @@ def entries_list_text(
     return "\n".join(lines)
 
 
+async def entries_list_with_flags(
+    entries: list[ChartEntry], *, hint: str, limit: int | None = None
+) -> str:
+    """逐条日服限定标注的列表文本：``cn_song_map`` 建标注 + entries_list_text
+    的三行式单源包装（查分 ginfo/minfo、查分线多命中等指令共用——此前各指令
+    自建 map/flags 曾与 core 格式漂移）。只收「列表文本」场景；需另用 cn 对象
+    或 flags 做后续判定的调用方保持自建。"""
+    cn_songs = await cn_song_map([s for _, s, _ in entries])
+    flags = [cn_songs[s.id] is None for _, s, _ in entries]
+    return entries_list_text(entries, flags, hint=hint, limit=limit)
+
+
 class SongService:
     """曲库服务单例（见模块级 ``song_service``）。"""
 
