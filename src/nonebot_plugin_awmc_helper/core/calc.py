@@ -77,7 +77,7 @@ def achievement_bps(a: "float | None") -> int:
 
 
 def side_best_list(
-    bests: PlayerBests, *, chart_version: int, sort: bool = False
+    bests: "MaimaiScores | PlayerBests", *, chart_version: int, sort: bool = False
 ) -> list:
     """B50 侧别选段单源：按谱面登场版本选 b35/b15 之一（谱面版本 ≥ 现行版本
     → b15 侧、否则 b35 侧，选侧谓词单源 ``render.nb_chart.is_new_chart``，

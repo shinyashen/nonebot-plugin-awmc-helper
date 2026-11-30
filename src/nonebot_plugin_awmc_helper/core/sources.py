@@ -608,7 +608,13 @@ class DivingFishSource(ProberSource):
     short_zh = "水鱼"
     capabilities = frozenset(Capability)
 
-    async def get_player(self, binding: UserBinding, notify_slow=None):
+    async def get_player(
+        self,
+        binding: UserBinding,
+        notify_slow=None,
+        *,
+        propagate_identifier_error: bool = True,
+    ):
         """玩家资料：公开键查无此人且已 OAuth 授权时，改经 OAuth 记录端点取。
 
         公开 ``/query/player`` 只认 QQ/用户名（maimai-py 资料无 OAuth 形态）：
@@ -621,7 +627,9 @@ class DivingFishSource(ProberSource):
         await song_service.ensure_loaded()
         try:
             return await super().get_player(
-                binding, notify_slow, propagate_identifier_error=True
+                binding,
+                notify_slow,
+                propagate_identifier_error=propagate_identifier_error,
             )
         except InvalidPlayerIdentifierError as e:
             return await self._player_via_oauth(binding, e)
