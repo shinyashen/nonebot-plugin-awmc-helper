@@ -27,7 +27,6 @@ def _compose_frame(
     renderer: "_ChartRenderer",
     renderer2: "_ChartRenderer | None",
     now_ms: float,
-    fps: int,
 ) -> Image.Image:
     """合成单帧：普通谱面 600×600；buddy 谱面 1200×600（左 1P、右 2P）。"""
 
@@ -71,7 +70,7 @@ def _thread_render_chunk(args: tuple[int, int]) -> list[bytes]:
     for index in range(start, start + count):
         now_ms = _THREAD_STATE.start_ms + index / fps * 1000.0
         frames.append(
-            zlib.compress(_compose_frame(renderer, renderer2, now_ms, fps).tobytes(), 1)
+            zlib.compress(_compose_frame(renderer, renderer2, now_ms).tobytes(), 1)
         )
     return frames
 
@@ -368,7 +367,7 @@ def _render_chart_video_impl(
         renderer2 = _ChartRenderer(buddy_chart, config) if buddy_chart else None
         for i in range(n_frames):
             now_ms = clip_start + i / fps * 1000.0
-            yield [_compose_frame(renderer, renderer2, now_ms, fps).tobytes()]
+            yield [_compose_frame(renderer, renderer2, now_ms).tobytes()]
 
     proc: subprocess.Popen | None = None
     code = 0  # 异常路径在 finally 前抛出，走不到末尾的 code 检查

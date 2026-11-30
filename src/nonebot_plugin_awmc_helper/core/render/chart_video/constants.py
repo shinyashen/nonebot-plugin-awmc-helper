@@ -35,7 +35,6 @@ _EX_ALPHA = 1.19
 _P_MIX = 0.18
 _TOUCH_OUT = 1 / 6.25
 _TOUCH_IN = 1 / 12.5
-_STAR_HEAD = 1.15 * 1.25
 _STAR_MIN = 0.5  # JS `_`：生长星最小尺寸比例（L6131 u = _+(1-_)*r）
 _SLIDE_DELAY = 0.0  # 站内 config.slideDelay 默认 0（me() L5519 入参）
 _WIFI_HALF_ANGLE = 67.4 * math.pi / 180
@@ -54,7 +53,6 @@ C_BREAK_GRAD = ((255, 179, 71), (255, 102, 0))
 C_SLIDE_CYAN = (1, 251, 253)
 C_SLIDE_ARROW = (255, 144, 1)
 C_SLIDE_SIMUL = (255, 237, 36)
-C_SLIDE_PINK = (255, 105, 180)
 C_TOUCH_CYAN = (0, 255, 255)
 C_TOUCH_BLUE = (0, 128, 255)
 C_TOUCH_SIMUL_Y = (255, 255, 0)
@@ -68,9 +66,6 @@ C_EX_BREAK = (255, 200, 120, 204)
 C_EX_SIMUL = (255, 245, 150, 204)
 C_EX_SLIDE = (100, 230, 230, 204)
 C_HUD_GRAY = (148, 163, 184)
-C_FPS_GREEN = (34, 197, 94)
-C_FPS_YELLOW = (234, 179, 8)
-C_FPS_RED = (239, 68, 68)
 C_ORANGE = (255, 165, 0)
 # touch hold 花瓣渐变四停点 Pe（L6737）与进度环四象限色 Fe（L6743）
 C_TOUCHHOLD_PETALS = (

@@ -93,7 +93,7 @@ class _Fireworks:
         self._wedge = img
         return img
 
-    def _plan_balls(self, x: float, y: float, t: float) -> list[tuple] | None:
+    def _plan_balls(self, t: float) -> list[tuple] | None:
         """drawFireworkBalls 的光球清单（空 = 无可见光球）。"""
         if t < 0:
             return None
@@ -118,11 +118,9 @@ class _Fireworks:
                 balls.append((m, p, color))
         return balls or None
 
-    def draw_balls(
-        self, layer: Image.Image, x: float, y: float, t: float, additive: bool
-    ) -> None:
+    def draw_balls(self, layer: Image.Image, x: float, y: float, t: float) -> None:
         """drawFireworkBalls（L7741）：两层径向光球（lighter）。"""
-        balls = self._plan_balls(x, y, t)
+        balls = self._plan_balls(t)
         if not balls:
             return
         ss = self.r.config.supersample
@@ -146,14 +144,8 @@ class _Fireworks:
             for ch in range(3):
                 col[..., ch] = c_in[ch]
             src_a = (alpha * 255)[..., None]
-            if additive:
-                out[..., :3] += col * (src_a / 255.0)
-                out[..., 3:4] = np.minimum(255, out[..., 3:4] + src_a)
-            else:
-                # source-over
-                sa = src_a / 255.0
-                out[..., :3] = col * sa + out[..., :3] * (1 - sa)
-                out[..., 3:4] = src_a + out[..., 3:4] * (1 - sa)
+            out[..., :3] += col * (src_a / 255.0)
+            out[..., 3:4] = np.minimum(255, out[..., 3:4] + src_a)
         layer.paste(
             Image.fromarray(out.clip(0, 255).astype(np.uint8), "RGBA"),
             (x0, y0),
@@ -222,7 +214,6 @@ class _Fireworks:
             pos[0] - wx0 / c.ss,
             pos[1] - wy0 / c.ss,
             o - 0.1,
-            additive=True,
         )
         h = _RADIUS / 4.5 * s
         g = min(1.0, (o - _FIREWORK_PHASE) / 0.5)
@@ -318,7 +309,7 @@ class _Fireworks:
 
     def _balls_on_canvas(self, c: _Canvas, x: float, y: float, t: float) -> None:
         # 光球范围有限：先按球清单求区域，建区域大小的层再 lighter 合成
-        balls = self._plan_balls(x, y, t)
+        balls = self._plan_balls(t)
         if not balls:
             return
         ss = c.ss
@@ -330,5 +321,5 @@ class _Fireworks:
         if x1 <= x0 or y1 <= y0:
             return
         lay = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
-        self.draw_balls(lay, x - x0 / ss, y - y0 / ss, t, additive=True)
+        self.draw_balls(lay, x - x0 / ss, y - y0 / ss, t)
         _additive_composite(c.img, lay, (x0, y0, x1, y1))

@@ -31,7 +31,6 @@ class _Note:
     sensor: str = ""
     touch_num: int | None = None
     is_headless: bool = False
-    visual_only: bool = False
     src_index: int = 0  # Le()：touch 部件排序用（全体 note 序）
     simul_slide_count: int = 1  # 同刻 slide 数（轨道/移动星配色专用，L8123）
 

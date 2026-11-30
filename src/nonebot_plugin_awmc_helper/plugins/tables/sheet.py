@@ -204,7 +204,7 @@ async def plate_progress_overview(
 ) -> None:
     """进度总览（NB DrawPlateProgress 版式总览图）。"""
     # 范围保护与完成表入口同口径：舞/霸两页，页码越界提示而非静默截断
-    is_wu_plate = version in ("舞", "霸")
+    is_wu_plate = version in PLATE_FULL_SET_VERSIONS
     if page > (2 if is_wu_plate else 1):
         await UniMessage.text(
             f" {version}{kind}进度总览共 {2 if is_wu_plate else 1} 页，页码超出范围"
@@ -222,7 +222,7 @@ async def plate_progress_overview(
         else:
             info[p.song.id] = (p.song, set(), set(p.levels))
 
-    is_wu = version in ("舞", "霸")
+    is_wu = version in PLATE_FULL_SET_VERSIONS
     slot_count = 5 if is_wu else 4
     # 未达成谱面取侧按版本区间（2026-10-11 类型门槛移除后，同曲可能以 SD 或
     # DX 条目进牌，主类型不能再当取侧依据）；区间外的谱面（他牌条目）不取

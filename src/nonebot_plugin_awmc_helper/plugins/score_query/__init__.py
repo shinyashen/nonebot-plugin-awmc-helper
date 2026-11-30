@@ -20,7 +20,7 @@ __plugin_meta__ = PluginMetadata(
     homepage="https://github.com/shinyashen/nonebot-plugin-awmc-helper",
 )
 
-from .matchers import (  # noqa: F401  # noqa: F401
+from .matchers import (  # noqa: F401
     b50,
     ap50,
     ginfo,

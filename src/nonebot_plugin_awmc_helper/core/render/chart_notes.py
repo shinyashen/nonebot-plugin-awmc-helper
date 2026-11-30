@@ -58,7 +58,9 @@ class ChartNote:
     timing: float
     timing_ms: float
     measure: int = 0
-    position_in_measure: int = 0
+    position_in_measure: int = (
+        0  # 站内模型镜像字段，本仓暂无消费方（逐字段对齐站内承诺）
+    )
     bpm: float = 0.0
     # hold / touch-hold
     duration: float = 0.0
@@ -73,7 +75,9 @@ class ChartNote:
     has_tap_head: bool = False
     is_start_break: bool = False
     is_ex: bool = False
-    is_split_slide: bool = False
+    is_split_slide: bool = (
+        False  # 站内模型镜像字段，本仓暂无消费方（逐字段对齐站内承诺）
+    )
     # tap
     is_star: bool = False
     is_spinning_star: bool = False
@@ -144,6 +148,7 @@ class SiteChart:
     notes: list[ChartNote]
     timeline: Timeline
     measures: int
+    # 站内模型镜像字段，本仓暂无消费方（逐字段对齐站内承诺）；构造恒为空集
     available_difficulties: set[int]
 
     @property
@@ -539,7 +544,6 @@ def _parse_multi_duration_path(
     ``[#x]`` 为绝对秒，其余为 4/b*a 拍。
     """
     segments: list[SlideSegment] = []
-    total_beats = 0.0
     total_ms = 0.0
     index = 0
     current = start_pos
@@ -595,10 +599,8 @@ def _parse_multi_duration_path(
         if digits:
             end = int(digits)
             segments.append(SlideSegment(shape or "-", current, end))
-            total_beats += duration_beats
             total_ms += duration_ms
             current = end
-    _ = total_beats
     return segments, total_ms
 
 

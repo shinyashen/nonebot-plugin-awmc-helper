@@ -40,11 +40,6 @@ if TYPE_CHECKING:
     from .note_renderer import _Renderer  # 渲染器主类注解
 
 
-def _mirror_pair(pos: int) -> int:
-    """ae()：圆滑镜像位（re 表）。"""
-    return (-1, 1, 8, 7, 6, 5, 4, 3, 2)[pos]
-
-
 class _SlideRenderer(_SlideGeometryMixin):
     """slide 渲染（xe 类 L5557 + renderSlidePath L5670 + drawStar L6193）。"""
 
@@ -413,6 +408,7 @@ class _SlideRenderer(_SlideGeometryMixin):
         note: _Note,
         now: float,
         *,
+        # 以下两参为预留钩子，未接线（2026-11-30 复核定案保留）：调用方暂不传
         crossing: float | None = None,
         only_in_progress: bool = False,
     ) -> None:

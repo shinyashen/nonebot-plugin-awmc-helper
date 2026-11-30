@@ -23,10 +23,6 @@ class ChartRange:
     start_ms: float
     end_ms: float
 
-    @property
-    def duration_ms(self) -> float:
-        return self.end_ms - self.start_ms
-
 
 def format_time(ms: float) -> str:
     """毫秒 → ``m:ss``（向上取整到秒，用于提示文案）。"""

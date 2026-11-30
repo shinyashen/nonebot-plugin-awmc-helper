@@ -76,7 +76,6 @@ from .ffmpeg_check import FFmpegUnavailableError as FFmpegUnavailableError
 from .ffmpeg_check import check_ffmpeg as check_ffmpeg
 from .ffmpeg_check import resolve_ffmpeg as resolve_ffmpeg
 from .render_config import DEFAULT_HI_SPEED as DEFAULT_HI_SPEED
-from .render_config import _DEFAULT_HI_SPEED as _DEFAULT_HI_SPEED
 from .render_config import RenderConfig as RenderConfig
 from .render_config import normalize_hi_speed as normalize_hi_speed
 from .slide_renderer import _SlideRenderer as _SlideRenderer

@@ -31,10 +31,9 @@ async def fetch_chart_text(root_id: int, *, dx: bool) -> tuple[str, int] | None:
     if text is not None:
         return text, primary
     fallback = primary + DX_ID_OFFSET if not dx else root_id
-    if fallback != primary:
-        text = await _fetch_chart_file(fallback)
-        if text is not None:
-            return text, fallback
+    text = await _fetch_chart_file(fallback)
+    if text is not None:
+        return text, fallback
     return None
 
 
