@@ -38,7 +38,10 @@ search = on_regex(r"(?i)^(定数|bpm|曲师|谱师)?查歌\s?(.*)", block=True)
 # maimaiDX commands/mai_search.py 同式；本仓其余 matcher 均 ^$ 锚定，勿「顺手
 # 收紧」破坏基准口径）
 search_alias_song = on_regex(r"(.+)是(?:什么|啥)歌[？?]?([0-9]+)?$", block=True)
-query_chart = on_regex(r"(?i)^id\s?([0-9]+)$", block=True)
+# 「id <数字>」查询形态（指令 matcher 与「是什么歌」入口共用单源；
+# matcher 的 (?i) 前缀与调用侧 re.IGNORECASE 等价，勿单侧收紧）
+_ID_PATTERN = r"^id\s?([0-9]+)$"
+query_chart = on_regex(rf"(?i){_ID_PATTERN}", block=True)
 
 
 @search.handle()
@@ -156,7 +159,7 @@ async def _(
                 .text(f"您要找的是不是这首？{note}")
                 .finish(at_sender=True)
             )
-    if idm := re.match(r"^id\s?([0-9]+)$", name, re.IGNORECASE):
+    if idm := re.match(_ID_PATTERN, name, re.IGNORECASE):
         hit = await song_service.resolve_raw_chart(int(idm.group(1)))
         if hit is None:
             await _reply(song_not_found_text(idm.group(1))).finish(at_sender=True)

@@ -8,7 +8,7 @@ from nonebot.adapters import Event, Message
 from nonebot_plugin_uninfo import Session, UniSession
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from ...core import star_rate
+from ...core import star_rate  # core.star_rate：DX 分数☆自制 rating 计算口径
 from .render import _ginfo_image
 from ...constants import DEFAULT_THEME, UTAGE_ID_BASE, COLOR_TO_LEVEL_INDEX
 from ...core.help import CommandSpec, help_registry
@@ -41,6 +41,9 @@ from ...core.render import info as info_render
 from ...core.render import stats as stats_render
 from ...core.render import best50 as b50_render
 from ...core.render import jp_cover, nb_chart
+
+# render.star_rate：同名不同物，star50 帮助图绘制（别名保留区分）
+from ...core.render import star_rate as star_rate_render
 from ...core.songdb import Scope
 from ...core.binding import (
     UserBinding,
@@ -180,6 +183,25 @@ async def _finish_entry_list(entries: "list[ChartEntry]") -> None:
     await UniMessage.text(f" {text}").finish(at_sender=True)
 
 
+async def _send_play_card(song, info, binding, prefer) -> None:
+    """minfo 单曲成绩卡渲染与发送出口（NET/CN 两链共用，行为零变化）。
+
+    按基准 info.py 版式渲染真实成绩卡（主类型在定位时定好：数字 id 按形状、
+    唯一命中条目按其类型；双条目/多曲已由调用方列出 id 终止）。
+    ``binding`` 可空（CN 代查未绑定走此形态）：此时不标数据源、落默认主题。
+    """
+    png = info_render.song_play_data(
+        song,
+        info.scores,
+        service=binding.service if binding is not None else None,
+        theme=(binding.theme or DEFAULT_THEME)
+        if binding is not None
+        else DEFAULT_THEME,
+        prefer_type=prefer,
+    )
+    await UniMessage.image(raw=png).finish(at_sender=True)
+
+
 async def _minfo_net(key: str, binding) -> None:
     """日服 minfo：JP 视图曲解析 + NET 窗口缓存成绩 + 日服谱面卡。
 
@@ -199,14 +221,7 @@ async def _minfo_net(key: str, binding) -> None:
         await _finish_entry_list(entries)
     song = entries[0][1]
     await jp_cover.get_cover_path(song.id)
-    png = info_render.song_play_data(
-        song,
-        info.scores,
-        service=binding.service,
-        theme=binding.theme or DEFAULT_THEME,
-        prefer_type=prefer,
-    )
-    await UniMessage.image(raw=png).finish(at_sender=True)
+    await _send_play_card(song, info, binding, prefer)
 
 
 async def _render_b50(
@@ -334,8 +349,6 @@ async def _star_query(cap: int, binding: UserBinding, args: str) -> None:
     """
     theme = binding.theme or DEFAULT_THEME
     if args in ("帮助", "help"):
-        from ...core.render import star_rate as star_rate_render
-
         await UniMessage.image(raw=star_rate_render.star50_help(theme)).finish(
             at_sender=True
         )
@@ -558,19 +571,7 @@ async def _(
     if len(entries) > 1:  # 双谱曲且玩过：列 id 让用户指定看哪张
         await _finish_entry_list(entries)
     song = entries[0][1]
-
-    # 按基准 info.py 版式渲染真实成绩卡（主类型在定位时定好：数字 id 按形状、
-    # 唯一命中条目按其类型；双条目/多曲已在上方列出 id 终止）
-    png = info_render.song_play_data(
-        song,
-        info.scores,
-        service=binding.service if binding is not None else None,
-        theme=(binding.theme or DEFAULT_THEME)
-        if binding is not None
-        else DEFAULT_THEME,
-        prefer_type=prefer,
-    )
-    await UniMessage.image(raw=png).finish(at_sender=True)
+    await _send_play_card(song, info, binding, prefer)
 
 
 @ginfo.handle()

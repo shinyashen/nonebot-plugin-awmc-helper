@@ -77,17 +77,6 @@ async def _send_song_aliases(song_id: int, hint: str = "") -> None:
     ).finish(at_sender=True)
 
 
-async def _finish_multi_forward(
-    header: str, blocks: list[str], bot: Bot, session: Session
-) -> bool:
-    """多曲命中时以合并转发发送（首条命中数量，之后每曲一条）。
-
-    仅 OB11 走合并转发（core/forward 统一构造，与别名推送同口径）；
-    适配器不支持或协议端发送失败返回 False，由调用方降级为普通消息。
-    """
-    return await try_send_forward_session(bot, [header, *blocks], session)
-
-
 async def _parse_alias_args(message: Message, usage: str) -> tuple[int, str]:
     """申请类指令公共前置校验：参数拆分 → id 合法性 → 曲目存在性。"""
     args = message.extract_plain_text().strip().split(maxsplit=1)
@@ -158,7 +147,9 @@ async def _(bot: Bot, session: Session = UniSession(), groups: tuple = RegexGrou
         if hint:
             blocks[-1] += f"\n{hint}"
         header = f"找到{len(songs)}个相同别名的曲目："
-        if not await _finish_multi_forward(header, blocks, bot, session):
+        # 多曲命中：合并转发（仅 OB11 走转发，core/forward 统一构造，与别名
+        # 推送同口径）；不支持/发送失败降级普通消息
+        if not await try_send_forward_session(bot, [header, *blocks], session):
             msg = header + "\n" + "\n======\n".join(blocks)
             await UniMessage.text(msg).finish(at_sender=True)
         return

@@ -300,6 +300,7 @@ async def test_score_table_at_target(app: App, db, songs, monkeypatch):
 
     from nonebot_plugin_awmc_helper.core.render import table_template
     from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.tables import sheet as sheet_mod
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     target = await binding_service.ensure("OneBot V11", "99999999")
@@ -337,7 +338,7 @@ async def test_score_table_at_target(app: App, db, songs, monkeypatch):
 
     monkeypatch.setattr(plugin.score_service, "get_scores_all", fake_scores_all)
     monkeypatch.setattr(table_template, "rating_table_base_image", fake_base_image)
-    monkeypatch.setattr(plugin, "draw_rating_table_cond", fake_cond)
+    monkeypatch.setattr(sheet_mod, "draw_rating_table_cond", fake_cond)
 
     event = fake_group_message_event_v11(
         message=Message(
@@ -1022,6 +1023,7 @@ async def test_combo_score_table_cond(app: App, db, songs, monkeypatch):
 
     from nonebot_plugin_awmc_helper.core.render import table_template
     from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.tables import sheet as sheet_mod
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     binding = await binding_service.ensure("OneBot V11", "12345678")
@@ -1057,7 +1059,7 @@ async def test_combo_score_table_cond(app: App, db, songs, monkeypatch):
 
     monkeypatch.setattr(plugin.score_service, "get_scores_all", fake_scores_all)
     monkeypatch.setattr(table_template, "rating_table_base_image", fake_base_image)
-    monkeypatch.setattr(plugin, "draw_rating_table_cond", fake_cond)
+    monkeypatch.setattr(sheet_mod, "draw_rating_table_cond", fake_cond)
 
     event = fake_group_message_event_v11(message="东方fc完成表", user_id=12345678)
     expected = Message(
@@ -1112,6 +1114,7 @@ async def test_combo_score_table_single_level_not_emptied(
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import table_template
     from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.tables import sheet as sheet_mod
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     await binding_service.ensure("OneBot V11", "12345678")
@@ -1147,7 +1150,7 @@ async def test_combo_score_table_single_level_not_emptied(
 
     monkeypatch.setattr(plugin.score_service, "get_scores_all", fake_scores_all)
     monkeypatch.setattr(table_template, "rating_table_base_image", fake_base_image)
-    monkeypatch.setattr(plugin, "draw_rating_table_cond", fake_cond)
+    monkeypatch.setattr(sheet_mod, "draw_rating_table_cond", fake_cond)
 
     event = fake_group_message_event_v11(message="13+ap完成表", user_id=12345678)
     async with app.test_matcher(plugin.progress_cmd) as ctx:
@@ -1237,7 +1240,7 @@ async def test_combo_score_table_paged_forward(app: App, db, songs, monkeypatch)
 
     monkeypatch.setattr(plugin.score_service, "get_scores_all", fake_scores_all)
     monkeypatch.setattr(table_template, "rating_table_base_image", fake_base_image)
-    monkeypatch.setattr(plugin, "draw_rating_table_cond", fake_cond)
+    monkeypatch.setattr(sheet_mod, "draw_rating_table_cond", fake_cond)
     monkeypatch.setattr(sheet_mod, "try_send_forward_session", fake_forward)
 
     event = fake_group_message_event_v11(message="东方完成表", user_id=12345678)
@@ -1317,7 +1320,7 @@ async def test_combo_score_table_paged_forward_fallback(
 
     monkeypatch.setattr(plugin.score_service, "get_scores_all", fake_scores_all)
     monkeypatch.setattr(table_template, "rating_table_base_image", fake_base_image)
-    monkeypatch.setattr(plugin, "draw_rating_table_cond", fake_cond)
+    monkeypatch.setattr(sheet_mod, "draw_rating_table_cond", fake_cond)
     monkeypatch.setattr(sheet_mod, "try_send_forward_session", fake_forward)
 
     event = fake_group_message_event_v11(message="东方完成表", user_id=12345678)
@@ -1508,6 +1511,7 @@ async def test_combo_score_table_jp_view_fresh_base_image(app: App, db, monkeypa
     from nonebot_plugin_awmc_helper.core import songdb
     from nonebot_plugin_awmc_helper.core.render import table_template
     from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.tables import sheet as sheet_mod
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     await songdb.rebuild(
@@ -1539,7 +1543,7 @@ async def test_combo_score_table_jp_view_fresh_base_image(app: App, db, monkeypa
 
     monkeypatch.setattr(plugin.score_service, "get_scores_all", fake_scores_all)
     monkeypatch.setattr(table_template, "rating_table_base_image", fake_base_image)
-    monkeypatch.setattr(plugin, "draw_rating_table_cond", fake_cond)
+    monkeypatch.setattr(sheet_mod, "draw_rating_table_cond", fake_cond)
 
     event = fake_group_message_event_v11(message="13+ap完成表", user_id=12345678)
     async with app.test_matcher(plugin.progress_cmd) as ctx:

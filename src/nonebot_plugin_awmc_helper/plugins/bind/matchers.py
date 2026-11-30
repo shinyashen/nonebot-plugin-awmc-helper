@@ -10,7 +10,7 @@ from nonebot import on_command, on_message
 from nonebot.rule import Rule
 from nonebot.params import CommandArg
 from nonebot.adapters import Bot, Event, Message
-from nonebot_plugin_uninfo import Session, UniSession
+from nonebot_plugin_uninfo import Session, UniSession, get_session
 from nonebot_plugin_alconna.uniseg import UniMessage
 
 from . import net
@@ -113,8 +113,6 @@ async def _is_code_fill(bot: Bot, event: Event) -> bool:
 
 
 async def _keys_of(bot: Bot, event: Event) -> tuple[str, str] | None:
-    from nonebot_plugin_uninfo import get_session
-
     session = await get_session(bot, event)
     if session is None:
         return None

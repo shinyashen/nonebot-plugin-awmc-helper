@@ -4,7 +4,7 @@ from nonebot import on_regex, on_command, on_message
 from nonebot.rule import Rule
 from nonebot.params import RegexGroup
 from nonebot.adapters import Bot, Event
-from nonebot_plugin_uninfo import Session, UniSession
+from nonebot_plugin_uninfo import Session, UniSession, get_session
 from nonebot_plugin_alconna.uniseg import UniMessage
 
 from .game import GUESS_FEATURE, _games, _reveal, _game_of, _start_game, _handle_answer
@@ -19,8 +19,6 @@ guess_switch = on_regex(r"^(开启|关闭)mai猜歌$", block=True)
 
 async def _is_guess_answer(bot: Bot, event: Event) -> bool:
     """priority=0 答案拦截规则：群内存在对局且消息为非空文本。"""
-    from nonebot_plugin_uninfo import get_session
-
     # 空对局先短路：免每条消息白构造 uninfo Session
     if not _games:
         return False

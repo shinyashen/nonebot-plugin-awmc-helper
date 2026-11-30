@@ -13,9 +13,18 @@ from ...core.songdb import PendingSong
 from ...core.chart_card import JP_ONLY_NOTE, chart_card_bytes
 
 
+def reply_text(text: str) -> str:
+    """at 文本回复统一出口（公开）：带前导空格的文本（at 与文本之间留一个
+    空格，保持可读性）。
+
+    各子插件大量手写 ``f" {...}"`` 前导空格的同款形态收口于此（本插件内
+    就近落位；其余子插件的手写文案不在本批做全仓替换）。"""
+    return f" {text}"
+
+
 def _reply(text: str) -> UniMessage:
-    """at 发送者的文本回复（at 与文本之间留一个空格，保持可读性）。"""
-    return UniMessage.text(f" {text}")
+    """at 发送者的文本回复（经 :func:`reply_text` 统一前导空格口径）。"""
+    return UniMessage.text(reply_text(text))
 
 
 NOT_FOUND = "没有找到这样的乐曲。\n※ 如果是别名请使用「XXX是什么歌」指令进行查询哦。"

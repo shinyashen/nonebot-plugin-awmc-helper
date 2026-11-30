@@ -298,7 +298,6 @@ async def test_lxns_pending_expiry_hint(app: App, db, monkeypatch):
     from types import SimpleNamespace
 
     import nonebot
-    import nonebot_plugin_uninfo
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
@@ -315,7 +314,9 @@ async def test_lxns_pending_expiry_hint(app: App, db, monkeypatch):
     async def fake_get_session(bot, event):
         return fake_sess
 
-    monkeypatch.setattr(nonebot_plugin_uninfo, "get_session", fake_get_session)
+    # get_session 已提为 matchers 模块顶层 import：patch 目标改为消费者
+    # 模块（模块级 import 的运行时解析点即此），不再 patch uninfo 本体
+    monkeypatch.setattr(bind.matchers, "get_session", fake_get_session)
 
     pending_bindings.start("OneBot V11", "12345678", "lxns")
     sess = pending_bindings._sessions._sessions[("OneBot V11", "12345678")]

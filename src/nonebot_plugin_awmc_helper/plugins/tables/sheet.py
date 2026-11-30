@@ -8,7 +8,7 @@ from nonebot.exception import FinishedException
 from nonebot_plugin_uninfo import Session
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from ...constants import LEVEL_LIST, PLATE_CHARS, chart_display_id
+from ...constants import LEVEL_LIST, PLATE_CHARS, DEFAULT_THEME, chart_display_id
 from ...core.combo import (
     ComboEmpty,
     goal_of,
@@ -19,6 +19,7 @@ from ...core.combo import (
 )
 from ...core.score import score_service
 from ...core.songs import song_service
+from ...core.store import UserBinding
 from ...core.utils import slow_notice
 from ...core.plates import (
     PLATE_KINDS,
@@ -42,6 +43,7 @@ from ...core.render.score import (
     score_list_page,
     score_list_height,
 )
+from ...core.render.rating_table import draw_rating_table_cond
 from ...core.render.plate_progress import plate_progress_bytes
 
 _LEVEL_ORDER = {lv: i for i, lv in enumerate(LEVEL_LIST)}
@@ -459,3 +461,161 @@ async def combo_score_list_card(binding, conds, cond_text: str, page: int) -> No
     card = DrawScore(SCORE_LIST_HEAD_HEIGHT + plc, service=service)
     png = card.draw_score_list(cond_text, matched, real, end_page)
     await UniMessage.image(raw=png).finish(at_sender=True)
+
+
+async def cond_table_reply(
+    bot: Bot,
+    session: Session,
+    binding: UserBinding,
+    *,
+    parsed,
+    cond_text: str,
+    suffix: str,
+    page: int,
+    explicit: bool,
+) -> None:
+    """定数表/完成表渲染编排（progress_cmd 表格分支单源，自 matchers 平移）。
+
+    条目拉取 → 表头组装 → 定数表（单等级文件底图 / 跨等级条件分页）→
+    完成表（lv15 三列大图 / 单等级文件底图 / 跨等级分页合并转发）。
+    条目/歧义/适用矩阵与「进度」分支由调用方（matchers.progress_cmd）
+    先行处理；``explicit``：用户显式带页码 → 分页表只渲对应页（默认发全）。
+    """
+    from ...core.combo import CondType
+    from ...core.render import table_template
+
+    entries = await combo_chart_entries(parsed, binding)
+    if isinstance(entries, ComboEmpty):
+        await UniMessage.text(f" {entries.message}").finish(at_sender=True)
+
+    # 表头 = 规范化 label 串（评级档大写等，QoL：s 强制大写）
+    header = conds_title(parsed) or cond_text
+
+    # 日服视图禁用国服预渲染文件底图（网格=国服全量谱面，与日服曲集不一致
+    # → 盖章错位/曲集缺漏）：单等级表按 entries 现算（不落盘，条件版同口径）
+    use_file = score_service.view_of(binding.service) != "jp"
+
+    if suffix == "定数表":
+        # 单等级条件走文件底图 + Level. 前缀（收编等价；页码无页概念，忽略）
+        if len(parsed) == 1 and parsed[0].ctype is CondType.LEVEL:
+            png = await table_template.rating_table_text_bytes(
+                parsed[0].value, entries, use_file=use_file
+            )
+            await UniMessage.image(raw=png).finish(at_sender=True)
+        # 跨等级条件分页（40 行/页）：显式页码只渲对应页（越界提示范围），
+        # 默认发全（合并转发，单页时单图）
+        pages = table_template.cond_table_page_groups(entries)
+        total = len(pages)
+        if page > total:
+            await UniMessage.text(f" {header}定数表共 {total} 页，页码超出范围").finish(
+                at_sender=True
+            )
+        if explicit:
+            png = await table_template.rating_table_cond_text_page_bytes(
+                pages[page - 1], header, idx=page - 1, total=total
+            )
+            await UniMessage.image(raw=png).finish(at_sender=True)
+        pngs = [
+            await table_template.rating_table_cond_text_page_bytes(
+                pg, header, idx=i, total=total
+            )
+            for i, pg in enumerate(pages)
+        ]
+        if len(pngs) == 1:
+            await UniMessage.image(raw=pngs[0]).finish(at_sender=True)
+        await send_paged_cond_table(
+            bot, session, f"{header}定数表 共{len(entries)}张：", pngs
+        )
+
+    # 完成表：单等级条件优先文件底图（同速同像素），lv15 单条件走既有三列
+    # 大图管线；其余条件现算底图。checker 驱动盖章三态背景（QoL）
+    checker, plan_word, _ = plan_of(parsed)
+    plan = plan_word if plan_word in ("fc", "fcp", "ap", "fs", "fdx", "fsp") else None
+    theme = binding.theme or DEFAULT_THEME
+    scores = await score_service.get_scores_all(binding, notify_slow=slow_notice())
+    level_conds = [c for c in parsed if c.ctype is CondType.LEVEL]
+    # 恰一个等级条件且无其他谱面条件 → 等价旧「<等级>完成表」，走文件底图
+    other_chart = [
+        c for c in parsed if c.chart is not None and c.ctype is not CondType.LEVEL
+    ]
+    single_level = (
+        level_conds[0].value if len(level_conds) == 1 and not other_chart else None
+    )
+    if single_level == "15":
+        png = await table_template.draw_rating_table_with_fallback(
+            "15",
+            plan,
+            scores.scores,
+            entries,
+            theme=theme,
+            song_service=song_service,
+            checker=checker,
+            use_file=use_file,
+        )
+        if png is None:
+            await UniMessage.text(" 完成表底图生成失败，请稍后再试").finish(
+                at_sender=True
+            )
+        await UniMessage.image(raw=png).finish(at_sender=True)
+
+    # 跨等级条件：等级组整组分页渲染（40 行/页），单页输出与既往逐像素一致；
+    # 默认发全（合并转发，首节点纯文本计数），失败降级多图直发；显式页码
+    # 只渲对应页（越界提示范围）。单等级条件（14+sss+完成表 等）不走此路：
+    # 底图为定数节文件底图，仅跨等级条件（single_level=None）为标级大类
+    if single_level is not None:
+        im = await table_template.rating_table_base_image(
+            entries, single_level, use_file=use_file
+        )
+        png = draw_rating_table_cond(
+            im,
+            plan,
+            scores.scores,
+            entries,
+            # 单等级表头 = Level. 前缀 + 等级（「Level. xx」整段日文字体口径，
+            # 2026-10-01）；条件版 = 规范化条件串，无前缀。表型说明「完成表」
+            # 由渲染层补并整体居中
+            header_text=single_level,
+            header_prefix="Level.",
+            theme=theme,
+            checker=checker,
+            by_level=False,
+        )
+        if png is None:
+            await UniMessage.text(" 完成表底图生成失败，请稍后再试").finish(
+                at_sender=True
+            )
+        await UniMessage.image(raw=png).finish(at_sender=True)
+
+    pages = table_template.cond_table_page_groups(entries)
+    total = len(pages)
+    if page > total:
+        await UniMessage.text(f" {header}完成表共 {total} 页，页码超出范围").finish(
+            at_sender=True
+        )
+    render_idx = [page - 1] if explicit else range(total)
+    pngs = []
+    for idx in render_idx:
+        page_groups = pages[idx]
+        page_entries = [pair for charts in page_groups.values() for pair in charts]
+        im = await table_template.rating_table_base_image(
+            page_entries, None, use_file=use_file
+        )
+        pngs.append(
+            draw_rating_table_cond(
+                im,
+                plan,
+                scores.scores,
+                page_entries,
+                header_text=header,
+                header_prefix=None,
+                theme=theme,
+                checker=checker,
+                by_level=True,
+                suffix=("完成表" if total == 1 else f"完成表 {idx + 1}/{total}"),
+            )
+        )
+    if len(pngs) == 1:
+        await UniMessage.image(raw=pngs[0]).finish(at_sender=True)
+    await send_paged_cond_table(
+        bot, session, f"{header}完成表 共{len(entries)}张：", pngs
+    )

@@ -136,6 +136,19 @@ def handle_errors(
     return decorator
 
 
+async def run_with_progress(
+    progress_text: str, heavy: Callable[[], Awaitable[str]], *, at_sender: bool = True
+) -> None:
+    """慢任务 handler 骨架：进度提示 → 执行重活 → 完成回执。
+
+    进度提示**必须 send 不能 finish**——finish 抛 FinishedException 终止
+    handler，后续逻辑不再执行（a207923 修过的坑，注释与行为单源此处）；
+    回执文案由 ``heavy`` 闭包返回，(total, failed) 等结果的格式化留在调用方。
+    """
+    await UniMessage.text(progress_text).send(at_sender=at_sender)
+    await UniMessage.text(await heavy()).finish(at_sender=at_sender)
+
+
 async def _no_tail(message: Message = CommandArg()) -> None:
     """NoTail 守卫本体：指令头后有非空白残片即视作闲聊，静默终止。
 
