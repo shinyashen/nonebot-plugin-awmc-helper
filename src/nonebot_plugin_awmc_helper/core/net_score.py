@@ -28,6 +28,7 @@ from maimai_py import (
     PlayerBests,
     ScoreExtend,
     SongDifficulty,
+    SongDifficultyUtage,
     current_version_jp,
 )
 from maimai_py.utils import ScoreCoefficient
@@ -316,7 +317,9 @@ class NetScoreService:
     def _to_score_extend(self, chart: _Chart, record: NetRecord) -> ScoreExtend:
         """日服谱面 + NET 记录 → ScoreExtend（字段约定对齐 maimai_py Score 族）。"""
         song, diff = chart.song, chart.diff
-        utage = record.type == "utage"
+        # 宴谱 diff 收窄到具体类（diff_id / is_buddy 为 Utage 子类字段）
+        utage_diff = diff if isinstance(diff, SongDifficultyUtage) else None
+        utage = utage_diff is not None
         # Song 本身无 type（SD/DX 折叠在根 id 下，谱面类型从 NET 记录取）
         score_type = (
             SongType.UTAGE
@@ -334,7 +337,7 @@ class NetScoreService:
         )
         rate = (
             RateType._from_achievement(record.achievement / 2)
-            if utage and bool(getattr(diff, "is_buddy", False))
+            if utage_diff is not None and utage_diff.is_buddy
             else RateType._from_achievement(record.achievement)
         )
         # DX 理论分 = 物量合计 × 3（maimai_py 单一事实源，勿手写展开；buddy
@@ -344,7 +347,7 @@ class NetScoreService:
         # id）；宴谱为 6 位 diff_id 原样保留（对齐 maimai_py 水鱼/落雪两 provider
         # 的宴行约定，minfo 按 diff_id 精确对位成绩行）
         score = Score(
-            id=diff.diff_id if utage else song.id,
+            id=utage_diff.diff_id if utage_diff is not None else song.id,
             level=diff.level,
             level_index=(
                 LevelIndex.BASIC if utage else LEVEL_INDEX_BY_EN[record.difficulty]
