@@ -136,7 +136,7 @@ class Assets:
                 return cls.get(path)
         return None
 
-    # -- 成绩徽章取图原语（D2 收口：各绘图模块不再各拼一遍文件名） ----------
+    # -- 成绩徽章取图原语（收口单源：各绘图模块不再各拼一遍文件名） ----------
 
     DX_STAR_FILE = "UI_GAM_Gauge_DXScoreIcon_0{num}.png"
 

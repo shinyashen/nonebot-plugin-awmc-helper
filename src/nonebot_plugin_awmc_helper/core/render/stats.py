@@ -1,4 +1,4 @@
-"""谱面全局统计卡（R9，NB chart.py::song_global_data 的 PIL 自绘替代）。
+"""谱面全局统计卡（对齐 NB 版 chart.py::song_global_data 的 PIL 自绘替代）。
 
 基准为 pyecharts 双环饼图（内环全连分布、外环达成率分布）+ playwright
 截图；按既定饼图决策（DEVELOPMENT_PLAN §6）改 PIL 自绘，免除浏览器依赖，

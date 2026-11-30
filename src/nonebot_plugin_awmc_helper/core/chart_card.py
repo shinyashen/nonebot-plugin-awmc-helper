@@ -40,7 +40,7 @@ async def chart_card_bytes(
     prefer_type: SongType | None = None,
     jp: bool = False,
 ) -> bytes:
-    """谱面卡：绑定时拉 B50 嵌成绩与加分预测（Q3 选项 B，对齐 NB 版）。
+    """谱面卡：绑定时拉 B50 嵌成绩与加分预测（对齐 NB 版）。
 
     ``prefer_type``：别名带谱面前缀（标准/标 → SD，dx → DX）或数字 id 形状
     时指定卡片主类型；``jp=True``：日服视图渲染（日服 logo，不嵌国服 B50

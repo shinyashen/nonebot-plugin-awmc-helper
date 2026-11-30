@@ -212,7 +212,7 @@ yuzu_client = YuzuClient()
 
 PLATE_ENDPOINT = "/maimaidx/music/get_plate"
 """逐牌曲单端点（maimaidxplate 等价）：Hoshino 完成表曲单同源，国服牌子
-过筛基准（Q60 定案：只作查询时过筛，不进曲库管线）。"""
+过筛基准（定案：只作查询时过筛，不进曲库管线）。"""
 
 
 async def get_plate_list() -> dict[str, list[int]]:

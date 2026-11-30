@@ -285,7 +285,7 @@ def plate_entry_allowed(
     *,
     remaster_ids: frozenset[int] | None = None,
 ) -> bool:
-    """柚子牌单过筛（Q60，白名单交集）：谱面 id 是否在该牌曲单内。
+    """柚子牌单过筛（白名单交集）：谱面 id 是否在该牌曲单内。
 
     - id 空间换算单源 :func:`constants.chart_display_id`（SD = 根 id、
       DX = 根 + DX_ID_OFFSET）——CN 视图是根 id 空间，柚子/水鱼是全量空间；

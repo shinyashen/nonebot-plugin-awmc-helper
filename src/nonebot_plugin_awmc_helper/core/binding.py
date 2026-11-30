@@ -356,12 +356,13 @@ class BindingService:
     # 重放旧 rt 会 invalid_grant（落雪甚至可能据此撤销授权）
     _lxns_refresh_locks: ClassVar[dict[tuple[str, str], asyncio.Lock]] = {}
     # 各用户最近一次续期成功时刻（monotonic）：短窗内的续期请求不再重放
-    # grant——预检刚刷过的令牌随即 401（落雪侧生效延迟，Q43）会再触发
-    # 401 驱动续期，重放 grant 只会白转一次 rt、把生效窗口往后推（Q45
-    # 观察到的「白白轮换加剧踩踏」）。按用户键增长，进程内有界。
+    # grant——预检刚刷过的令牌随即 401（落雪侧新令牌生效有短延迟：实测
+    # 通常 ≤10s、偶发数分钟）会再触发 401 驱动续期，重放 grant 只会白转
+    # 一次 rt、把生效窗口往后推（实测观察：并发续期白白轮换会加剧踩踏）。
+    # 按用户键增长，进程内有界。
     _lxns_refresh_at: ClassVar[dict[tuple[str, str], float]] = {}
 
-    # 预检余量：exp 到秒即 401 无宽限（Q43 受控实验），margin 只吸收本地
+    # 预检余量：exp 到秒即 401 无宽限（受控实验），margin 只吸收本地
     # 时钟偏差与「检查到实际发起调用」的耗时；生效延迟由 401 阶梯兜底
     LXNS_PREFLIGHT_MARGIN = 60
     # 视为「刚续期过」的短窗：覆盖 401 阶梯全程（0/5/10s）+ 一次请求余量
@@ -475,7 +476,7 @@ class BindingService:
         上游 1.6.0 起可安全使用：带 subject 前缀的 credentials 字符串被
         ``DivingFishProvider._oauth_subject`` 原样透传为 OAuth subject；无
         前缀的 credentials（如 Import-Token）则按服务端密码/令牌登录语义
-        处理，全量成绩一律走 :meth:`full_identifier`（Q50 确定性路由）。
+        处理，全量成绩一律走 :meth:`full_identifier`（按绑定标志确定性路由）。
         Import-Token 不是公开查询键，全量成绩请用 :meth:`full_identifier`。
 
         NET 数据源不走 maimai-py（官方站直连），到此即说明上游未拦截，
@@ -520,7 +521,7 @@ class BindingService:
     def full_identifier(self, binding: UserBinding) -> PlayerIdentifier:
         """装配**全量成绩**查询键（scores/plates 等 records 类查询）。
 
-        10-01 后定稿（Q50）：按绑定标志**确定性路由**，零换票浪费、零回落阶梯。
+        10-01 后定稿：按绑定标志**确定性路由**，零换票浪费、零回落阶梯。
         水鱼侧 subject（OAuth ref 摘要）与 Import-Token 并存时的优先级路由表：
 
         - ``divingfish_oauth=True``（完成过设备码授权，consent 在手）：
@@ -674,7 +675,7 @@ class BindingService:
         """落雪 token 主动续期预检（查询/导分入口在装配凭据前调用）。
 
         JWT ``exp`` 已过或临近（:data:`LXNS_PREFLIGHT_MARGIN`）就先续期，
-        省掉闲置超期后首查的必败 401（exp 到秒即失效，Q43 受控实验）；
+        省掉闲置超期后首查的必败 401（exp 到秒即失效，受控实验）；
         新令牌的落雪侧生效延迟不由本方法解决，仍由调用方的 401 重试阶梯
         兜底。best-effort：无凭据、解码失败（非 JWT，回退 401 驱动链路）、
         续期失败（旧 token 可能仍在有效期内）一律静默返回，不得使查询失败。

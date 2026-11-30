@@ -105,7 +105,8 @@ def dx_star67_icon(star: int, theme: str = DEFAULT_THEME) -> Image.Image | None:
     return sp
 
 
-# ---- 帮助图版式（主题底图 + 白卡；坐标定稿见 scratch star50_preview 收敛轮） ----
+# ---- 帮助图版式（主题底图 + 白卡；坐标经 local/scratch star50_preview
+# ---- 样张比对定稿） ----
 
 _H = 1460
 

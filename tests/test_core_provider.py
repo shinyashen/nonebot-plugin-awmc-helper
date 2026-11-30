@@ -1,4 +1,5 @@
-"""core/provider.AwmcAliasProvider：柚子+落雪+本地 三源别名合并与持久化（Q31）。"""
+"""core/provider.AwmcAliasProvider：柚子+落雪+本地 三源别名合并与持久化
+（入库前剥谱面类型前后缀的维护口径，已定案）。"""
 
 import httpx
 import respx

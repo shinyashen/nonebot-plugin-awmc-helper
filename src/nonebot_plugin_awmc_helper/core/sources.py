@@ -12,7 +12,7 @@
   卡换日服谱面对象、随机曲池、minfo JP 解析）统一经 ``ScoreService.view_of``
   取用；**群娱乐功能（猜歌/今日运势）刻意不跟随个人绑定的视图**（2026-09-29
   定案：与个人数据源解耦，维持国服口径）；
-- 查询管线（异常映射、落雪续期阶梯、Q50 全量凭据路由）为本模块共享助手，
+- 查询管线（异常映射、落雪续期阶梯、全量凭据确定性路由）为本模块共享助手，
   水鱼/落雪适配器共用；NET 适配器走 core.net_score 的官方站直连组装链路。
 
 新增数据源：实现一个 :class:`SourceBase` 子类（覆写它支持的能力方法、声明
@@ -285,7 +285,7 @@ async def _run(
     收口——仅对**非落雪**绑定生效，落雪恒走续期阶梯。
     入口先做落雪 token 预检（JWT exp 已过/临近则先续期，省掉必败首跳；
     best-effort 不上抛）。续期成功后走 :func:`_retry_after_refresh` 阶梯
-    （落雪对新令牌的生效有短延迟，见 local/QUESTIONS.md Q43）；
+    （落雪对新令牌的生效有短延迟：实测通常 ≤10s、偶发长至数分钟）；
     ``notify_slow`` 在等待超过预期时被调用一次（handler 传发送回调，供
     用户侧提示）。
     """
@@ -316,7 +316,7 @@ async def _run(
 
 async def _retry_after_refresh(make_coro, first: Exception, notify_slow=None):
     """续期成功后的阶梯重试：落雪侧新令牌生效有短延迟（实测通常 ≤10s、
-    偶发长至数分钟，Q43），立即 → 5s → 10s 三级覆盖绝大多数窗口。
+    偶发长至数分钟），立即 → 5s → 10s 三级覆盖绝大多数窗口。
 
     仅对 401 合流异常（InvalidPlayerIdentifierError）继续阶梯——续期成功
     后玩家身份不会变，再次 401 即生效延迟；其余异常立即映射。等待进入
@@ -351,7 +351,7 @@ async def _run_full(binding: UserBinding, make, notify_slow=None):
     重新装配 identifier，401 续期后的阶梯重试才能用上新 token（预检救活
     首跳，生效延迟窗口内的重试靠这里保证不拿旧凭据硬撞）。
 
-    10-01 后定稿（Q50）：全量成绩没有公开键形态（developer 端点已从库中
+    10-01 后定稿：全量成绩没有公开键形态（developer 端点已从库中
     删除，``full_identifier`` 又按绑定标志确定性路由 subject/token），故
     不做任何跨凭据/公开键回落——失败按异常类型区分收口：未授权
     （PlayerNotAuthorizedError）与 token 已重置（「导入token有误」400）各自
@@ -466,7 +466,7 @@ class SourceBase:
 
 
 class ProberSource(SourceBase):
-    """水鱼/落雪共享基座：maimai_py 查询管线（公开键 + Q50 全量凭据路由）。
+    """水鱼/落雪共享基座：maimai_py 查询管线（公开键 + 全量凭据确定性路由）。
 
     b50 的未授权公开键回退（无凭据 provider）对落雪绑定实际不可达（落雪
     隐私限制走 PrivacyLimitationError 映射），保留在基座属行为等价迁移。
@@ -576,7 +576,8 @@ class ProberSource(SourceBase):
     ) -> PlatesView:
         """牌子进度（判牌语义在 maimai-py 内置）：全量成绩，凭据按绑定标志路由。
 
-        出口过柚子牌单（Q60）：库按版本区间匹配（含「日服已删・国服在列」
+        出口过柚子牌单（查询时过筛定案，见 song-db-design.md 牌单过筛节）：
+        库按版本区间匹配（含「日服已删・国服在列」
         曲），包一层白名单过滤视图（舞/霸 ReM 槽同按舞ReMASTER 名单收口）；
         牌单不可用原样返回。"""
         await song_service.ensure_loaded()

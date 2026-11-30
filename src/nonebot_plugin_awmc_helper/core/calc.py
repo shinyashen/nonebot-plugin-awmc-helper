@@ -140,13 +140,14 @@ _OLD_RATE_COEF: "dict[RateType, float]" = {
     RateType.SSSP: 14.0,
 }
 """FiNALE 旧版 RA 系数表（KarenBot ``Rating.kt`` calcOld 同源；SSS+ 14.0 vs
-现行 22.4）。b40 唯一动公式处（§3），maimai_py 无此表、本地硬编码。"""
+现行 22.4）。b40 唯一动公式处（karenbot-combo-notes.md §3），
+maimai_py 无此表、本地硬编码。"""
 
 
 def _old_ra(level_value: float, achievements: "float | None") -> int:
     """旧版单曲 RA：``floor(定数 × 档位系数 × min(100.5, 达成率)万倍 / 1e6)``。
 
-    成绩为现达成率（历史成绩任何实现不可得，§9 S-2 固有限制）；
+    成绩为现达成率（历史成绩任何实现不可得，karenbot-combo-notes.md §9 S-2 固有限制）；
     万分位口径与 ``combo._bps`` 同源（达成率 → 万分位整数）。
     """
     coef = _OLD_RATE_COEF[RateType._from_achievement(achievements or 0)]

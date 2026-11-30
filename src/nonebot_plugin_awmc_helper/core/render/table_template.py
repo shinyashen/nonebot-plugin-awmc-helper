@@ -1,4 +1,5 @@
-"""完成表「模板预渲染 + 成绩实时叠加」（NB 方案，Q7）。
+"""完成表「模板预渲染 + 成绩实时叠加」（对齐 nonebot-plugin-maimaidx
+的模板预渲染方案）。
 
 模板布局 1:1 移植 NB ``core/image/update_table.py::UpdateTable``：
 - 定数表底图：PRiSM 三色渐变 + 毛玻璃卡 + ``.X`` 定数节标签 + 14 列描边封面
@@ -502,7 +503,7 @@ async def generate_plate_template(
     现场生成，预渲染枚举 ``refresh_all_plate_tables`` 仍只做国服牌单）。
     底图名带 ``-jp`` 后缀与 CN 分图：共用牌字（华/爽 等）两口径网格不同，
     同名会让日服查询读到 CN 预渲染网格、叠章错位（2026-10-05 修）。
-    CN 口径另过柚子牌单（Q60）：逐牌白名单 + 舞/霸 ReM 槽名单收口，并把
+    CN 口径另过柚子在线牌单：逐牌白名单 + 舞/霸 ReM 槽名单收口，并把
     牌单指纹落 kv（查询侧比对失效即重渲）。
     """
     songs = await (song_service.jp_all() if jp else song_service.get_all())
@@ -671,7 +672,7 @@ async def draw_plate_table_with_fallback(
 ) -> bytes | None:
     """牌子完成表渲染；底图缺失时现场生成一次后重试（仍失败返回 None）。
 
-    底图在但生成时的牌单指纹已变（柚子牌单更新，Q60）或 sidecar 有封面缺口
+    底图在但生成时的牌单指纹已变（柚子牌单更新）或 sidecar 有封面缺口
     → 重渲（前者网格换新曲集、后者择机重试，封面补齐即重渲，否则占位图
     烙死到下次指纹变化）。
     """

@@ -262,7 +262,7 @@ class MaimaiNetClient:
     async def fetch_music_records(self) -> list[NetRecord]:
         """逐难度抓全曲记录页并解析（B50 参与：standard/dx 全难度）。
 
-        实测（2026-09-26，Q37）：未游玩该难度的账号页面仍返回全曲块，
+        实测（2026-09-26）：未游玩该难度的账号页面仍返回全曲块，
         只是块内无成绩字段 → 单页解析 0 条是**合法状态**，不报错；
         页面连记录块都缺失（改版/登录态丢失回登录页）才判 parse_error。
         """

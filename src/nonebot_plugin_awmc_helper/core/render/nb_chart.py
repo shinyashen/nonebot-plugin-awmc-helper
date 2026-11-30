@@ -137,7 +137,8 @@ def major_type_of(song: Song, prefer_type: SongType | None = None) -> SongType:
 
 
 def chart_version_of(song: Song, prefer_sd: bool) -> int:
-    """卡片主类型谱面组的登场版本（组内谱面版本一致，取首谱面，§2.3）。
+    """卡片主类型谱面组的登场版本（组内谱面版本一致，取首谱面；组级
+    version 语义见 song-db-design.md §2.3）。
 
     SD/DX 同曲不同版本（老曲补 DX，如 835/10835）时显示版本跟随卡片主类型
     而非曲级最小值——对齐 maimaiDX 基准的 per-type 条目语义
