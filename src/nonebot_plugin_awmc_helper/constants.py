@@ -489,3 +489,13 @@ def root_song_id(raw_id: int) -> int:
     为 ``by_id`` 直查键——宴 id 归一根后会误配同根普通曲（宿主定位走
     ``songs.by_utage_id``）。"""
     return raw_id % DX_ID_OFFSET
+
+
+def official_chart_id_candidates(root_id: int, *, dx: bool) -> tuple[int, int]:
+    """官方谱面 id 探测候选 (主, 备)：DX 恒 根 id+offset（备=根 id）；
+    SD 主=根 id、备=+offset（CN 根 id 与日服官方 id 存在 +10000 迁移，
+    如 BLACK ROSE 1001 ↔ 11001——谱面文本源按官方 id 组织，落雪 404 时
+    以备选重探）。谱面文本源（lxns assets2 / moant 镜像）共用本候选序。"""
+    if dx:
+        return root_id + DX_ID_OFFSET, root_id
+    return root_id, root_id + DX_ID_OFFSET

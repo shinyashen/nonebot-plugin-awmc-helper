@@ -50,13 +50,14 @@ from .calc import (
     _old_ra,
     build_bests,
     compute_rating,
+    achievement_bps,
     build_flat_bests,
     chart_loss_facts,
     level_value_match,
 )
 from .score import score_service
 from .songs import song_service
-from .plates import norm_plate, version_code_of
+from .plates import norm_plate, plate_score_ok, version_code_of
 from .songdb import State, norm_title, ongeki_titles, ensure_ongeki_titles
 from .binding import strip_at_segments
 from .designer import match as _designer_match
@@ -718,11 +719,6 @@ def tokenize(text: str, *, numeric_level: bool = False) -> "list[Token]":
 # ---------------------------------------------------------------- 谓词工厂
 
 
-def _bps(a: "float | None") -> int:
-    """达成率 → 万分位整数（所有区间比较的统一口径）。"""
-    return round((a or 0) * 10000)
-
-
 def _version_codes(chars: "tuple[str, ...]") -> frozenset[int]:
     """版本字 → 版本码集：「真」=初+真两码、「舞」=旧作全集（plates 同口径）。"""
     codes: set[int] = set()
@@ -846,13 +842,15 @@ def _badge_cond(kind: str) -> Cond:
         label, key = "牛逼", "nb"
 
         def record(s: ScoreExtend) -> bool:
-            return s.achievements is not None and _bps(s.achievements) >= _NB_BPS
+            ach = s.achievements
+            return ach is not None and achievement_bps(ach) >= _NB_BPS
 
     else:
         label, key = "越级", "loser"
 
         def record(s: ScoreExtend) -> bool:
-            return s.achievements is not None and _bps(s.achievements) < _LOSER_BPS
+            ach = s.achievements
+            return ach is not None and achievement_bps(ach) < _LOSER_BPS
 
     return Cond(CondType.BADGE, key=key, label=label, record=record)
 
@@ -884,7 +882,7 @@ def _cun_cond() -> Cond:
         CondType.CUN,
         key="cun",
         label="寸",
-        sort_key=lambda s: _bps(s.achievements),
+        sort_key=lambda s: achievement_bps(s.achievements),
     )
 
 
@@ -897,7 +895,7 @@ def _kill_cond() -> Cond:
         CondType.KILL,
         key="kill",
         label="名刀",
-        sort_key=lambda s: -_kill_overshoot(_bps(s.achievements)),
+        sort_key=lambda s: -_kill_overshoot(achievement_bps(s.achievements)),
     )
 
 
@@ -909,7 +907,7 @@ def _cun_record(
     def record(s: ScoreExtend) -> bool:
         if s.achievements is None:
             return False
-        bps = _bps(s.achievements)
+        bps = achievement_bps(s.achievements)
         if 999000 <= bps < 1000000 or 1004500 <= bps < 1005000:
             return True
         loss = facts.get((s.id, s.type, s.level_index))
@@ -935,7 +933,7 @@ def _kill_record(
         loss = facts.get((s.id, s.type, s.level_index))
         if loss is None:
             return False
-        bps = _bps(s.achievements)
+        bps = achievement_bps(s.achievements)
         return any(line <= bps < line + loss[0] for line in _KILL_LINES_BPS)
 
     return record
@@ -1085,13 +1083,24 @@ _RATE_LABEL: "dict[RateType, str]" = {
     )
 }
 
+
+def _plate_record(kind: str):
+    """牌种达标谓词（单源 :func:`plates.plate_score_ok`）：将/极/神/者的判定
+    与完成表盖章、本地判牌共用同一函数——将=≥100（SSS 档，SSS+ 同档）、
+    极=FC 族、神=AP 族、者=≥80。工厂形态规避循环体内闭包晚绑定。"""
+
+    return lambda s: plate_score_ok(kind, s)
+
+
 # 牌种字 → 判型条件（S-11 方案 B：牌条件 = 版本 Cond + 判型 Cond 的分解，
-# 「紫将50」与 紫+将 自然同一）；「者」（覇者 ≥A）仅牌绑定内部谓词、落单丢弃
+# 「紫将50」与 紫+将 自然同一）；「者」（覇者 ≥A）仅牌绑定内部谓词、落单丢弃。
+# key/label 保持旧值：key 是同型去重键，「将ss50」等牌字×档位词并写场景靠它
+# 折叠，换键会改变条件计数。舞舞（FSD 族）语义在 _sync_cond("fsd")，不经本表
 _KIND_CONDS: "dict[str, Cond]" = {
-    "将": replace(_rate_cond("sss"), label="将"),
-    "极": replace(_combo_cond("fc_all"), label="极"),
-    "神": replace(_combo_cond("ap_all"), label="神"),
-    "者": replace(_rate_cond(RateType.A), label="者"),
+    "将": replace(_rate_cond("sss"), label="将", record=_plate_record("将")),
+    "极": replace(_combo_cond("fc_all"), label="极", record=_plate_record("极")),
+    "神": replace(_combo_cond("ap_all"), label="神", record=_plate_record("神")),
+    "者": replace(_rate_cond(RateType.A), label="者", record=_plate_record("者")),
 }
 
 

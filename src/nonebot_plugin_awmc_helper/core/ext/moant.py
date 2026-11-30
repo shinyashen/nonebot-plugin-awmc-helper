@@ -13,7 +13,7 @@ id 规则与落雪一致（「官方谱面 id」）：SD=曲根 id，DX=根 id+1
 """
 
 from . import ExtError, ext_request
-from ...constants import DX_ID_OFFSET
+from ...constants import official_chart_id_candidates
 
 MOANT_BASE = "https://dw.moant.cn:34225"
 FALLBACK_FILE = "maidata.txt"
@@ -26,11 +26,10 @@ async def fetch_chart_text(root_id: int, *, dx: bool) -> tuple[str, int] | None:
     再试 +10000 兜底。双探均无谱面返回 None（不抛异常——调用方以落雪
     的 ChartNotAvailableError 维持「无谱面」语义）。
     """
-    primary = root_id + (DX_ID_OFFSET if dx else 0)
+    primary, fallback = official_chart_id_candidates(root_id, dx=dx)
     text = await _fetch_chart_file(primary)
     if text is not None:
         return text, primary
-    fallback = primary + DX_ID_OFFSET if not dx else root_id
     text = await _fetch_chart_file(fallback)
     if text is not None:
         return text, fallback

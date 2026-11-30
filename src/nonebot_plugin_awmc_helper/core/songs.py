@@ -1176,12 +1176,10 @@ async def _hourly_cn_poll() -> None:
         return
     lx_keys = _poll_keys(light.get("songs", []))
     df_keys: set[songdb.DetectKey] = set()
-    for d in df:  # 水鱼 id 形状即类型：≤4 位 sd、5 位 dx（宴不触发）
-        i = int(d["id"])
-        if i < DX_ID_OFFSET:
-            df_keys.add((i, "sd"))
-        elif i < UTAGE_ID_BASE:
-            df_keys.add((root_song_id(i), "dx"))
+    for d in df:  # id 形状定类型单源 songdb.id_kind_of（宴不触发）
+        root, kind = songdb.id_kind_of(int(d["id"]))
+        if kind != "utage":
+            df_keys.add((root, kind))
     # 通知文案按宿主根 id 取曲名：跳过宴条目——宴 id 数值恒更大，dict
     # 后者覆盖会让 titles[根 id] 变成 [X] 前缀的宴标题而非宿主曲名
     titles = {

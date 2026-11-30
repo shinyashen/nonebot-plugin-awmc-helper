@@ -27,7 +27,7 @@ from sqlalchemy import ColumnElement
 from maimai_py.enums import Version
 
 from . import store
-from .calc import SSSP_ACHIEVEMENT
+from .calc import SSSP_ACHIEVEMENT, side_best_list
 from .http import create_smart_client
 from .songdb import norm_title
 from ..constants import ERA_YEAR_TO_CODE, level_from_value
@@ -978,13 +978,10 @@ async def card_data(
             )
             if bests is not None and not jp_view:  # 日服 fallback 不显示加分
                 # 加分预测：目标 SSS+（ScoreCoefficient 内部封顶）的 B50 净
-                # 提升。入线线按谱面登场版本选 B50 侧别（b35/b15，口径同歌曲
-                # 卡 chart_card）——b35 域课题曲不能拿 b15 的最低分当入线线
-                side_best = (
-                    bests.scores_b15
-                    if nb_chart.is_new_chart(chart_version)
-                    else bests.scores_b35
-                )
+                # 提升。入线线按谱面登场版本选 B50 侧别（b35/b15 选段单源
+                # calc.side_best_list，口径同歌曲卡 chart_card）——b35 域
+                # 课题曲不能拿 b15 的最低分当入线线
+                side_best = side_best_list(bests, chart_version=chart_version)
                 target_ra = int(ScoreCoefficient(SSSP_ACHIEVEMENT).ra(ds))
                 gain = max(
                     new_best_score(

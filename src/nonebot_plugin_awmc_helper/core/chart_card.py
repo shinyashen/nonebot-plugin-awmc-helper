@@ -9,6 +9,7 @@ from nonebot import logger
 from maimai_py import Song, SongType
 from nonebot_plugin_alconna.uniseg import UniMessage
 
+from .calc import side_best_list
 from .score import UserScoreError, score_service
 
 # 单结果命中的日服限定标注：再导出 core.songs 的单源（random_song 直连
@@ -73,17 +74,14 @@ async def chart_card_bytes(
                 # b50 的 b35/b15 分段按谱面登场版本（旧版本→b35、当前版本→b15，
                 # SD/DX 均可，老曲补的 DX 谱也在 b35）：按谱面类型过滤拍平列表
                 # 会剔掉 b35 里的 DX 条目，is_full 误判 False、入线线失真，
-                # 加分预测全量虚高——侧别对齐 NB 的 song.isnew 选段语义
-                is_new_chart = nb_chart.is_new_chart(
-                    nb_chart.chart_version_of(song, prefer_sd)
+                # 加分预测全量虚高——侧别选段单源 calc.side_best_list
+                chart_version = nb_chart.chart_version_of(song, prefer_sd)
+                best_list = side_best_list(
+                    bests, chart_version=chart_version, sort=True
                 )
-                # 降序（NB b50 列表语义）
-                best_list = sorted(
-                    bests.scores_b15 if is_new_chart else bests.scores_b35,
-                    key=lambda s: s.dx_rating or 0,
-                    reverse=True,
+                is_full = len(best_list) >= (
+                    15 if nb_chart.is_new_chart(chart_version) else 35
                 )
-                is_full = len(best_list) >= (15 if is_new_chart else 35)
                 calc = True
             except UserScoreError as e:
                 # 成绩卡照常出（不带 B50 信息），但留痕排障

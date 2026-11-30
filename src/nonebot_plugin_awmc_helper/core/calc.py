@@ -71,6 +71,33 @@ _NOTE_BASE_SCORE: dict[str, int] = {
 _ACHIEVEMENT_BPS = 10_000
 
 
+def achievement_bps(a: "float | None") -> int:
+    """达成率 → 万分位整数（区间比较的统一口径，combo 条件与旧版 RA 共用）。"""
+    return round((a or 0) * _ACHIEVEMENT_BPS)
+
+
+def side_best_list(
+    bests: PlayerBests, *, chart_version: int, sort: bool = False
+) -> list:
+    """B50 侧别选段单源：按谱面登场版本选 b35/b15 之一（谱面版本 ≥ 现行版本
+    → b15 侧、否则 b35 侧，选侧谓词单源 ``render.nb_chart.is_new_chart``，
+    NB ``song.isnew`` 语义）。
+
+    消费方：谱面卡（chart_card，``sort=True`` 按 dx_rating 降序的展示列表
+    + is_full 计数）与段位卡加分预测（dan，``new_best_score`` 扫描侧别
+    全量取入线线、顺序无关故不排序）。旧版本→b35 / 当前版本→b15 的分段
+    是 NB 侧别语义，SD/DX 均可——老曲补的 DX 谱按登场版本落 b35。
+    延迟导入 render.nb_chart：calc 是底层计算域，模块级反向依赖会把渲染
+    栈（PIL 等）拖进全部 calc 消费方的装加载入面。
+    """
+    from .render.nb_chart import is_new_chart
+
+    side = bests.scores_b15 if is_new_chart(chart_version) else bests.scores_b35
+    if sort:
+        side = sorted(side, key=lambda s: s.dx_rating or 0, reverse=True)
+    return side
+
+
 def basic_score_total(diff: SongDifficulty) -> int:
     """谱面基础满分（专栏计分口径）：TAP·TOUCH 500、HOLD 1000、SLIDE 1500、
     BREAK 2500（:func:`score_line` 与 combo 寸/锁血的谱面容错事实共用）。"""
@@ -151,7 +178,7 @@ def _old_ra(level_value: float, achievements: "float | None") -> int:
     万分位口径与 ``combo._bps`` 同源（达成率 → 万分位整数）。
     """
     coef = _OLD_RATE_COEF[RateType._from_achievement(achievements or 0)]
-    bps = min(1_005_000, round((achievements or 0) * _ACHIEVEMENT_BPS))
+    bps = min(1_005_000, achievement_bps(achievements))
     return int(level_value * coef * bps / 1_000_000)
 
 

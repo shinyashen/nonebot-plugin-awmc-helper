@@ -523,24 +523,24 @@ def parse_divingfish(music_data: list[dict]) -> dict[str, dict]:
     return {str(item["id"]): item for item in music_data}
 
 
-def _df_known_kinds(music_data: dict[str, dict]) -> set[tuple[int, str]]:
-    """水鱼在列集（(song_id, kind)；id 形状定 kind：≤4 位 sd、5 位 dx、6 位宴）。
+def id_kind_of(raw_id: int) -> tuple[int, str]:
+    """机台 id 形状 → (根 id, 谱面组 kind)：≤4 位 sd、5 位 dx、6 位宴。
 
     id 形状约定引用 constants 的 UTAGE_ID_BASE/DX_ID_OFFSET（不双写裸数字）；
     与 maimai_py ``SongType._from_id`` 差一个边界等号（上游为严格 ``>``，
     id 恰为 10000/100000 时本函数判 dx/宴、上游判 STANDARD，现实数据到不了
-    边界值）。
+    边界值）。水鱼在列集（:func:`_df_known_kinds`）与国服轮询水鱼分支共用。
     """
-    known: set[tuple[int, str]] = set()
-    for raw_id in music_data:
-        i = int(raw_id)
-        if i >= UTAGE_ID_BASE:
-            known.add((i % DX_ID_OFFSET, "utage"))
-        elif i >= DX_ID_OFFSET:
-            known.add((i % DX_ID_OFFSET, "dx"))
-        else:
-            known.add((i, "sd"))
-    return known
+    if raw_id >= UTAGE_ID_BASE:
+        return raw_id % DX_ID_OFFSET, "utage"
+    if raw_id >= DX_ID_OFFSET:
+        return raw_id % DX_ID_OFFSET, "dx"
+    return raw_id, "sd"
+
+
+def _df_known_kinds(music_data: dict[str, dict]) -> set[tuple[int, str]]:
+    """水鱼在列集（(song_id, kind)；id 形状定 kind，单源 :func:`id_kind_of`）。"""
+    return {id_kind_of(int(raw_id)) for raw_id in music_data}
 
 
 # ---------------------------------------------------------------------------

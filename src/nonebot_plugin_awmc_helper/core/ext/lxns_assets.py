@@ -12,7 +12,7 @@ id 规则（2026-10-24 实测，见 ``local/reference/chart-preview-notes.md`` �
 """
 
 from . import ExtError, ext_request
-from ...constants import DX_ID_OFFSET, root_song_id
+from ...constants import root_song_id, official_chart_id_candidates
 from ..render.chart_audio import SOUND_NAMES
 
 ASSETS_BASE = "https://assets2.lxns.net"
@@ -31,11 +31,10 @@ async def fetch_chart_text(root_id: int, *, dx: bool) -> tuple[str, int]:
     时回退 +10000 兜底（同曲 SD/DX 文件分立）。官方 id 同时供预览页
     ``chart_id`` 参数使用。
     """
-    primary = root_id + (DX_ID_OFFSET if dx else 0)
+    primary, fallback = official_chart_id_candidates(root_id, dx=dx)
     text = await _fetch_chart_file(primary)
     if text is not None:
         return text, primary
-    fallback = primary + DX_ID_OFFSET if not dx else root_id
     text = await _fetch_chart_file(fallback)
     if text is not None:
         return text, fallback
