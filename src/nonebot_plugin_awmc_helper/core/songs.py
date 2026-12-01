@@ -242,6 +242,26 @@ def chart_entries_many(songs: "list[Song]") -> list[ChartEntry]:
     return [entry for song in songs for entry in chart_entries(song)]
 
 
+def _prefix_priority_songs(
+    songs: "list[Song]", strip_info: "tuple[str, str, str] | None"
+) -> "list[Song]":
+    """谱面前缀指向性收口：标准/标/DX 前缀 + 候选恰一首双类型曲 → 只留该曲。
+
+    用户写标准/DX 前缀（含 dx/标准 后缀形态）就是为了区分双谱曲
+    （2026-12-01 定案，别名层与条目层各查询链共用）：多曲命中里只有一首
+    标准/DX 双类型时，前缀只对它有区分意义、必是用户目标，单类型曲不可
+    能是前缀目标；无双类型或 ≥2 首双类型（指向不明）时原样返回，维持
+    「列 id 让用户指定」流程。宴/汉字前缀由 ``entries_for_name`` 的宴分支
+    单独处理，不经本函数。
+    """
+    if strip_info is None or len(songs) < 2:
+        return songs
+    if CHART_TYPE_BY_PREFIX.get(strip_info[1].lower()) is None:
+        return songs
+    dual = [s for s in songs if s.difficulties.standard and s.difficulties.dx]
+    return [dual[0]] if len(dual) == 1 else songs
+
+
 def _exact_first(songs: "list[Song]", kw: str) -> "list[Song]":
     """标题**精确命中**置顶、其余按 id 升序（maimai_py ``by_keywords``
     精确优先语义的单源实现；``kw`` 应已 lower 归一，调用方负责子串预过滤）。"""
@@ -683,7 +703,10 @@ class SongService:
         # 与 CN 侧共用的「精确查 → 剥一层重查」骨架（_alias_lookup）；
         # JP 视图重查未命中时保留剥离信息（交 entries_for_name 宴关键词兜底）
         ids, strip_info = _alias_lookup(index, alias, jp_kanji)
-        return [jp[i] for i in sorted(ids) if i in jp], strip_info
+        songs = [jp[i] for i in sorted(ids) if i in jp]
+        if ids and strip_info:
+            songs = _prefix_priority_songs(songs, strip_info)
+        return songs, strip_info
 
     async def jp_by_id(self, song_id: int) -> Song | None:
         """日服视图按根 id 取曲（id 搜索的 fallback）。"""
@@ -824,13 +847,18 @@ class SongService:
         剥离**一层**谱面类型前缀/后缀（前缀 dx/标准/标/宴/该曲宴谱汉字含
         [汉字] 括号形式，后缀 dx/标准，简繁归一）重查——别名库已去前缀按根 id
         合并，带前后缀的社区惯用写法（dx圣诞 / 标39 / 协love you / 牛奶猫dx）
-        由此兜底命中。
+        由此兜底命中；带标准/DX 前后缀且候选恰一首双类型曲时收口到该曲
+        （前缀指向性，:func:`_prefix_priority_songs`）。
         """
         await self.ensure_loaded()
         # 与 JP 侧共用的「精确查 → 剥一层重查」骨架（_alias_lookup）；
         # CN 视图重查未命中时不返回剥离信息（仅命中时透传给调用方）
         ids, stripped = _alias_lookup(self._alias_index, alias, self._utage_kanji)
-        return await self._songs_of(ids), (stripped if ids else None)
+        # 前缀指向性收口（ginfo by_alias / 查别名 / 条目链共用，见 helper）
+        songs = await self._songs_of(ids)
+        if ids and stripped:
+            songs = _prefix_priority_songs(songs, stripped)
+        return songs, (stripped if ids else None)
 
     async def _songs_of(self, ids: set[int]) -> list[Song]:
         result: list[Song] = []
@@ -878,8 +906,12 @@ class SongService:
 
         末尾按谱面前缀（dx/标准/标/宴）把条目收敛到对应类型：双谱曲不带前缀时
         保留 SD/DX 双条目交调用方列出 id 让用户指定，带前缀时直接定位该类型
-        （社区惯用写法）。``cn_title`` 供以曲名为主要输入的指令（minfo）
-        使用；「是什么歌」按设计不查国服标题（输入是别名，曲名走其后的兜底措辞）。
+        （社区惯用写法）；带标准/DX 前缀且候选恰一首双类型曲时进一步直接命中
+        该曲（前缀指向性收口，:func:`_prefix_priority_songs`——用户写前缀即
+        意在区分双谱，别名层收口在补齐谱面组之前执行，CN 缺组、日服补齐后才
+        看得出双类型的曲由此处兜住）。``cn_title`` 供以曲名为主要输入的指令
+        （minfo）使用；「是什么歌」按设计不查国服标题（输入是别名，曲名走
+        其后的兜底措辞）。
 
         标题兜底传 ``include_utage=True`` 保持宴可见（2026-11-14 用户拍板）：
         曲名未收录为别名时仍可列出宴条目 id——别名流是宴谱的专用入口之一，
@@ -896,6 +928,9 @@ class SongService:
         if not songs:
             songs = await self.jp_by_title_fuzzy(name, include_utage=True)
         songs = await self._complete_chart_types(songs)
+        # 补齐缺失谱面组后按前缀指向性再收口一次（别名层收口先于此，缺组曲
+        # 在彼处判不出双类型）
+        songs = _prefix_priority_songs(songs, strip_info)
         entries = chart_entries_many(songs)
         if not strip_info:
             return entries

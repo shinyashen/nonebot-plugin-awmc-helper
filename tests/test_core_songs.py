@@ -118,6 +118,67 @@ async def test_by_alias_chart_suffix_fallback(songs):
 
 
 @pytest.mark.asyncio
+async def test_alias_prefix_priority_narrowing(songs):
+    """前缀指向性收口（2026-12-01 定案）：标准/DX 前缀 + 候选恰一首双类型曲
+    → 只留该曲（对标线上「标奶」：奶为 363/672 共持别名，363 双谱 → 直命中）。
+
+    别名入库已在合并层剥前缀（库里查不到带前缀形态），测试以本地别名构造
+    共持场景；「标X」精确必未命中，走剥前缀重查路径。别名层收口
+    （ginfo by_alias / 查别名）与条目层收口（是什么歌/minfo/预览/分数线链）
+    在此一并覆盖。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    # 「奶糖」由 199（SD+DX 双谱 + 蛸宴）与 8（仅 SD）共持
+    await store.add_local_alias(199, "奶糖", "u1")
+    await store.add_local_alias(8, "奶糖", "u1")
+    await song_service.reload_alias_index()
+
+    # 别名层：多曲命中收口到唯一双类型曲，剥离信息原样透传（查别名提示语用）
+    got, info = await song_service.by_alias_detail("标奶糖")
+    assert [s.id for s in got] == [199]
+    assert info == ("奶糖", "标", "prefix")
+    assert [s.id for s in await song_service.by_alias("dx奶糖")] == [199]
+
+    # 条目层：直命中单条目（标 → SD、dx → DX），后缀形态同收口
+    entries = await song_service.entries_for_name("标奶糖")
+    assert [(e[1].id, e[2]) for e in entries] == [(199, SongType.STANDARD)]
+    entries = await song_service.entries_for_name("dx奶糖")
+    assert [(e[1].id, e[2]) for e in entries] == [(199, SongType.DX)]
+    entries = await song_service.entries_for_name("奶糖标准")
+    assert [(e[1].id, e[2]) for e in entries] == [(199, SongType.STANDARD)]
+
+    # 不带前缀：保留全部条目交调用方列 id（8 仅 SD；199 SD/DX + 蛸宴条目）
+    entries = await song_service.entries_for_name("奶糖")
+    assert [(e[1].id, e[2]) for e in entries] == [
+        (8, SongType.STANDARD),
+        (199, SongType.STANDARD),
+        (199, SongType.DX),
+        (199, None),
+    ]
+
+    # 候选全为单类型（8/624 共持「糖糖」）：前缀无区分意义 → 维持列 id 流程
+    entries = await song_service.entries_for_name("标糖糖")
+    assert [(e[1].id, e[2]) for e in entries] == [
+        (8, SongType.STANDARD),
+        (624, SongType.STANDARD),
+    ]
+
+    # ≥2 首双类型（199 与构造 777 共持「双糖」）：指向不明 → 维持列 id 流程
+    from mocks import make_song, sample_songs, seed_service
+
+    extra = make_song(777, "（构造）双谱样例", aliases=["双糖"])  # 缺省 SD+DX 双谱
+    await seed_service(song_service, [*sample_songs(), extra])
+    await store.add_local_alias(199, "双糖", "u1")
+    await song_service.reload_alias_index()
+    entries = await song_service.entries_for_name("标双糖")
+    assert [(e[1].id, e[2]) for e in entries] == [
+        (199, SongType.STANDARD),
+        (777, SongType.STANDARD),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_alias_title_duplicate_filtered(songs):
     """剥前后缀后与歌名相同的别名不进展示列表（归一化比对）。
 

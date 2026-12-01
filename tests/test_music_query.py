@@ -309,6 +309,48 @@ async def test_alias_search_multi(app: App, songs):
 
 @requires_assets
 @pytest.mark.asyncio
+async def test_alias_prefix_priority_direct_hit(app: App, songs):
+    """前缀指向性收口 e2e（2026-12-01 定案，对标线上「标奶」→363）：
+    「标<共持别名>」候选恰一首双类型曲（199）时直接命中出卡，不再列 id；
+    候选全为单类型（8/624）时维持列 id 流程。别名入库已在合并层剥前缀，
+    以本地别名构造共持场景（同 test_core_songs 前缀收口用例）。"""
+    from maimai_py import SongType
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.store import UserBinding
+    from nonebot_plugin_awmc_helper.core.chart_card import chart_card_bytes
+
+    # 「奶糖」由 199（SD+DX 双谱）与 8（仅 SD）共持
+    await store.add_local_alias(199, "奶糖", "u1")
+    await store.add_local_alias(8, "奶糖", "u1")
+    await song_service.reload_alias_index()
+
+    song = await song_service.by_id(199)
+    assert song is not None
+    binding = UserBinding(platform="OneBot V11", user_id="12345678")
+    # 恰一首双类型 → 「标」直命中 199 的 SD 条目出卡
+    await _assert_image_reply(
+        app,
+        "search_alias_song",
+        "标奶糖是什么歌",
+        lambda: chart_card_bytes(song, binding, SongType.STANDARD),
+        suffix="您要找的是不是这首？",
+    )
+    # 候选全为单类型：无双类型可区分 → 维持「列 id 指定」流程
+    await _assert_reply(
+        app,
+        "search_alias_song",
+        "标糖糖是什么歌",
+        "找到2个谱面："
+        "\n8：True Love Song"
+        "\n624：KISS CANDY FLAVOR"
+        "\n※ 请使用「id xxxxx」查询指定谱面",
+    )
+
+
+@requires_assets
+@pytest.mark.asyncio
 async def test_alias_search_single(app: App, songs):
     from maimai_py import SongType
 
