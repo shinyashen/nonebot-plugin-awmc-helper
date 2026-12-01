@@ -698,6 +698,7 @@ def _curve_sd_master_song():
     )
 
 
+@requires_assets
 @pytest.mark.asyncio
 async def test_ginfo_bare_id_uses_shape_type(app: App, db, songs):
     """ginfo 裸数字 id 双谱曲按 id 形状定谱面（363 形事故同款回归）。
