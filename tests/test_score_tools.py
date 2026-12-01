@@ -819,6 +819,32 @@ async def test_score_line_numeric_alias_falls_back_to_name(app: App, db, songs):
     )
 
 
+@requires_assets
+@pytest.mark.asyncio
+async def test_score_line_bare_id_uses_shape_type(app: App, db, songs):
+    """缺色裸数字 id 双谱曲按 id 形状定谱面（363 形事故回归，2026-12-01）。
+
+    样例 199 双谱（SD 紫 13.3 / DX 紫 13.0）：分数线 199 → SD 紫（199）、
+    分数线 10199 → DX 紫（10199）——定谱收进解析链前，裸 id 曾丢形状偏好，
+    DX 兜底胜出，SD 形状 id 错出 DX 谱数据（Oshama Scramble! 363 实测：
+    SD 紫 14 被出成 10363 的 DX 紫 13+）。"""
+    from maimai_py import LevelIndex
+
+    from nonebot_plugin_awmc_helper.plugins import score_tools
+
+    song = next(s for s in sample_songs() if s.id == 199)
+    sd = next(
+        d for d in song.difficulties.standard if d.level_index == LevelIndex.MASTER
+    )
+    dx = next(d for d in song.difficulties.dx if d.level_index == LevelIndex.MASTER)
+    await _assert_image_reply(
+        app, score_tools.score_line_cmd, "分数线 199 100.0", lambda: _card_of(song, sd)
+    )
+    await _assert_image_reply(
+        app, score_tools.score_line_cmd, "分数线 10199 100", lambda: _card_of(song, dx)
+    )
+
+
 @pytest.mark.asyncio
 async def test_score_line_bare_number_without_line_silent(app: App, db, songs):
     """末 token 纯数字被当线吃掉后无查询键（分数线 985211）：维持静默。"""

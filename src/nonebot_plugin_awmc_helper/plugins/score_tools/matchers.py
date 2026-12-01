@@ -26,14 +26,13 @@ from ...core.calc import (
 )
 from ...core.help import CommandSpec, help_registry, spec_help_text
 from ...core.score import UserScoreError, score_service
-from ...core.songs import song_service, chart_of_color
+from ...core.songs import song_service
 from ...core.store import UserBinding
-from ...core.types import SongType, LevelIndex
+from ...core.types import SongDifficultyUtage
 from ...core.utils import paginate, parse_page, slow_notice, handle_errors
 from ...core.render import jp_cover
 from ...core.binding import SessionBinding, service_display
 from ...core.sources import Capability
-from ...core.chart_card import resolve_card_view
 from ...core.render.score import DrawScore
 from ...core.render.tools import text_image_bytes
 from ...core.render.score_line import score_line_card
@@ -70,9 +69,9 @@ async def _(
         # 吃掉后无查询键（分数线 985211）同样无解可查，维持静默
         return
 
-    # 解析链单源在 core 侧 resolve.resolve_color_chart（linfo 定数历史共用，
-    # 难度色归属决策与缺色/歧义回复口径见彼处）；未命中由本 handler 按候选
-    # 组织「未找到」回复
+    # 解析链单源在 core 侧 resolve.resolve_color_chart（linfo 定数历史共用）：
+    # 色字归属决策、缺色默认紫、类型口径与换视图选谱全在链内定谱，handler
+    # 只拿 (曲, 谱面, 日服)；未命中由本 handler 按候选组织「未找到」回复
     resolved = await resolve_color_chart(
         level_index, is_utage, candidates, binding=binding
     )
@@ -81,40 +80,30 @@ async def _(
             f" 未找到「{'」或「'.join(candidates)}」对应的乐曲，可用「查歌」确认后再试"
         ).finish(at_sender=True)
 
-    song, prefer, jp, utage_diff, level = resolved
+    song, diff, jp = resolved
     theme = binding.theme or DEFAULT_THEME
-    if utage_diff is not None:
+    if isinstance(diff, SongDifficultyUtage):
         # 宴谱：diff_id 即完整规格，无难度色；日服限定宿主封面在线兜底
         await jp_cover.get_cover_path(song.id)
-        result = score_line(utage_diff, line)
+        result = score_line(diff, line)
         if result is None:
             await UniMessage.text(
-                f" 分数线参数有误（该宴谱达成率上限 {achievement_cap(utage_diff)}）"
+                f" 分数线参数有误（该宴谱达成率上限 {achievement_cap(diff)}）"
             ).finish(at_sender=True)
-        png = score_line_card(song, utage_diff, line, result, theme=theme, jp=jp)
+        png = score_line_card(song, diff, line, result, theme=theme, jp=jp)
         await UniMessage.image(raw=png).finish(at_sender=True)
-    # NET 等日服视图用户换日服曲对象出卡（定数/版本口径一致，与查歌卡同路由）
-    card_song, jp_card = await resolve_card_view(song, binding)
-    # 缺色 → 紫（MASTER，2026-11-29 定案）：解析链的生效色为 None 时落紫
-    # （「色字属于别名」的等效缺色也在解析链内归 None，暂定色不可信）
-    level = level or LevelIndex.MASTER
-
-    prefer_type = SongType.STANDARD if prefer == SongType.STANDARD else None
-    diff = chart_of_color(card_song, level, prefer=prefer_type or SongType.DX)
-    if diff is None:
-        await UniMessage.text(" 该乐曲没有这个等级").finish(at_sender=True)
     result = score_line(diff, line)
     if result is None:
         await UniMessage.text(" 分数线参数有误（应为 0-100 之间）").finish(
             at_sender=True
         )
     png = score_line_card(
-        card_song,
+        song,
         diff,
         line,
         result,
         theme=theme,
-        jp=jp or jp_card,
+        jp=jp,
     )
     await UniMessage.image(raw=png).finish(at_sender=True)
 

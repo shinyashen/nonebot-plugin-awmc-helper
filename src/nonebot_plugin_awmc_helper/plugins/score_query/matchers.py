@@ -95,7 +95,12 @@ ginfo = on_regex(r"^[gG]info\s?(?:([绿黄红紫白])(?=\s|\d))?(.+)$", block=Tr
 
 
 async def _resolve_song(key: str):
-    """按 ID/别名/标题 解析曲目（ginfo 用；同一曲的多条谱面按所选难度定类型）。"""
+    """按 ID/别名/标题 解析曲目（ginfo 用）。
+
+    返回 ``(曲, 谱面类型偏好)``：裸数字 id 的偏好按 id 形状透传（≤4 位 SD、
+    5 位 DX——ginfo 363 形同款事故：双谱曲丢形状会让 DX 兜底胜出出 DX 侧
+    统计）；别名/标题命中无形状，交调用方按查分惯例 DX 优先。同一曲的
+    多条谱面按所选难度定类型。"""
     key = key.strip()
     if key.isdigit():
         # 数字 id 单源解析（与查歌同口径）：6 位宴谱 diff_id 命中即文本终止
@@ -104,18 +109,18 @@ async def _resolve_song(key: str):
         # 其余获得日服兜底（JP-only 曲不再直接「未找到」）
         hit = await song_service.resolve_raw_chart(int(key))
         if hit is not None:
-            song, _prefer, jp, utage_diff = hit
+            song, prefer, jp, utage_diff = hit
             if utage_diff is not None:
                 await UniMessage.text(" 宴谱没有游玩统计").finish(at_sender=True)
             if jp:
                 # JP-only 曲封面不在本地素材包：与查歌卡同口径在线兜底落盘
                 await jp_cover.get_cover_path(song.id)
-            return song
+            return song, prefer
         # 数字未命中不终止：id 空间无此号时回退名称链（纯数字曲名 39，
         # 2026-11-29）——与谱面预览 _resolve_normal_entry 同款双轨
     songs = await song_service.by_alias(key)
     if len(songs) == 1:
-        return songs[0]
+        return songs[0], None
     if not songs:
         # 标题兜底保持宴可见（2026-11-14 拍板）：查分名称定位与「是什么歌」
         # 同为别名流，曲名可列出宴条目 id
@@ -130,7 +135,7 @@ async def _resolve_song(key: str):
             entries, hint="※ 请使用「ginfo <ID>」指定曲目", limit=10
         )
         await UniMessage.text(f" {text}").finish(at_sender=True)
-    return songs[0]
+    return songs[0], None
 
 
 async def _minfo_entries(key: str, scope: Scope) -> "list[ChartEntry]":
@@ -620,10 +625,12 @@ async def _(
 @handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
 async def _(groups: tuple = RegexGroup()):
     color, key = groups
-    song = await _resolve_song(key.strip())
-    # 默认紫谱（MASTER）
+    song, shape = await _resolve_song(key.strip())
+    # 默认紫谱（MASTER）；谱面类型：裸数字 id 按 id 形状（SD/DX，363 形
+    # 事故同款），带色/名称命中查分惯例 DX 优先
     level_index = COLOR_TO_LEVEL_INDEX.get(color or "", LevelIndex.MASTER)
-    diff = chart_of_color(song, level_index)
+    prefer_type = SongType.STANDARD if shape == SongType.STANDARD else None
+    diff = chart_of_color(song, level_index, prefer=prefer_type or SongType.DX)
     if diff is None:
         await UniMessage.text(" 该曲目没有此难度谱面").finish(at_sender=True)
     if diff.curve is None:

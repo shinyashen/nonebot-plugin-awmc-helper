@@ -11,6 +11,7 @@ from maimai_py import (
     SongType,
     LevelIndex,
     ScoreExtend,
+    SongDifficulty,
     current_version,
 )
 from maimai_py.models import SongDifficultyUtage
@@ -22,6 +23,7 @@ __all__ = [
     "LevelIndex",
     "ScoreExtend",
     "Song",
+    "SongDifficulty",
     "SongDifficultyUtage",
     "SongType",
     "current_version",

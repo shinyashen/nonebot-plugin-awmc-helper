@@ -659,6 +659,103 @@ async def test_minfo_utage_diff_id_resolves_host(app: App, db, songs, monkeypatc
     assert seen == [SongType.UTAGE]
 
 
+def _curve_sd_master_song():
+    """双谱样例（SD 紫 13.3 / DX 紫 13.0），拟合数据只挂 SD 紫——裸数字
+    id 形状回归锚（ginfo 363 形事故，2026-12-01）：ginfo 199 必须选中
+    SD 紫（有 curve → 统计卡）；修复前 DX 兜底胜出 → 无 curve → 文本。"""
+    from mocks import make_diff, make_song
+    from maimai_py import FCType, RateType, SongType, LevelIndex
+    from maimai_py.models import CurveObject
+
+    curve = CurveObject(
+        sample_size=12345,
+        fit_level_value=13.8,
+        avg_achievements=98.76,
+        stdev_achievements=2.34,
+        avg_dx_score=2555.0,
+        rate_sample_size={RateType.SSS: 100, RateType.SSP: 50},
+        fc_sample_size={FCType.FC: 80, FCType.AP: 20},
+    )
+    return make_song(
+        199,
+        "チルノのパーフェクトさんすう教室",
+        aliases=["琪露诺"],
+        diffs=[
+            make_diff(
+                type=SongType.STANDARD,
+                level_index=LevelIndex.MASTER,
+                level="13",
+                level_value=13.3,
+                curve=curve,
+            ),
+            make_diff(
+                type=SongType.DX,
+                level_index=LevelIndex.MASTER,
+                level="13",
+                level_value=13.0,
+            ),
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_ginfo_bare_id_uses_shape_type(app: App, db, songs):
+    """ginfo 裸数字 id 双谱曲按 id 形状定谱面（363 形事故同款回归）。
+
+    ginfo 199 → SD 紫（有 curve，出统计卡）；ginfo 10199 → DX 紫（无
+    curve）→ 暂无统计文本——裸 id 曾丢形状偏好，双谱曲恒落 DX 侧。"""
+    import base64
+
+    from mocks import seed_service
+    from maimai_py import SongType, LevelIndex
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.render import stats as stats_render
+    from nonebot_plugin_awmc_helper.core.render import nb_chart
+    from nonebot_plugin_awmc_helper.plugins.score_query.render import _ginfo_image
+
+    song = _curve_sd_master_song()
+    await seed_service(song_service, [song])
+    sd = next(
+        d for d in song.difficulties.standard if d.level_index == LevelIndex.MASTER
+    )
+    card = nb_chart.song_chart_info(
+        song, False, False, [], "prism_plus", SongType.STANDARD
+    )
+    expected_png = _ginfo_image(card, stats_render.song_global_data(song, sd))
+    await _send_image_reply(
+        app,
+        score_query.ginfo,
+        "ginfo 199",
+        Message(
+            [
+                MessageSegment.at(12345678),
+                MessageSegment.image(
+                    f"base64://{base64.b64encode(expected_png).decode()}"
+                ),
+            ]
+        ),
+        with_session=False,
+    )
+
+    await _send_image_reply(
+        app,
+        score_query.ginfo,
+        "ginfo 10199",
+        Message(
+            [
+                MessageSegment.at(12345678),
+                MessageSegment.text(
+                    " 该谱面暂无游玩统计（新谱样本不足或曲线数据未加载）"
+                ),
+            ]
+        ),
+        with_session=False,
+    )
+
+
 def _utage_score_extend(diff_id: int, *, buddy: bool = False):
     """宴谱成绩行（ScoreExtend，id=diff_id；buddy 达成率为左右合计构造值）。"""
     import dataclasses

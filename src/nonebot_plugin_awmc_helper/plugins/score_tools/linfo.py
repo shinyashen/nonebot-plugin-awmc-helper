@@ -29,8 +29,8 @@ from ...constants import (
     ds_text,
 )
 from ...core.help import CommandSpec, spec_help_text
-from ...core.songs import cn_song_map, chart_of_color
-from ...core.types import SongType, LevelIndex
+from ...core.songs import cn_song_map
+from ...core.types import SongType, SongDifficultyUtage
 from ...core.utils import handle_errors
 from ...core.songdb import (
     chart_history,
@@ -39,7 +39,7 @@ from ...core.songdb import (
     dx_history_points,
 )
 from ...core.binding import UserBinding, SessionBinding
-from ...core.chart_card import JP_ONLY_NOTE, resolve_card_view
+from ...core.chart_card import JP_ONLY_NOTE
 from ...core.render.linfo import linfo_card
 
 linfo_cmd = on_command("linfo", aliases={"定数历史"}, block=True)
@@ -75,24 +75,15 @@ async def _(
         await UniMessage.text(
             f" 未找到「{'」或「'.join(candidates)}」对应的乐曲，可用「查歌」确认后再试"
         ).finish(at_sender=True)
-    song, prefer, jp, utage_diff, level = resolved
-    if utage_diff is not None:
+    song, diff, jp = resolved
+    if isinstance(diff, SongDifficultyUtage):
         # 6 位宴 diff_id 直查形态：解析链直出宴谱，linfo 同样不提供
         await UniMessage.text(_UTAGE_TEXT).finish(at_sender=True)
-    # 缺色 → 紫（MASTER，2026-11-29 定案）：解析链生效色为 None 时落紫
-    # （「色字属于别名」的等效缺色也在解析链内归 None，暂定色不可信）
-    level = level or LevelIndex.MASTER
 
-    # NET 等日服视图换日服曲对象（定数/版本口径一致，与查歌卡同路由）
-    card_song, jp_card = await resolve_card_view(song, binding)
     # 国服缺席（仅日服视图有此曲）同样走日服口径——「国服现行」等字样
     # 对国服未上线的曲不成立；回复末尾附日服限定提示（与查歌卡同款）
-    cn_absent = (await cn_song_map([card_song]))[card_song.id] is None
-    jp_view = jp or jp_card or cn_absent
-    prefer_type = SongType.STANDARD if prefer == SongType.STANDARD else None
-    diff = chart_of_color(card_song, level, prefer=prefer_type or SongType.DX)
-    if diff is None:
-        await UniMessage.text(" 该乐曲没有这个等级").finish(at_sender=True)
+    cn_absent = (await cn_song_map([song]))[song.id] is None
+    jp_view = jp or cn_absent
 
     kind = "sd" if diff.type == SongType.STANDARD else "dx"
     points = dx_history_points(
@@ -108,11 +99,11 @@ async def _(
         value = points[-1][1] if points else diff.level_value
         scope = "日服" if jp_view else "国服"
         await UniMessage.text(
-            f" 「{card_song.title}」{LEVEL_COLOR_ZH[diff.level_index]}"
+            f" 「{song.title}」{LEVEL_COLOR_ZH[diff.level_index]}"
             f"谱面定数没变过（{scope}现行 {ds_text(value)}）"
         ).finish(at_sender=True)
     png = linfo_card(
-        card_song,
+        song,
         diff,
         points,
         cn_current=await cn_current_version(),
