@@ -250,3 +250,98 @@ async def test_init_plugin_db_race_retry():
     with pytest.raises(sqlite3.OperationalError, match="unable to open"):
         await store.init_plugin_db(fatal, SQLModel.metadata)
     assert fatal.conn.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_game_profile_backfill_from_legacy(tmp_path: Path):
+    """D6 拆表迁移：存量 user_binding 行 → profile(maimai) 回填，幂等。"""
+    from nonebot_plugin_awmc_helper.core import store
+
+    legacy = tmp_path / "split.db"
+    con = sqlite3.connect(legacy)
+    con.execute(
+        "CREATE TABLE user_binding ("
+        "platform VARCHAR NOT NULL, user_id VARCHAR NOT NULL, service VARCHAR, "
+        "divingfish_username VARCHAR, divingfish_import_token VARCHAR, "
+        "lxns_friend_code INTEGER, lxns_token VARCHAR, theme VARCHAR, "
+        "net_sega_id VARCHAR, net_password VARCHAR, bound_at VARCHAR, "
+        "PRIMARY KEY (platform, user_id))"
+    )
+    con.execute(
+        "INSERT INTO user_binding (platform, user_id, service, theme, "
+        "lxns_friend_code, net_sega_id, net_password, bound_at) "
+        "VALUES ('qq', '10001', 'lxns', 'circle', 123456, 'sega', 'pw', "
+        "'2026-01-01 00:00:00')"
+    )
+    con.commit()
+    con.close()
+
+    store.set_db_file(legacy)
+    try:
+        await store.init_db()
+        profile = await store.get_profile("qq", "10001", "maimai")
+        assert profile is not None, "存量绑定行未回填舞萌档案"
+        assert (profile.service, profile.theme) == ("lxns", "circle")
+        assert (profile.lxns_friend_code, profile.net_sega_id) == (123456, "sega")
+        assert profile.net_password == "pw"
+
+        # 幂等：档案演进后重跑 init_db 不回抄绑定行旧值
+        profile.service = "net"
+        await store.save_profile(profile)
+        await store.init_db()
+        again = await store.get_profile("qq", "10001", "maimai")
+        assert again is not None
+        assert again.service == "net"
+    finally:
+        store.set_db_file(None)
+
+
+@pytest.mark.asyncio
+async def test_binding_service_profile_mirror(tmp_path: Path):
+    """D6 读路径镜像 + 双写：BindingService.get 以档案为权威覆盖内存字段，
+    写路径（set_service 等）同步回写两表；解绑清档案。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core import binding as binding_mod
+
+    db = tmp_path / "mirror.db"
+    store.set_db_file(db)
+    try:
+        await store.init_db()
+        svc = binding_mod.binding_service
+
+        b = await svc.ensure("qq", "10001")
+        # ensure 已双写舞萌默认档案
+        profile = await store.get_profile("qq", "10001", "maimai")
+        assert profile is not None
+        assert profile.service == b.service
+
+        # 档案为权威：直接改档案后 get 读到镜像值（绑定行列不变）
+        profile.theme = "circle"
+        profile.lxns_friend_code = 424242
+        await store.save_profile(profile)
+        got = await svc.get("qq", "10001")
+        assert got is not None
+        assert (got.theme, got.lxns_friend_code) == ("circle", 424242)
+
+        # 写路径双写：set_service 同步进档案
+        await svc.bind_lxns(got, token="jwt", friend_code=777)
+        mirrored = await store.get_profile("qq", "10001", "maimai")
+        assert mirrored is not None
+        assert (mirrored.service, mirrored.lxns_friend_code) == ("lxns", 777)
+        assert (await store.get_binding("qq", "10001")).lxns_friend_code == 777
+
+        # 中二档案默认值：service 取中二部署默认（lxns）、theme mint（D17）
+        chu = await svc.profile_of(got, "chunithm")
+        assert (chu.service, chu.theme) == ("lxns", "mint")
+        await svc.bind_chunithm_friend_code(chu, 999)
+        chu2 = await store.get_profile("qq", "10001", "chunithm")
+        assert chu2 is not None
+        assert chu2.lxns_friend_code == 999
+
+        # 解绑：绑定行与全游戏档案一起清
+        assert await svc.unbind("qq", "10001")
+        assert await store.get_binding("qq", "10001") is None
+        assert await store.get_profile("qq", "10001", "maimai") is None
+        assert await store.get_profile("qq", "10001", "chunithm") is None
+    finally:
+        store.set_db_file(None)

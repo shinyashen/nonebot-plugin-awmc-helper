@@ -235,6 +235,13 @@ THEME_DISPLAY: dict[str, str] = {
 }
 DEFAULT_THEME = THEME_PRISM_PLUS
 
+# 中二渲染主题（D17：主题机制自首个主题定型，static/chu/<theme>/ 目录约定；
+# 偏好按游戏独立存 profile(chunithm).theme，追加新主题零结构改动）
+CHU_THEME_MINT = "mint"
+CHU_THEMES = (CHU_THEME_MINT,)
+CHU_THEME_DISPLAY: dict[str, str] = {CHU_THEME_MINT: "薄荷版式"}
+DEFAULT_CHU_THEME = CHU_THEME_MINT
+
 # 绑定服务标识（binding/store 表值与 sources 注册表键的单一事实源；
 # 原定义在 core/binding.py，因 store 模型默认值引用而下沉至此）
 SERVICE_DIVINGFISH = "divingfish"

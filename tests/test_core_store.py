@@ -194,3 +194,77 @@ async def test_migrate_adds_refresh_token_column(tmp_path: Path):
         assert got.lxns_refresh_token == "rt"
     finally:
         store.set_db_file(None)
+
+
+@pytest.mark.asyncio
+async def test_game_profile_crud(tmp_db):
+    """每游戏档案（D6 拆表）：按 (platform, user_id, game) 三主键独立读写。"""
+    store = tmp_db
+    assert await store.get_profile("qq", "10001", "chunithm") is None
+
+    profile = store.UserGameProfile(
+        platform="qq",
+        user_id="10001",
+        game="chunithm",
+        service="lxns",
+        theme="mint",
+        lxns_friend_code=23456,
+    )
+    await store.save_profile(profile)
+    got = await store.get_profile("qq", "10001", "chunithm")
+    assert got is not None
+    assert (got.service, got.theme, got.lxns_friend_code) == ("lxns", "mint", 23456)
+    # 同用户舞萌档互不串（D6：每游戏独立记忆 service/theme）
+    assert await store.get_profile("qq", "10001", "maimai") is None
+
+    got.lxns_friend_code = 99999
+    await store.save_profile(got)
+    got2 = await store.get_profile("qq", "10001", "chunithm")
+    assert got2 is not None
+    assert got2.lxns_friend_code == 99999
+
+    # 解绑清档案：全游戏删除
+    await store.save_profile(
+        store.UserGameProfile(
+            platform="qq",
+            user_id="10001",
+            game="maimai",
+            service="divingfish",
+            theme="prism_plus",
+        )
+    )
+    assert await store.delete_profiles("qq", "10001") == 2
+    assert await store.get_profile("qq", "10001", "chunithm") is None
+
+
+@pytest.mark.asyncio
+async def test_save_profile_from_binding_upsert(tmp_db):
+    """绑定行五字段 → 档案 upsert：建档与更新两态（BindingService 双写档案侧）。"""
+    store = tmp_db
+    binding = store.UserBinding(
+        platform="qq",
+        user_id="1",
+        service="lxns",
+        theme="circle",
+        lxns_friend_code=111,
+        net_sega_id="sega",
+        net_password="pw",
+    )
+    await store.save_binding(binding)
+    await store.save_profile_from_binding("qq", "1", "maimai", binding)
+    got = await store.get_profile("qq", "1", "maimai")
+    assert got is not None
+    assert (got.service, got.theme, got.lxns_friend_code, got.net_sega_id) == (
+        "lxns",
+        "circle",
+        111,
+        "sega",
+    )
+    # 二次调用走更新分支（不重复建行）
+    binding.service = "net"
+    await store.save_profile_from_binding("qq", "1", "maimai", binding)
+    profiles = [
+        p for p in (await store.get_profile("qq", "1", "maimai"),) if p is not None
+    ]
+    assert len(profiles) == 1
+    assert profiles[0].service == "net"

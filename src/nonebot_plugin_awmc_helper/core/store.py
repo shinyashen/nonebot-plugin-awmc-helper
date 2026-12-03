@@ -1,7 +1,9 @@
 """统一 SQLite 存储（localstore 数据目录 ``awmc.db``）。
 
 全部运行时数据集中在一个 SQLite 库：
-- ``user_binding``：用户绑定（platform + user_id → 查分器凭据/主题）；
+- ``user_binding``：用户绑定（platform + user_id → 站点级凭据/每游戏字段镜像）；
+- ``user_game_profile``：每游戏档案（D6 拆表：service/theme/好友码/NET 凭据
+  按游戏独立；站点级凭据留 user_binding，舞萌侧两表双写）；
 - ``group_switch``：群级开关的**显式覆盖**（部署级默认值走 .env 配置）；
 - ``local_alias``：本地别名（热更新进曲库别名索引）；
 - ``arcade`` 族：机厅 / 机厅别名 / 群订阅 / 人数变更流水；
@@ -105,6 +107,36 @@ class UserBinding(TableBase, table=True):
     # 默认舞萌；群内游戏级开关关闭时由解析层自动降级（core.games.registry），
     # 本列恒存用户显式选择
     active_game: str = Field(default=GAME_MAIMAI)
+    bound_at: NaiveDatetime = Field(default_factory=datetime.now)
+
+
+class UserGameProfile(TableBase, table=True):
+    """每游戏用户档案（D6 修正版，multigame-architecture §1.14）：service/
+    theme/lxns_friend_code/net_* 按游戏独立——双修玩家舞萌用 NET/水鱼、中二
+    用落雪是常态，共用一个 service 字段必然冲突；落雪好友码舞萌 ≠ 中二。
+
+    站点级凭据**不进本表**（落雪 OAuth token 链、水鱼 OAuth ref/sub/oauth
+    标志、divingfish_username、divingfish_import_token——账号级一次授权两
+    游戏通用，留 user_binding）。舞萌 profile 与 user_binding 同名五列由
+    BindingService 单点**双写**：本表是每游戏字段的权威读源（读路径镜像到
+    UserBinding 内存字段），user_binding 列保留供兄弟仓直读兼容（D13）。
+    """
+
+    __tablename__ = "user_game_profile"  # type: ignore[reportGeneralTypeIssues]
+
+    platform: str = Field(primary_key=True)
+    user_id: str = Field(primary_key=True)
+    game: str = Field(primary_key=True)  # maimai / chunithm（core.games.protocol）
+    service: str
+    """该游戏的默认查分器（舞萌 divingfish/lxns/net；中二 lxns/divingfish）。"""
+    theme: str
+    """该游戏的渲染主题（舞萌 prism_plus/circle；中二 mint，D17）。"""
+    lxns_friend_code: int | None = Field(default=None)
+    """落雪好友码（每游戏独立：OAuth token 响应 = 舞萌码；中二个人 API
+    ChuPlayer.friend_code = 中二码；中二侧仅 @代查他人的开发者 API 消费）。"""
+    net_sega_id: str | None = Field(default=None)
+    """日服 NET SEGA ID（仅舞萌，D6 修正版归 profile(maimai)）。"""
+    net_password: str | None = Field(default=None)
     bound_at: NaiveDatetime = Field(default_factory=datetime.now)
 
 
@@ -610,7 +642,7 @@ async def init_plugin_db(engine: AsyncEngine, metadata: MetaData) -> None:
 
 
 async def init_db() -> None:
-    """建表（幂等）+ 旧库补列。
+    """建表（幂等）+ 旧库补列 + 档案拆表回填。
 
     模型新增**简单列**（str/bool/int/float/时间，带常量默认或可空）由
     :func:`_migrate_columns` 的自动迁移覆盖，无需手工登记 DDL；回填/类型
@@ -618,6 +650,29 @@ async def init_db() -> None:
     """
     await init_plugin_db(get_engine(), SQLModel.metadata)
     await _migrate_columns()
+    await _backfill_game_profiles()
+
+
+async def _backfill_game_profiles() -> None:
+    """存量 user_binding → profile(maimai) 回填（D6 拆表迁移，幂等）。
+
+    ``INSERT OR IGNORE`` 按主键 ``(platform, user_id, game)`` 去重：首次
+    升级为每个绑定行建舞萌档案（五字段原值照抄），此后重复 init_db 不动
+    已有档案行（档案自此与绑定行各自演进，读路径以档案为权威）。新库
+    user_binding 为空时本语句零行写入，纯空转。
+    """
+    async with get_engine().begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT OR IGNORE INTO user_game_profile "
+                "(platform, user_id, game, service, theme, lxns_friend_code, "
+                " net_sega_id, net_password, bound_at) "
+                "SELECT platform, user_id, 'maimai', service, theme, "
+                "       lxns_friend_code, net_sega_id, net_password, "
+                "       CURRENT_TIMESTAMP "
+                "FROM user_binding"
+            )
+        )
 
 
 # SQLite 方言实例（列类型 → DDL 片段编译用；无状态，模块级复用）
@@ -841,6 +896,85 @@ async def delete_binding(platform: str, user_id: str) -> bool:
     return await _delete_row(
         UserBinding, UserBinding.platform == platform, UserBinding.user_id == user_id
     )
+
+
+# ---------------------------------------------------------------------------
+# 每游戏档案（D6 拆表）：CRUD 仅经 BindingService 消费（子插件禁止直读写库）
+# ---------------------------------------------------------------------------
+
+
+async def get_profile(platform: str, user_id: str, game: str) -> UserGameProfile | None:
+    async with session() as db:
+        return await _get_profile_in(db, platform, user_id, game)
+
+
+async def _get_profile_in(
+    db: AsyncSession, platform: str, user_id: str, game: str
+) -> UserGameProfile | None:
+    """会话内档案行读取（:func:`get_profile` 与档案 upsert 共用查询）。"""
+    return (
+        await db.exec(
+            select(UserGameProfile).where(
+                UserGameProfile.platform == platform,
+                UserGameProfile.user_id == user_id,
+                UserGameProfile.game == game,
+            )
+        )
+    ).first()
+
+
+async def save_profile(profile: UserGameProfile) -> None:
+    async with session() as db:
+        db.add(profile)
+        await db.commit()
+
+
+async def save_profile_from_binding(
+    platform: str, user_id: str, game: str, binding: UserBinding
+) -> None:
+    """绑定行五字段 → 档案行 upsert（BindingService 双写的档案侧）。
+
+    读-改-写非原子：同一用户并发写档案的窗口内后到者覆盖前到者，与绑定行
+    自身的并发语义一致（save_binding 同构），不额外加锁。
+    """
+    async with session() as db:
+        row = await _get_profile_in(db, platform, user_id, game)
+        if row is None:
+            row = UserGameProfile(
+                platform=platform,
+                user_id=user_id,
+                game=game,
+                service=binding.service,
+                theme=binding.theme,
+                lxns_friend_code=binding.lxns_friend_code,
+                net_sega_id=binding.net_sega_id,
+                net_password=binding.net_password,
+            )
+        else:
+            row.service = binding.service
+            row.theme = binding.theme
+            row.lxns_friend_code = binding.lxns_friend_code
+            row.net_sega_id = binding.net_sega_id
+            row.net_password = binding.net_password
+        db.add(row)
+        await db.commit()
+
+
+async def delete_profiles(platform: str, user_id: str) -> int:
+    """删除用户全部游戏档案（解绑），返回删除行数。"""
+    async with session() as db:
+        rows = (
+            await db.exec(
+                select(UserGameProfile).where(
+                    UserGameProfile.platform == platform,
+                    UserGameProfile.user_id == user_id,
+                )
+            )
+        ).all()
+        for row in rows:
+            await db.delete(row)
+        await db.commit()
+        return len(rows)
 
 
 async def get_group_switch(group_id: str, feature: str) -> bool | None:

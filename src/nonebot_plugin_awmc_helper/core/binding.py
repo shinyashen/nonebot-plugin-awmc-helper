@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from nonebot.adapters import Event
 
 from . import store
-from .store import UserBinding
+from .store import UserBinding, UserGameProfile
 from ..config import plugin_config
 
 # SERVICE_* 单一事实源在 constants.py（store 模型默认值也引用），此处
@@ -43,6 +43,26 @@ NET_UNSUPPORTED_HINT = "日服数据源（NET）暂不支持该指令，敬请�
 # user_id 可作 QQ 号的平台：qq 为 Hoshino 迁移数据的历史键；OneBot v11 是
 # uninfo 单平台适配器（Session.platform 恒为 None，适配器标识即平台语义）
 QQ_PLATFORMS = frozenset({"qq", "OneBot V11"})
+
+# 每游戏的档案默认值（D6 拆表：service/theme 按游戏独立记忆）：
+# service 取部署级默认（舞萌 awmc_default_provider、中二
+# awmc_chunithm_default_provider，中二主源即落雪）；theme 舞萌 prism_plus、
+# 中二 mint（D17）
+_GAME_PROFILE_DEFAULTS: "dict[str, tuple[str, str]]" = {
+    GAME_MAIMAI: (SERVICE_DIVINGFISH, "prism_plus"),
+    GAME_CHUNITHM: (SERVICE_LXNS, "mint"),
+}
+
+
+def _game_profile_defaults(game: str) -> tuple[str, str]:
+    """游戏 → (默认查分器, 默认主题)；未知游戏按舞萌档兜底（防御性）。"""
+    service = (
+        plugin_config.awmc_default_provider
+        if game == GAME_MAIMAI
+        else plugin_config.awmc_chunithm_default_provider
+    )
+    _, theme = _GAME_PROFILE_DEFAULTS.get(game, _GAME_PROFILE_DEFAULTS[GAME_MAIMAI])
+    return service, theme
 
 
 def session_keys(session: "Session") -> tuple[str, str]:
@@ -155,6 +175,94 @@ def SessionQueryBinding(unbound_hint: str | None = None):
 
     async def _get(session=UniSession(), event: "Event | None" = None):
         return await query_binding(session, event, unbound_hint=unbound_hint)
+
+    return Depends(_get)
+
+
+_UNBOUND_SELF_HINT_GAME: "dict[str, str]" = {
+    GAME_CHUNITHM: (
+        " 尚未绑定中二查分器，请先使用「绑定中二落雪」或「绑定水鱼」完成绑定"
+    )
+}
+"""非舞萌游戏的自身未绑定引导文案（按游戏键查，舞萌走 :data:`_UNBOUND_SELF_HINT`）。"""
+
+_UNBOUND_TARGET_HINT_GAME: "dict[str, str]" = {
+    GAME_CHUNITHM: "对方尚未绑定中二查分器，无法代查",
+}
+"""非舞萌游戏的代查目标未绑定文案（同上）。"""
+
+
+async def resolve_session_query_game(
+    session: "Session", event: "Event | None", game: str
+) -> "tuple[UserBinding | None, UserGameProfile | None, str | None]":
+    """多游戏代查目标解析（D11/§1.15：绑定行链路逐件复用 resolve_query，
+    只在其上叠 profile(game) 只读层——不另造解析层）。
+
+    返回 (绑定或 None, 该游戏档案或 None, at 目标)：
+    - 无 at：发送者绑定行与 profile(game) 均 ensure 建行；
+    - 有 at：目标绑定行与 profile 行**只读**（代查不给对方落库建行）；
+      目标无 profile 且 QQ 平台回退临时水鱼档案（凭 QQ 公开查，查询即弃
+      ——中二水鱼公开 query/player 零凭据，比舞萌更顺）；
+    - 目标无绑定行且非 QQ 平台：绑定与档案均 None，交门禁降级。
+    """
+    at_target = extract_at_target(event)
+    platform, sender_id = session_keys(session)
+    binding = await binding_service.resolve_query(platform, sender_id, at_target)
+    if binding is None:
+        return None, None, at_target
+    profile = await binding_service.resolve_profile(
+        binding, game, ensure=at_target is None
+    )
+    return binding, profile, at_target
+
+
+async def resolve_query_binding_game(
+    session: "Session",
+    event: "Event | None",
+    game: str,
+    *,
+    unbound_hint: str | None = None,
+) -> "tuple[UserBinding, UserGameProfile]":
+    """:func:`resolve_query_binding` 的多游戏形态：返回 (绑定, profile(game))。
+
+    凭据门禁按 profile(game) 判定（:meth:`BindingService.has_game_credentials`
+    ——中二落雪需站点级 token 或好友码、中二水鱼公开键零凭据）；提示文案按
+    游戏键取专项版本。「对方未绑定」提示仅在非 QQ 平台或公开键不可得时出现
+    （QQ 平台临时水鱼档案凭 QQ 可查，不在门禁拦截，对齐舞萌口径）。
+    """
+    binding, profile, at_target = await resolve_session_query_game(session, event, game)
+    if binding is not None and binding_service.has_game_credentials(
+        binding, profile, game
+    ):
+        assert profile is not None  # 门禁通过必带档案（临时档案亦算）
+        return binding, profile
+    from nonebot_plugin_alconna.uniseg import UniMessage
+
+    if at_target is not None:
+        default_target_hint = _UNBOUND_TARGET_HINT_GAME.get(
+            game, "对方尚未绑定查分器，无法代查"
+        )
+        await UniMessage.text(f" {unbound_hint or default_target_hint}").finish(
+            at_sender=True
+        )
+    await UniMessage.text(_UNBOUND_SELF_HINT_GAME.get(game, _UNBOUND_SELF_HINT)).finish(
+        at_sender=True
+    )
+
+
+def SessionGameQueryBinding(game: str, unbound_hint: str | None = None):
+    """handler DI 依赖工厂：多游戏会话查询绑定（:func:`resolve_query_binding_game`
+    的 Depends 形态），返回 ``(binding, profile)`` 元组——中二查询指令
+    （C2 b50 等）用它；舞萌侧维持 :class:`SessionQueryBinding` 零改动（D16）。
+    """
+
+    from nonebot.params import Depends
+    from nonebot_plugin_uninfo import UniSession
+
+    async def _get(session=UniSession(), event: "Event | None" = None):
+        return await resolve_query_binding_game(
+            session, event, game, unbound_hint=unbound_hint
+        )
 
     return Depends(_get)
 
@@ -373,7 +481,44 @@ class BindingService:
         return self._lxns_refresh_locks.setdefault((platform, user_id), asyncio.Lock())
 
     async def get(self, platform: str, user_id: str) -> UserBinding | None:
-        return await store.get_binding(platform, user_id)
+        binding = await store.get_binding(platform, user_id)
+        await self._overlay_maimai_profile(binding)
+        return binding
+
+    async def _overlay_maimai_profile(self, binding: UserBinding | None) -> None:
+        """舞萌档案镜像到绑定行内存字段（D6 拆表读路径，D13 零破坏）。
+
+        profile(maimai) 是 service/theme/好友码/NET 凭据五个每游戏字段的
+        **权威读源**；存在即覆盖到 UserBinding 内存字段——存量
+        ``binding.service`` 等消费点零改动（兄弟仓经 require 消费的公开
+        函数同样读到镜像后的值）。站点级凭据（落雪 token 链、水鱼 OAuth/
+        Import-Token/用户名）本就存 user_binding，不受拆表影响。
+        """
+        if binding is None:
+            return
+        profile = await store.get_profile(
+            binding.platform, binding.user_id, GAME_MAIMAI
+        )
+        if profile is not None:
+            binding.service = profile.service
+            binding.theme = profile.theme
+            binding.lxns_friend_code = profile.lxns_friend_code
+            binding.net_sega_id = profile.net_sega_id
+            binding.net_password = profile.net_password
+
+    async def _save(self, binding: UserBinding) -> None:
+        """绑定行保存 + 舞萌档案镜像**双写**（D6/D13）。
+
+        BindingService 内部保存单点：user_binding 行承载站点级凭据并保留
+        五字段列（兄弟仓直读兼容），profile(maimai) 同步五字段（档案为读
+        路径权威）。二者由本方法原子序维护——先写行后写档案，档案失败时
+        行已落（下次写路径会再对齐，读路径以档案为准的窗口极短且仅影响
+        偏好字段，无凭据丢失风险）。
+        """
+        await store.save_binding(binding)
+        await store.save_profile_from_binding(
+            binding.platform, binding.user_id, GAME_MAIMAI, binding
+        )
 
     async def ensure(self, platform: str, user_id: str) -> UserBinding:
         """取绑定；不存在则以部署默认查分器自动创建（对齐原版 auto_create）。
@@ -381,8 +526,9 @@ class BindingService:
         并发首绑定双 INSERT 竞态：两协程同时 miss 后各自 INSERT，后 commit 方
         撞主键唯一约束——捕 IntegrityError 重读返回既有行（两方装配内容一致，
         均为部署默认查分器）；重读仍无行则原样上抛（非竞态异常不吞）。
+        首建行经 :meth:`_save` 同步落 profile(maimai) 默认档案（D6）。
         """
-        binding = await store.get_binding(platform, user_id)
+        binding = await self.get(platform, user_id)
         if binding is None:
             binding = UserBinding(
                 platform=platform,
@@ -390,15 +536,17 @@ class BindingService:
                 service=plugin_config.awmc_default_provider,
             )
             try:
-                await store.save_binding(binding)
+                await self._save(binding)
             except IntegrityError:
-                binding = await store.get_binding(platform, user_id)
+                binding = await self.get(platform, user_id)
                 if binding is None:
                     raise
         return binding
 
     async def unbind(self, platform: str, user_id: str) -> bool:
-        return await store.delete_binding(platform, user_id)
+        deleted = await store.delete_binding(platform, user_id)
+        await store.delete_profiles(platform, user_id)
+        return deleted
 
     async def set_service(self, binding: UserBinding, service: str) -> None:
         """切换查分器：目标数据源未配置凭据时拒绝。"""
@@ -409,13 +557,13 @@ class BindingService:
         if service == SERVICE_NET and not binding.net_sega_id:
             raise BindingError("尚未绑定日服 NET，无法切换数据源")
         binding.service = service
-        await store.save_binding(binding)
+        await self._save(binding)
 
     async def set_theme(self, binding: UserBinding, theme: str) -> None:
         if theme not in THEMES:
             raise BindingError("主题参数错误：0 = prism_plus，1 = circle")
         binding.theme = theme
-        await store.save_binding(binding)
+        await self._save(binding)
 
     async def set_active_game(self, binding: UserBinding, game: str) -> None:
         """切换当前游戏（多游戏框架 C1，D4）：个人偏好，群级开关关闭时由
@@ -427,7 +575,124 @@ class BindingService:
         if game not in (GAME_MAIMAI, GAME_CHUNITHM):
             raise BindingError("游戏参数错误：0 = 舞萌，1 = 中二")
         binding.active_game = game
-        await store.save_binding(binding)
+        await self._save(binding)
+
+    # ------------------------------------------------------------------
+    # 每游戏档案（D6 拆表）：中二等非舞萌游戏的 service/theme/好友码读写
+    # （舞萌侧经 _save 双写镜像，见上）
+    # ------------------------------------------------------------------
+
+    async def resolve_profile(
+        self, binding: UserBinding, game: str, *, ensure: bool = False
+    ) -> UserGameProfile | None:
+        """绑定行 → 该游戏档案行。
+
+        ``ensure=True``（发送者路径）无行则按游戏默认值建行落库；
+        ``ensure=False``（@ 代查目标路径，只读不建行）无行时 QQ 平台回退
+        **临时水鱼档案**（凭 QQ 公开查询零凭据，查询即弃不落库，对齐
+        resolve_query 的临时绑定口径）；其余返回 None 由调用方降级。
+        """
+        profile = await store.get_profile(binding.platform, binding.user_id, game)
+        if profile is not None:
+            return profile
+        if ensure:
+            return await self.create_profile(binding.platform, binding.user_id, game)
+        if game != GAME_MAIMAI and binding.platform in QQ_PLATFORMS:
+            _, theme = _game_profile_defaults(game)
+            return UserGameProfile(
+                platform=binding.platform,
+                user_id=binding.user_id,
+                game=game,
+                service=SERVICE_DIVINGFISH,
+                theme=theme,
+            )
+        return None
+
+    async def create_profile(
+        self, platform: str, user_id: str, game: str
+    ) -> UserGameProfile:
+        """按游戏默认值建档并落库（舞萌档默认 service 取部署默认查分器）。"""
+        service, theme = _game_profile_defaults(game)
+        profile = UserGameProfile(
+            platform=platform,
+            user_id=user_id,
+            game=game,
+            service=service,
+            theme=theme,
+        )
+        await store.save_profile(profile)
+        return profile
+
+    async def profile_of(self, binding: UserBinding, game: str) -> UserGameProfile:
+        """:meth:`resolve_profile` 的恒建档形态（发送者侧查询装配用）。"""
+        profile = await self.resolve_profile(binding, game, ensure=True)
+        assert profile is not None  # ensure=True 恒返回行
+        return profile
+
+    async def set_game_service(self, profile: UserGameProfile, service: str) -> None:
+        """切换该游戏的默认查分器（中二态「数据源」指令落点）。
+
+        目标源未配置该游戏凭据时拒绝：中二落雪需站点级 lxns token（OAuth）
+        或中二好友码（开发者 API）；中二水鱼公开键 QQ 平台恒可用、非 QQ
+        平台需已绑水鱼用户名。
+        """
+        if profile.game == GAME_CHUNITHM:
+            binding = await store.get_binding(profile.platform, profile.user_id)
+            if service == SERVICE_LXNS and not (
+                binding and (binding.lxns_token or profile.lxns_friend_code)
+            ):
+                raise BindingError(
+                    "尚未绑定中二落雪，无法切换数据源（先发送「绑定中二落雪」）"
+                )
+            if (
+                service == SERVICE_DIVINGFISH
+                and binding is not None
+                and not (self.qq_of(binding) is not None or binding.divingfish_username)
+            ):
+                raise BindingError(
+                    "水鱼中二公开查询需要 QQ 号或水鱼用户名，无法切换数据源"
+                )
+        profile.service = service
+        await store.save_profile(profile)
+
+    async def set_game_theme(self, profile: UserGameProfile, theme: str) -> None:
+        """切换该游戏的渲染主题（中二态「主题」指令落点，D17 按游戏独立）。"""
+        from ..constants import CHU_THEMES
+
+        if profile.game == GAME_CHUNITHM and theme not in CHU_THEMES:
+            raise BindingError(
+                f"主题参数错误：当前中二可用主题：{'、'.join(CHU_THEMES)}"
+            )
+        profile.theme = theme
+        await store.save_profile(profile)
+
+    async def bind_chunithm_friend_code(
+        self, profile: UserGameProfile, friend_code: int
+    ) -> None:
+        """录入中二落雪好友码（OAuth 自动链路或 fallback 手动档落点）。"""
+        profile.lxns_friend_code = friend_code
+        await store.save_profile(profile)
+
+    def has_game_credentials(
+        self, binding: UserBinding, profile: UserGameProfile | None, game: str
+    ) -> bool:
+        """该游戏当前数据源是否已有可用凭据（查询入口门禁，按 profile(game)
+        判定——中二与舞萌的凭据语义差异收口点，§1.15 差异①）。
+
+        中二落雪：站点级 OAuth token（个人 API Bearer）**或** 中二好友码
+        （开发者 API，@ 代查他人唯一路径）；
+        中二水鱼：公开键零凭据——QQ 平台 user_id 即公开键，非 QQ 平台需
+        已绑水鱼用户名（与舞萌「仅 QQ 可公开查」同构）。
+        """
+        if game == GAME_MAIMAI:
+            return self.has_usable_credentials(binding)
+        if profile is None:
+            return False
+        if profile.service == SERVICE_LXNS:
+            return bool(binding.lxns_token or profile.lxns_friend_code)
+        if profile.service == SERVICE_DIVINGFISH:
+            return bool(self.qq_of(binding) is not None or binding.divingfish_username)
+        return False
 
     def qq_of(self, binding: UserBinding) -> int | None:
         """QQ 号（头像回退等展示用途）：仅 QQ 系平台的 user_id 可作 QQ 号。"""
@@ -678,7 +943,7 @@ class BindingService:
                 binding.lxns_refresh_token = token.refresh_token
             if token.friend_code:
                 binding.lxns_friend_code = token.friend_code
-            await store.save_binding(binding)
+            await self._save(binding)
             self._lxns_refresh_at[(binding.platform, binding.user_id)] = (
                 time.monotonic()
             )
@@ -728,12 +993,12 @@ class BindingService:
         self._freeze_divingfish_ref(binding)
         binding.service = SERVICE_DIVINGFISH
         binding.divingfish_username = username
-        await store.save_binding(binding)
+        await self._save(binding)
 
     async def bind_divingfish_token(self, binding: UserBinding, token: str) -> None:
         binding.service = SERVICE_DIVINGFISH
         binding.divingfish_import_token = token
-        await store.save_binding(binding)
+        await self._save(binding)
 
     async def bind_divingfish_oauth(
         self, binding: UserBinding, sub: str | None = None
@@ -754,7 +1019,7 @@ class BindingService:
         binding.divingfish_oauth = True
         if sub is not None:
             binding.divingfish_sub = sub
-        await store.save_binding(binding)
+        await self._save(binding)
 
     async def learn_divingfish_username(
         self, binding: UserBinding, username: str
@@ -771,7 +1036,7 @@ class BindingService:
             return False
         self._freeze_divingfish_ref(binding)
         binding.divingfish_username = username
-        await store.save_binding(binding)
+        await self._save(binding)
         logger.info(
             f"水鱼公开查询用户名已同步为授权账号「{username}」"
             f"（{binding.platform}:{binding.user_id}）"
@@ -828,7 +1093,7 @@ class BindingService:
             # 有效，自动续期（refresh_lxns）全靠它（2026-09-26
             # 修复：此前 OAuth 绑定路径从未落库，导致绑定 15 分钟后必失效）
             binding.lxns_refresh_token = refresh_token
-        await store.save_binding(binding)
+        await self._save(binding)
 
     async def bind_net(
         self, binding: UserBinding, *, sega_id: str, password: str
@@ -838,7 +1103,7 @@ class BindingService:
         binding.service = SERVICE_NET
         binding.net_sega_id = sega_id
         binding.net_password = password
-        await store.save_binding(binding)
+        await self._save(binding)
 
 
 binding_service = BindingService()
