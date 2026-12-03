@@ -53,6 +53,7 @@ from .client import (
     divingfish_provider,
     divingfish_public_provider,
 )
+from .games.protocol import GAME_MAIMAI
 from .plates import PlatesView, build_local_plates
 from .songdb import Scope
 from .binding import (
@@ -407,6 +408,9 @@ class SourceBase:
     zh_name: ClassVar[str] = ""
     # 拦截文案用全名 / 帮助标注用短名（如「日服数据源（NET）」/「日服 NET」）
     short_zh: ClassVar[str] = ""
+    # 所属游戏（D5 二维注册：注册表键 = (game, key)；本期仅舞萌三源，
+    # 中二查分源随 C2 落位）
+    game: ClassVar[str] = GAME_MAIMAI
     view: ClassVar[Scope] = "cn"
     capabilities: ClassVar[frozenset[Capability]] = frozenset()
 
@@ -818,15 +822,36 @@ class NetSource(SourceBase):
         return net_score_service.player_of(binding)
 
 
-SOURCES: dict[str, SourceBase] = {
-    s.key: s for s in (DivingFishSource(), LxnsSource(), NetSource())
+SOURCES: dict[tuple[str, str], SourceBase] = {
+    (s.game, s.key): s for s in (DivingFishSource(), LxnsSource(), NetSource())
 }
-"""数据源适配器注册表（进程单例；key 与 core.binding 的 SERVICE_* 一致）。"""
+"""数据源适配器注册表（进程单例）：键 = ``(game, service)`` 二维（D5）——
+每个游戏独立记住用户默认数据源是常态前提（双修玩家舞萌用 NET/水鱼、中二
+用落雪，共用一个 service 字段必然冲突）。game 维度与 core.games.protocol
+的 ``GAME_*`` 同值；``service`` 维度与 core.binding 的 SERVICE_* 一致。
+本期仅舞萌三源，中二源随 C2 落位（注册一行即接入全部门禁/文案派生）。"""
 
 
 def source_of(service: str) -> SourceBase:
-    """service 键 → 适配器；未知键回落水鱼（与 binding_service.provider 同口径）。"""
-    return SOURCES.get(service) or SOURCES[SERVICE_DIVINGFISH]
+    """service 键 → 舞萌面适配器（D13 兼容层：签名与语义不变）。
+
+    未知键回落水鱼（与 binding_service.provider 同口径）。兄弟仓
+    score-updater 与第三方经 require 消费本函数，勿改签名；跨游戏查表走
+    :func:`source_for`。
+    """
+    return SOURCES.get((GAME_MAIMAI, service)) or SOURCES[
+        (GAME_MAIMAI, SERVICE_DIVINGFISH)
+    ]
+
+
+def source_for(game: str, service: str) -> "SourceBase | None":
+    """(game, service) 二维查表（D5 新面）；该游戏下无此 service 返回 None。
+
+    C2 中二查分源（落雪/水鱼 chunithm）经本函数接入；调用方按 None 自行
+    收口「该游戏未绑定此源」文案，不做跨游戏回落（跨游戏回落是绑定层的
+    语义，不是注册表的）。
+    """
+    return SOURCES.get((game, service))
 
 
 def command_hints(service: str) -> str:

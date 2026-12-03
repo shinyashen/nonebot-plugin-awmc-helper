@@ -58,20 +58,29 @@ def test_capabilities_match_overridden_methods():
 
 
 def test_registry_shape():
-    """三源注册齐全，key/视图与 SERVICE_* 对应。"""
+    """三源注册齐全，(game, service) 二维键（D5）与 SERVICE_* 对应；
+    source_of 兼容层保签名（D13）走舞萌面。"""
     from nonebot_plugin_awmc_helper.core.binding import (
         SERVICE_NET,
         SERVICE_LXNS,
         SERVICE_DIVINGFISH,
     )
-    from nonebot_plugin_awmc_helper.core.sources import SOURCES, source_of
+    from nonebot_plugin_awmc_helper.core.sources import SOURCES, source_for, source_of
 
-    assert set(SOURCES) == {SERVICE_DIVINGFISH, SERVICE_LXNS, SERVICE_NET}
+    assert set(SOURCES) == {
+        ("maimai", SERVICE_DIVINGFISH),
+        ("maimai", SERVICE_LXNS),
+        ("maimai", SERVICE_NET),
+    }
     assert source_of(SERVICE_NET).view == "jp"
     assert source_of(SERVICE_LXNS).view == "cn"
     assert source_of(SERVICE_DIVINGFISH).view == "cn"
     # 未知键回落水鱼（与 binding_service.provider 同口径）
     assert source_of("??").key == SERVICE_DIVINGFISH
+    # 二维查表：中二面本期无源（None 交调用方收口）；未知 game 同样 None
+    assert source_for("chunithm", SERVICE_LXNS) is None
+    assert source_for("??", SERVICE_DIVINGFISH) is None
+    assert source_for("maimai", SERVICE_NET) is source_of(SERVICE_NET)
 
 
 def test_capability_matrix():
