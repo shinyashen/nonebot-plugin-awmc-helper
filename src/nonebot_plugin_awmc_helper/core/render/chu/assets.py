@@ -13,6 +13,7 @@
 """
 
 import asyncio
+from io import BytesIO
 from pathlib import Path
 
 import httpx
@@ -26,6 +27,9 @@ from ...games.chunithm.fusion import ChuSongData
 
 JACKET_URL = "https://assets2.lxns.net/chunithm/jacket/{}.png"
 """落雪中二曲绘 CDN（免鉴权；频控 → 必须本地缓存）。CN 曲覆盖，JP-only 大概率 404。"""
+
+COLLECTION_URL = "https://assets2.lxns.net/chunithm/{kind}/{item_id}.png"
+"""落雪中二收藏品 CDN（character / plate / icon / trophy；免鉴权，频控必缓存）。"""
 
 OTOGE_JACKET_URL = (
     "https://raw.githubusercontent.com/zvuc/otoge-db/main/chunithm/jacket/{}"
@@ -169,3 +173,112 @@ def version_logo_image(
         return None
     path = Path(plugin_config.awmc_static_path) / "chu" / "version" / f"{nn:02d}.png"
     return Image.open(path).convert("RGBA") if path.exists() else None
+
+
+# ---------------------------------------------------------------------------
+# 收藏品（角色/名牌）本地缓存 + 批量曲绘预热 + QQ 头像回退（C2 b50 名片用）
+# ---------------------------------------------------------------------------
+
+_collection_locks: "dict[tuple[str, int], asyncio.Lock]" = {}
+
+
+def collection_path(kind: str, item_id: int) -> Path:
+    """落雪中二收藏品缓存路径（localstore 数据区 ``chu_collections/<kind>/``）。"""
+    return (
+        get_data_dir("nonebot_plugin_awmc_helper")
+        / "chu_collections"
+        / kind
+        / f"{item_id}.png"
+    )
+
+
+async def ensure_collection(
+    kind: str, item_id: int, *, client: "httpx.AsyncClient | None" = None
+) -> Path:
+    """确保收藏品 PNG（character / plate 等）落盘；best-effort 不外抛。"""
+    path = collection_path(kind, item_id)
+    if path.exists():
+        return path
+    if not plugin_config.awmc_assets_online:
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = _collection_locks.setdefault((kind, item_id), asyncio.Lock())
+    async with lock:
+        if path.exists():
+            return path
+        url = COLLECTION_URL.format(kind=kind, item_id=item_id)
+        try:
+            http = client or httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10, read=20, write=10, pool=10)
+            )
+            try:
+                resp = await http.get(url)
+                resp.raise_for_status()
+                path.write_bytes(resp.content)
+            finally:
+                if client is None:
+                    await http.aclose()
+        except Exception as e:
+            logger.debug(f"中二收藏品下载失败（{kind}/{item_id}）：{e}")
+    return path
+
+
+def collection_image(kind: str, item_id: int) -> "Image.Image | None":
+    """同步读收藏品缓存图；缺失返回 None。"""
+    path = collection_path(kind, item_id)
+    if not path.exists():
+        return None
+    try:
+        return Image.open(path).convert("RGBA")
+    except Exception:
+        return None
+
+
+async def ensure_jackets(
+    items: "list[tuple[int, str | None]]", *, concurrency: int = 8
+) -> None:
+    """并发有界预热一批曲绘（b50 最多 50 张，共享单 client 防频控风暴）。"""
+    unique = list(dict.fromkeys(items))
+    missing = [(sid, img) for sid, img in unique if not jacket_path(sid).exists()]
+    if not missing:
+        return
+    sem = asyncio.Semaphore(concurrency)
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=10, read=20, write=10, pool=10)
+    ) as client:
+
+        async def _one(sid: int, img_hash: "str | None") -> None:
+            async with sem:
+                await ensure_jacket(sid, image_hash=img_hash, client=client)
+
+        await asyncio.gather(*(_one(sid, img) for sid, img in missing))
+
+
+async def fetch_qq_avatar(qqid: int) -> "Image.Image | None":
+    """QQ 头像（无落雪装备角色时的回退——对齐舞萌 best50._qq_avatar 走智能代理）。"""
+    if not plugin_config.awmc_assets_online:
+        return None
+    try:
+        from ...http import create_smart_client
+
+        async with create_smart_client(timeout=10) as client:
+            resp = await client.get(
+                "https://q1.qlogo.cn/g",
+                params={"b": "qq", "nk": str(qqid), "s": 100},
+            )
+            resp.raise_for_status()
+            return Image.open(BytesIO(resp.content)).convert("RGBA")
+    except Exception as e:
+        logger.debug(f"中二 b50：QQ 头像获取失败（{e}）")
+        return None
+
+
+def default_character_image(theme: str = "mint") -> Image.Image:
+    """默认角色头像兜底：优先主题包薄荷小企鹅 ``chara_right.png``，缺失纯色占位。"""
+    from .kit import theme_img_optional
+
+    for name in ("character_default_128.png", "chara_right.png", "jacket_default.png"):
+        im = theme_img_optional(name, theme)
+        if im is not None:
+            return im
+    return Image.new("RGBA", (128, 128), (158, 224, 214, 255))

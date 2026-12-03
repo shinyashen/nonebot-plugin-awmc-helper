@@ -70,3 +70,100 @@ async def test_chu_song_list_smoke(chu_assets_ready, tmp_path):
     data = out.read_bytes()
     assert data[:4] == b"\x89PNG"
     assert len(data) > 100_000
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_chu_b50_smoke(chu_assets_ready, monkeypatch):
+    """中二 b50 卡渲染冒烟：落雪满配名片（称号/段位/OP）与水鱼精简名片
+    （无收藏品）双路径。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.config import plugin_config
+    from nonebot_plugin_awmc_helper.core.sources import ChuB50Result
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.core.render.chu.b50 import chu_b50_bytes
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import (
+        ChuRankType,
+        ChuFullComboType,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import (
+        ChuBests,
+        ChuScore,
+        ChuPlayer,
+        ChuCollection,
+        ChuClassEmblem,
+    )
+
+    monkeypatch.setattr(plugin_config, "awmc_assets_online", False)
+
+    async def _no_net(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(chu_assets, "ensure_jackets", _no_net)
+
+    catalog = chu_fixtures.make_chu_catalog()
+    sample_b30 = [
+        ChuScore(
+            id=3,
+            level_index=i % 5,
+            score=1009500 - i * 100,
+            rating=17.15 - i * 0.05,
+            song_name="B.B.K.K.B.K.K.",
+            level="14+",
+            full_combo=(
+                ChuFullComboType.AJC
+                if i % 3 == 0
+                else (ChuFullComboType.AJ if i % 3 == 1 else ChuFullComboType.FC)
+            ),
+            rank=ChuRankType.SSSP if i < 15 else ChuRankType.SSS,
+        )
+        for i in range(30)
+    ]
+    sample_n20 = [
+        ChuScore(
+            id=2816,
+            level_index=3 if i % 2 == 0 else 2,
+            score=1008800 - i * 150,
+            rating=16.50 - i * 0.04,
+            song_name="RE Aoharu",
+            level="13",
+            full_combo=ChuFullComboType.AJ if i % 2 == 0 else None,
+            rank=ChuRankType.SSS,
+        )
+        for i in range(20)
+    ]
+    bests = ChuBests(bests=sample_b30, new_bests=sample_n20)
+
+    # 1) 落雪满配名片
+    lx_res = ChuB50Result(
+        bests=bests,
+        rating=16.92,
+        player=ChuPlayer(
+            name="ｓｈｉｎｙａ☆",
+            rating=16.92,
+            friend_code=1122334455667,
+            level=99,
+            class_emblem=ChuClassEmblem(base=6, medal=6),
+            over_power=128450.0,
+            over_power_progress=96.42,
+            trophy=ChuCollection(id=1, name="CHUNITHM X-VERSE", color="rainbow"),
+        ),
+        player_name="ｓｈｉｎｙａ☆",
+    )
+    png_lx = await chu_b50_bytes(lx_res, catalog=catalog, service="lxns", theme="mint")
+    assert png_lx[:4] == b"\x89PNG"
+    assert len(png_lx) > 150_000
+
+    # 2) 水鱼精简名片（player=None，不满格 b30/n20）
+    df_res = ChuB50Result(
+        bests=ChuBests(bests=sample_b30[:5], new_bests=sample_n20[:3]),
+        rating=12.45,
+        player=None,
+        player_name="DivingFishChu",
+    )
+    png_df = await chu_b50_bytes(
+        df_res, catalog=catalog, service="divingfish", theme="mint"
+    )
+    assert png_df[:4] == b"\x89PNG"
+    assert len(png_df) > 150_000

@@ -491,3 +491,37 @@ def soft_we_texture(w: int, h: int, theme: str = DEFAULT_CHU_THEME) -> Image.Ima
     rgb = ImageEnhance.Brightness(rgb).enhance(1.12)
     rgb = Image.blend(rgb, Image.new("RGB", (w, h), (255, 255, 255)), 0.08)
     return rgb.convert("RGBA")
+
+
+def ink_x_shift(font: ImageFont.FreeTypeFont, text: str, anchor: str = "lm") -> float:
+    """计算文本「墨迹对齐」所需的 x 平移量（去除字形两侧 side bearing 空白）。
+
+    spec §1.3 固化规范：数字 ``1`` 两侧留有明显空白，按 advance 锚点对齐时首列
+    墨迹会被挤偏。本函数经 ``font.getmask2`` 测出实际着墨区间，按 anchor 语义
+    换算整体平移（分数内部字距不变）；**行卡定数→Ra 行例外，保持 advance 对齐**。
+    """
+    mask, offset = font.getmask2(text, anchor=anchor)
+    mbb = mask.getbbox()
+    if mbb is None:
+        return 0.0
+    left = offset[0] + mbb[0]
+    right = offset[0] + mbb[2]
+    h = anchor[0]
+    if h == "l":
+        return float(-left)
+    if h == "r":
+        return float(-right)
+    if h == "m":
+        return float(-(left + right) / 2.0)
+    return 0.0
+
+
+def tint_white_sprite(im: Image.Image, rgb: "tuple[int, int, int]") -> Image.Image:
+    """将白色前景的官方位图精灵染成指定 RGB（保留原 alpha 与亮度轮廓）。"""
+    rgba = im.convert("RGBA")
+    r, g, b, a = rgba.split()
+    lum = Image.merge("RGB", (r, g, b)).convert("L")
+    tr = lum.point(lambda v: int(v * rgb[0] / 255))
+    tg = lum.point(lambda v: int(v * rgb[1] / 255))
+    tb = lum.point(lambda v: int(v * rgb[2] / 255))
+    return Image.merge("RGBA", (tr, tg, tb, a))
