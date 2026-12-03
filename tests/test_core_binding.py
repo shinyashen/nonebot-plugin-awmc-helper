@@ -501,3 +501,104 @@ async def test_sync_divingfish_profile(db, monkeypatch):
     outcome["profile"] = {"username": None}
     sync = await binding_service.sync_divingfish_profile(got, "tok-6")
     assert sync.status == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_resolve_session_query_game_dual_game(db):
+    """多游戏 @代查目标解析（D11 / §1.15）：
+    - 无 at：发送者建绑定行与 profile(chunithm)；
+    - 有 at 且目标无行（QQ 平台）：只读不建行，回落临时水鱼档案（凭 QQ 公开查）；
+    - 有 at 且目标仅绑舞萌无中二档案（QQ 平台）：只读不建中二档案，回落临时水鱼档案；
+    - 有 at 且目标有中二落雪好友码：返回目标真实档案，凭据门禁通过；
+    - 非 QQ 平台无行或无中二落雪凭据：凭据门禁不通过。
+    """
+    from types import SimpleNamespace
+
+    from nonebot_plugin_uninfo import User, Scene, Session, SceneType
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.binding import (
+        SERVICE_LXNS,
+        SERVICE_DIVINGFISH,
+        binding_service,
+        resolve_session_query_game,
+    )
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+
+    def _qq_sess(uid: str) -> Session:
+        return Session(
+            self_id="bot",
+            adapter="OneBot V11",
+            scope="QQClient",
+            scene=Scene(id="g1", type=SceneType.GROUP),
+            user=User(id=uid),
+        )
+
+    def _at_event(target_qq: str):
+        return SimpleNamespace(
+            message=Message([MessageSegment.text("b50 "), MessageSegment.at(target_qq)])
+        )
+
+    # 1) 无 at：发送者自动建行与 profile(chunithm)
+    b_self, p_self, at_self = await resolve_session_query_game(
+        _qq_sess("91001"), None, GAME_CHUNITHM
+    )
+    assert at_self is None
+    assert b_self is not None
+    assert p_self is not None
+    assert p_self.service == SERVICE_LXNS
+    assert not binding_service.has_game_credentials(b_self, p_self, GAME_CHUNITHM)
+
+    # 2) @ 未绑定 QQ 用户：不落库建行，回退临时水鱼档案，门禁放行
+    b_tmp, p_tmp, at_tmp = await resolve_session_query_game(
+        _qq_sess("91001"), _at_event("91002"), GAME_CHUNITHM
+    )
+    assert at_tmp == "91002"
+    assert b_tmp is not None
+    assert p_tmp is not None
+    assert p_tmp.service == SERVICE_DIVINGFISH
+    assert binding_service.has_game_credentials(b_tmp, p_tmp, GAME_CHUNITHM)
+    assert await store.get_binding("OneBot V11", "91002") is None
+    assert await store.get_profile("OneBot V11", "91002", GAME_CHUNITHM) is None
+
+    # 3) @ 仅绑舞萌（无中二档案）的 QQ 用户：只读不建中二档案，回退临时水鱼档案
+    await binding_service.ensure("OneBot V11", "91003")
+    b_mai_only, p_mai_only, _ = await resolve_session_query_game(
+        _qq_sess("91001"), _at_event("91003"), GAME_CHUNITHM
+    )
+    assert b_mai_only is not None
+    assert p_mai_only is not None
+    assert p_mai_only.service == SERVICE_DIVINGFISH
+    assert binding_service.has_game_credentials(b_mai_only, p_mai_only, GAME_CHUNITHM)
+    assert await store.get_profile("OneBot V11", "91003", GAME_CHUNITHM) is None
+
+    # 4) @ 已有中二落雪好友码的目标：返回目标真实档案，门禁放行
+    b_fc = await binding_service.ensure("OneBot V11", "91004")
+    p_fc = await binding_service.profile_of(b_fc, GAME_CHUNITHM)
+    await binding_service.bind_chunithm_friend_code(p_fc, 1234567890123)
+    b_got, p_got, _ = await resolve_session_query_game(
+        _qq_sess("91001"), _at_event("91004"), GAME_CHUNITHM
+    )
+    assert b_got is not None
+    assert p_got is not None
+    assert (p_got.service, p_got.lxns_friend_code) == (SERVICE_LXNS, 1234567890123)
+    assert binding_service.has_game_credentials(b_got, p_got, GAME_CHUNITHM)
+
+    # 5) 非 QQ 平台 @ 未绑定目标：返回 None，门禁拒绝
+    discord_sess = Session(
+        self_id="bot",
+        adapter="Discord",
+        scope="Discord",
+        scene=Scene(id="c1", type=SceneType.GROUP),
+        user=User(id="u1"),
+    )
+    b_none, p_none, at_d = await resolve_session_query_game(
+        discord_sess, _at_event("u2"), GAME_CHUNITHM
+    )
+    assert at_d == "u2"
+    assert b_none is None
+    assert p_none is None
+    assert not binding_service.has_game_credentials(
+        store.UserBinding(platform="Discord", user_id="u2"), p_none, GAME_CHUNITHM
+    )

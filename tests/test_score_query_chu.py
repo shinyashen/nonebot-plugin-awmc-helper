@@ -1,0 +1,343 @@
+"""score_query 中二节奏双游戏分派与 @代查端到端测试（D11 / D16 / Q70）。
+
+单列 ``test_score_query_chu.py`` 遵循 D16 体量约定（``test_score_query.py``
+已 1900+ 行），覆盖：
+- 中二态 ``b50`` 走落雪个人 API + 渲染薄荷卡；
+- 中二态 ``b50 <水鱼用户名>`` 公开代查跳过绑定建行；
+- ``@代查`` 以发起人游戏为准（D11）：发起人中二态 @ 舞萌未建中二档目标 →
+  不给目标建行、回退临时水鱼中二公开查、绝不跨游戏返回舞萌卡；
+- ``@代查`` 目标仅有中二落雪好友码 → 走开发者 API；
+- 显式前缀 ``chu b50`` 舞萌态单次穿透、群关中二静默（D3/D9）；
+- ``中二50`` 字面语义分派（Q70）：舞萌态由 CHU_GATE 静默让给 combo50、
+  中二态出中二 b50 卡。
+"""
+
+import base64
+
+import respx
+import pytest
+from fake import fake_group_message_event_v11
+from nonebug import App
+from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+_FAKE_PNG = b"\x89PNG\r\n\x1a\nchu-b50-fake"
+
+_LX_PLAYER = {
+    "name": "ChuLxPlayer",
+    "rating": 16.88,
+    "friend_code": 1234567890123,
+    "level": 80,
+    "class_emblem": {"base": 5, "medal": 5},
+    "over_power": 90000.0,
+    "over_power_progress": 75.0,
+}
+
+_LX_BESTS = {
+    "bests": [
+        {
+            "id": 3,
+            "song_name": "B.B.K.K.B.K.K.",
+            "level": "14+",
+            "level_index": 3,
+            "score": 1009500,
+            "rating": 16.85,
+            "full_combo": "alljustice",
+            "rank": "sssp",
+        }
+    ],
+    "selections": [],
+    "new_bests": [],
+}
+
+_DF_PAYLOAD = {
+    "username": "df_pub",
+    "nickname": "水鱼中二",
+    "rating": 15.66,
+    "records": {
+        "b30": [
+            {
+                "cid": 1,
+                "mid": 3,
+                "title": "B.B.K.K.B.K.K.",
+                "level": "14+",
+                "level_index": 3,
+                "level_label": "Master",
+                "ds": 14.7,
+                "score": 1008500,
+                "ra": 16.75,
+                "fc": "fc",
+            }
+        ],
+        "n20": [],
+    },
+}
+
+
+def _expect_session_api(ctx, user_id: int, group_id: int = 87654321) -> None:
+    """预期 uninfo UniSession 构造时的群信息/群成员 API 调用。"""
+    ctx.should_call_api(
+        "get_group_info",
+        {"group_id": group_id},
+        result={
+            "group_id": group_id,
+            "group_name": "g",
+            "member_count": 1,
+            "max_member_count": 10,
+        },
+    )
+    ctx.should_call_api(
+        "get_group_member_info",
+        {"group_id": group_id, "user_id": user_id, "no_cache": True},
+        result={"user_id": user_id, "role": "member", "card": "", "nickname": "t"},
+    )
+
+
+@pytest.fixture
+async def chu_env(tmp_path, monkeypatch):
+    """隔离 DB + 注入快照中二曲库 + 桩渲染（验证端到端数据/路由/权限，不重绘大图）。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.binding import SERVICE_LXNS
+    from nonebot_plugin_awmc_helper.core.sources import ChuLxnsSource, source_for
+    from nonebot_plugin_awmc_helper.core.render.chu import b50 as chu_b50_render
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+    from nonebot_plugin_awmc_helper.core.games.chunithm.lxns import ChunithmLxnsClient
+
+    store.set_db_file(tmp_path / "awmc.db")
+    await store.init_db()
+    await chu_song_service.inject(chu_fixtures.make_chu_catalog())
+
+    src = source_for(GAME_CHUNITHM, SERVICE_LXNS)
+    assert isinstance(src, ChuLxnsSource)
+    test_client = ChunithmLxnsClient(developer_token="dev-tok")
+    monkeypatch.setattr(src, "_client", lambda: test_client)
+
+    rendered: list[dict] = []
+
+    async def _fake_render(result, *, catalog=None, service="lxns", theme="mint"):
+        rendered.append(
+            {
+                "player_name": result.player_name,
+                "rating": result.rating,
+                "service": service,
+                "theme": theme,
+                "qqid": result.qqid,
+            }
+        )
+        return _FAKE_PNG
+
+    monkeypatch.setattr(chu_b50_render, "chu_b50_bytes", _fake_render)
+    yield rendered
+    store.set_db_file(None)
+
+
+def _img_reply(user_id: int) -> Message:
+    return Message(
+        [
+            MessageSegment.at(user_id),
+            MessageSegment.image(f"base64://{base64.b64encode(_FAKE_PNG).decode()}"),
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_b50_self_lxns_and_public_username(app: App, chu_env):
+    """中二态 b50：
+    1) 已绑落雪 OAuth → 走个人 API 渲染中二 b50；
+    2) b50 <水鱼用户名> → 走水鱼中二公开代查，不给未绑定发送者建行。
+    """
+    import nonebot
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+
+    b = await binding_service.ensure("OneBot V11", "10001")
+    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player").respond(
+            json={"success": True, "code": 200, "data": _LX_PLAYER}
+        )
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/bests").respond(
+            json={"success": True, "code": 200, "data": _LX_BESTS}
+        )
+        async with app.test_matcher(score_query.b50) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(user_id=10001, message=Message("b50"))
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 10001)
+            ctx.should_call_send(ev, _img_reply(10001), result=None, bot=bot)
+            ctx.should_finished()
+
+    assert chu_env[-1]["player_name"] == "ChuLxPlayer"
+    assert chu_env[-1]["service"] == "lxns"
+    assert chu_env[-1]["theme"] == "mint"
+
+    # 带用户名参数：公开代查水鱼中二
+    with respx.mock(assert_all_called=True) as m:
+        r = m.post(
+            "https://www.diving-fish.com/api/chunithmprober/query/player"
+        ).respond(json=_DF_PAYLOAD)
+        async with app.test_matcher(score_query.b50) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=10001, message=Message("b50 df_pub")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 10001)
+            ctx.should_call_send(ev, _img_reply(10001), result=None, bot=bot)
+            ctx.should_finished()
+
+    assert r.calls.last.request.content == b'{"username":"df_pub"}'
+    assert chu_env[-1]["service"] == "divingfish"
+    assert chu_env[-1]["qqid"] is None
+    assert await store.get_binding("OneBot V11", "99999") is None
+
+
+@pytest.mark.asyncio
+async def test_chu_b50_at_target_follows_sender_game(app: App, chu_env):
+    """@代查双游戏语义（D11 / §1.15）：
+    - 发起人 A 为中二态，@ 未绑定中二的目标 B（QQ 平台，且 B 在舞萌态）：
+      以 A 的中二为准，回退水鱼按 B 的 QQ 公开查中二，且绝不给 B 建行/建档；
+    - 发起人 A @ 仅有中二落雪好友码的目标 C：走开发者 API 查 C 的中二 b50。
+    """
+    import nonebot
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+
+    # 发起人 A：中二态
+    a = await binding_service.ensure("OneBot V11", "20001")
+    await binding_service.set_active_game(a, GAME_CHUNITHM)
+
+    # 目标 B（20002）：完全未绑定；发起人中二态 @B → 水鱼按 QQ 20002 查中二，B 无落库行
+    with respx.mock(assert_all_called=True) as m:
+        r = m.post(
+            "https://www.diving-fish.com/api/chunithmprober/query/player"
+        ).respond(json=_DF_PAYLOAD)
+        async with app.test_matcher(score_query.b50) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            msg = Message([MessageSegment.text("b50 "), MessageSegment.at(20002)])
+            ev = fake_group_message_event_v11(user_id=20001, message=msg)
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 20001)
+            ctx.should_call_send(ev, _img_reply(20001), result=None, bot=bot)
+            ctx.should_finished()
+
+    assert r.calls.last.request.content == b'{"qq":"20002"}'
+    assert chu_env[-1]["service"] == "divingfish"
+    assert chu_env[-1]["qqid"] == 20002
+    assert await store.get_binding("OneBot V11", "20002") is None
+    assert await store.get_profile("OneBot V11", "20002", GAME_CHUNITHM) is None
+
+    # 目标 C（20003）：仅有中二落雪好友码（无 token）→ 走开发者 API
+    c = await binding_service.ensure("OneBot V11", "20003")
+    p_c = await binding_service.profile_of(c, GAME_CHUNITHM)
+    await binding_service.bind_chunithm_friend_code(p_c, 1234567890123)
+
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/chunithm/player/1234567890123").respond(
+            json={"success": True, "code": 200, "data": _LX_PLAYER}
+        )
+        m.get(
+            "https://maimai.lxns.net/api/v0/chunithm/player/1234567890123/bests"
+        ).respond(json={"success": True, "code": 200, "data": _LX_BESTS})
+        async with app.test_matcher(score_query.b50) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            msg = Message([MessageSegment.text("b50 "), MessageSegment.at(20003)])
+            ev = fake_group_message_event_v11(user_id=20001, message=msg)
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 20001)
+            ctx.should_call_send(ev, _img_reply(20001), result=None, bot=bot)
+            ctx.should_finished()
+
+    assert chu_env[-1]["player_name"] == "ChuLxPlayer"
+    assert chu_env[-1]["service"] == "lxns"
+
+
+@pytest.mark.asyncio
+async def test_chu_b50_explicit_prefix_and_zhong_er_50(app: App, chu_env):
+    """显式前缀与 Q70「中二50」字面语义：
+    - 舞萌态 ``chu b50 df_pub`` 单次穿透查中二；
+    - 舞萌态 ``中二50`` 不触发 chu_50_cmd（CHU_GATE 静默，让给舞萌 combo50）；
+    - 中二态 ``中二50 df_pub`` 触发 chu_50_cmd 出中二 b50 卡；
+    - 群关中二时 ``chu b50 df_pub`` 静默不发消息（D9）。
+    """
+    import nonebot
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+    from nonebot_plugin_awmc_helper.core.games.registry import CHUNITHM_SWITCH_FEATURE
+
+    # 1) 舞萌态（默认）：chu b50 穿透
+    with respx.mock(assert_all_called=True) as m:
+        m.post("https://www.diving-fish.com/api/chunithmprober/query/player").respond(
+            json=_DF_PAYLOAD
+        )
+        async with app.test_matcher(score_query.chu_b50_prefix) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=30001, message=Message("chu b50 df_pub")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 30001)
+            ctx.should_call_send(ev, _img_reply(30001), result=None, bot=bot)
+            ctx.should_finished()
+
+    # 2) 舞萌态：中二50 不触发 chu_50_cmd（CHU_GATE 静默）
+    async with app.test_matcher(score_query.chu_50_cmd) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ev = fake_group_message_event_v11(user_id=30001, message=Message("中二50"))
+        ctx.receive_event(bot, ev)
+        _expect_session_api(ctx, 30001)
+        ctx.should_not_pass_rule()
+
+    # 3) 中二态：中二50 df_pub 触发 chu_50_cmd
+    b = await binding_service.ensure("OneBot V11", "30001")
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+    with respx.mock(assert_all_called=True) as m:
+        m.post("https://www.diving-fish.com/api/chunithmprober/query/player").respond(
+            json=_DF_PAYLOAD
+        )
+        async with app.test_matcher(score_query.chu_50_cmd) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=30001, message=Message("中二50 df_pub")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 30001)
+            ctx.should_call_send(ev, _img_reply(30001), result=None, bot=bot)
+            ctx.should_finished()
+
+    # 4) 本群关闭中二：chu b50 静默（D9）
+    await store.set_group_switch("87654321", CHUNITHM_SWITCH_FEATURE, False)
+    async with app.test_matcher(score_query.chu_b50_prefix) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ev = fake_group_message_event_v11(
+            user_id=30001, group_id=87654321, message=Message("chu b50 df_pub")
+        )
+        ctx.receive_event(bot, ev)
+        _expect_session_api(ctx, 30001, 87654321)
+        ctx.should_pass_rule()
