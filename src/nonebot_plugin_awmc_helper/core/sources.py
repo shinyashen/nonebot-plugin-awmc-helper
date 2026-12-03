@@ -973,7 +973,7 @@ class ChuSourceBase(SourceBase):
         assert profile is not None
         return profile
 
-    async def get_b50(self, binding: UserBinding, notify_slow=None):
+    async def get_b50(self, binding: UserBinding, notify_slow=None):  # type: ignore[override]
         """SourceBase 泛用面（注册表一致性守护与第三方消费）：
         解析档案后委托 :meth:`chu_b50`，返回其成绩区。"""
         result = await self.chu_b50(
@@ -981,7 +981,7 @@ class ChuSourceBase(SourceBase):
         )
         return result.bests
 
-    async def get_player(self, binding: UserBinding, notify_slow=None):
+    async def get_player(self, binding: UserBinding, notify_slow=None):  # type: ignore[override]
         """SourceBase 泛用面：委托 :meth:`chu_player`（返回 ChuPlayer）。"""
         return await self.chu_player(
             binding, await self._profile_of(binding), notify_slow
@@ -1160,11 +1160,10 @@ class ChuLxnsSource(ChuSourceBase):
                     binding, lambda token: client.user_player(token), notify_slow
                 )
             except LxnsNotFoundError as e:
-                if profile.lxns_friend_code is None:
+                fc_fallback = profile.lxns_friend_code
+                if fc_fallback is None:
                     raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
-                player = await self._dev_call(
-                    lambda: client.player(profile.lxns_friend_code)
-                )
+                player = await self._dev_call(lambda: client.player(fc_fallback))
             await self._learn_friend_code(binding, profile, player)
             return player
         fc = profile.lxns_friend_code

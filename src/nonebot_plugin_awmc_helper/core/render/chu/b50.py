@@ -429,8 +429,8 @@ def _render_gradient_rating_text(
     dummy = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     bb = dummy.textbbox((0, 0), text, font=font, stroke_width=sw_px)
     pad = sw_px + 6
-    tw = max(1, (bb[2] - bb[0]) + pad * 2)
-    th = max(1, (bb[3] - bb[1]) + pad * 2)
+    tw = max(1, int(bb[2] - bb[0]) + pad * 2)
+    th = max(1, int(bb[3] - bb[1]) + pad * 2)
     ox, oy = pad - bb[0], pad - bb[1]
 
     # 描边底

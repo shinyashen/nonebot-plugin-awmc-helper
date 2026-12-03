@@ -226,8 +226,14 @@ song_id 空间跨游戏重叠；旧库一次性迁移脚本不入库，部署机
   舞萌/中二薄适配器、查歌族中二分派 + 日服 fallback + WE 搜索域排除、
   中二定数表（文本版）、别名族复用（native/inherited 分组 + 本地别名
   game=chunithm）；游戏级开关与「切换游戏」、帮助双视角入口（§9）。
-- **C2**：落雪/水鱼双查分源接入（`SOURCES` 已二维化，`source_for` 接入面
-  就绪）、绑定拆表（`user_game_profile`）、绑定链、b50 成绩卡与渲染主题（mint）。
+- **C2（✅ 2026-12-04）**：`user_game_profile` 每游戏档案拆表（站点凭据两游戏
+  通用留 `user_binding`，舞萌侧读路径镜像 + 双写）、落雪/水鱼双查分源
+  （`ChuLxnsSource` 个人 API + 好友码开发者 API + `Capability.TREND`；
+  `ChuDivingFishSource` 公开 `query/player` + `player/records` Bearer/Import-Token）、
+  「绑定中二落雪」纯 OAuth 自动链路 + 好友码 fallback、`数据源`/`主题`/`我的绑定`
+  按游戏隔离、复用 `core/binding.py` 的 `@代查` 双游戏、b50（B30+N20）薄荷成绩卡
+  （`core/render/chu/b50.py`，C8 三栏头部 + C1 行卡）与 `b50`/`chu b50`/`中二50`
+  双游戏分派。
   - **一次性迁移规范**：非简单列新增的数据迁移（C0 `local_alias` 三列唯一约束、
     C2 存量 `user_binding` → `user_game_profile(game='maimai')` 回填）一律不进
     运行时 `init_db`，均以幂等一次性脚本交付（停服手动跑一次）；运行时对
