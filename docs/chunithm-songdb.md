@@ -75,9 +75,12 @@ WE 的数据定位与舞萌宴谱一一对应，行为语义（C1+）按舞萌�
 - **落雪侧**：WE 条目（8xxx、恒单张谱、`origin_id` 齐全）不建独立行，谱面
   归挂 `origin_id` 原曲；原曲未收录国服（4/52）→ 以 WE 条目元数据补建原曲行；
 - **otoge 侧**：WE 独立条目经宿主匹配（norm_title 相等的非 WE 条目）归挂；
-  同宿主同 kanji 已有落雪行 → 跳过（CN 主源数据为准）；无宿主且 CN 亦无 →
+  落雪已有同 `we_id` 行 → 跳过（CN 主源数据为准）；无宿主且 CN 亦无 →
   独立建 JP 行（song_id = WE 条目自身 id）；
-- 谱面 PK 含 `we_kanji`：区分同宿主多张 WE（otoge 实测 random×6 等同曲多 WE）。
+- 谱面 PK 含 `we_id`（WE 条目官方 id）：落雪/otoge 的 WE 条目同官方 id 空间
+  （同 kanji 条目 44/52 id 重叠实测）；otoge 实测 Random ×6 张同 kanji 同
+  star、仅条目 id 各异——`we_kanji` 表达不了，作展示列；同 `we_id` 即同一张
+  谱，承担跨源对齐。
 
 ## 5. 表结构（store.py，统一 SQLite 硬规则）
 
@@ -89,7 +92,7 @@ WE 的数据定位与舞萌宴谱一一对应，行为语义（C1+）按舞萌�
 | 表 | PK | 说明 |
 |---|---|---|
 | `chu_song` | `id`（官方 id，落雪/otoge 同空间） | CN∪JP 并集；`version_cn`=落雪码（NULL = 国服未收录）、`version_jp`=otoge 代名；分类/日期按区服分列（`genre_cn` 中文 / `genre_jp` catname、`date_cn`/`date_jp` YYYYMMDD）；`locked`=落雪 B50 不可入；`is_new`/`intl` 来自 otoge |
-| `chu_chart` | `song_id + difficulty(0–5) + we_kanji` | `we_kanji` 参与主键区分同宿主多张 WE；`level_value` 定数（bas/adv/WE 恒 NULL）；`version_cn` NULL = JP 来源行；物量 JSON（None = 未收录）；`origin_id` = WE 归原曲 |
+| `chu_chart` | `song_id + difficulty(0–5) + we_id` | `we_id` = WE 条目官方 id（非 WE 恒 0），区分同宿主多张 WE 并跨源对齐；`we_kanji`/`star` 展示列；`level_value` 定数（bas/adv/WE 恒 NULL）；`version_cn` NULL = JP 来源行；物量 JSON（None = 未收录）；`origin_id` = WE 归原曲 |
 | `chu_alias` | `source + song_id + alias` | 远端别名快照（source=lxns 整源替换），对标舞萌 `song_alias` |
 
 **缺失/降级语义**（对标舞萌「只让列从空变满」）：
