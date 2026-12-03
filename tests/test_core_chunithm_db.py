@@ -145,15 +145,9 @@ async def test_refresh_empty_payload_aborts(db):
     from nonebot_plugin_awmc_helper.core import chunithm_db
 
     with respx.mock(assert_all_called=False) as m:
-        m.get(f"{BASE_LXNS}/song/list?notes=true").respond(
-            json={"success": True, "code": 0, "data": {"songs": []}}
-        )
+        m.get(f"{BASE_LXNS}/song/list?notes=true").respond(json={"songs": []})
         m.get(f"{BASE_LXNS}/alias/list").respond(
-            json={
-                "success": True,
-                "code": 0,
-                "data": chu_fixtures.make_chu_lxns_aliases(),
-            }
+            json=chu_fixtures.make_chu_lxns_aliases()
         )
         result = await chunithm_db.refresh()
     assert result["status"] == "empty"

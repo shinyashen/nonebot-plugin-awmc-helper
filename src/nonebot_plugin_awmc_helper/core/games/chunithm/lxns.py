@@ -96,10 +96,17 @@ class ChunithmLxnsClient:
         if resp.status_code != 200:
             raise LxnsError(f"落雪 {name} 拉取失败（HTTP {resp.status_code}）")
         body = resp.json()
-        if not isinstance(body, dict) or not body.get("success"):
-            message = body.get("message") if isinstance(body, dict) else None
-            raise LxnsError(f"落雪 {name} 返回失败（{message or '响应不合法'}）")
-        return body.get("data")
+        # 响应双形态兼容（2026-12-03 部署实勘）：chunithm 公开端点为**裸数据
+        # 直出**（{"songs": [...]}，无包装——本机快照与服务器 curl 双确认）；
+        # success 包装形态（Rikka/KarenBot 口径，maimai 系端点）保留兼容——
+        # 带 success 键即按包装校验解包，防上游将来改回包装时静默拿到 None。
+        if isinstance(body, dict) and "success" in body:
+            if not body.get("success"):
+                raise LxnsError(
+                    f"落雪 {name} 返回失败（{body.get('message') or 'success=false'}）"
+                )
+            return body.get("data")
+        return body
 
     # -- 曲库 ----------------------------------------------------------------
 

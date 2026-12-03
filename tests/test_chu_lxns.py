@@ -1,7 +1,9 @@
 """落雪 CHUNITHM 客户端测试（纯 pytest + respx；导入放函数内）。
 
-端点形态对照 Rikka ``providers/lxns.py`` 与 KarenBot payload；响应包装
-``{"success", "code", "message"?, "data"}``。
+响应形态按 **真实协议** mock（2026-12-03 部署实勘：chunithm 公开端点为裸数据
+直出 ``{"songs": [...]}``，无 success 包装——与 maimai 系端点的 success/data
+包装不同；本文件「裸形态」用例即真实形态，「包装形态」用例防上游改回）。
+教训：mock 必须按真实抓包构造，不能按参考实现的假设构造。
 """
 
 import httpx
@@ -39,16 +41,24 @@ _SONG = {
 }
 
 
-def _client() -> "object":
+@respx.mock
+@pytest.mark.asyncio
+async def test_song_list_parses_bare_payload():
+    """song/list 解析（真实裸形态）：{"songs": [...]} → ChuSong 列表。"""
     from nonebot_plugin_awmc_helper.core.games.chunithm.lxns import ChunithmLxnsClient
 
-    return ChunithmLxnsClient()
+    with respx.mock(assert_all_called=True) as m:
+        m.get(f"{BASE}/song/list?notes=true").respond(json={"songs": [_SONG]})
+        songs = await ChunithmLxnsClient().song_list()
+    assert len(songs) == 1
+    assert songs[0].id == 3
+    assert songs[0].difficulties[0].notes.total == 333
 
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_song_list_parses_payload():
-    """song/list 解析：data.songs → ChuSong 列表。"""
+async def test_wrapped_payload_still_supported():
+    """success 包装形态兼容（maimai 系口径/上游改回时）：校验解包 data。"""
     from nonebot_plugin_awmc_helper.core.games.chunithm.lxns import ChunithmLxnsClient
 
     with respx.mock(assert_all_called=True) as m:
@@ -58,31 +68,20 @@ async def test_song_list_parses_payload():
         songs = await ChunithmLxnsClient().song_list()
     assert len(songs) == 1
     assert songs[0].id == 3
-    assert songs[0].difficulties[0].notes.total == 333
 
 
 @respx.mock
 @pytest.mark.asyncio
 async def test_alias_list_and_collections():
-    """alias/list（song_id → 别名列表）与收藏品列表端点解析。"""
+    """alias/list（song_id → 别名列表）与收藏品列表端点解析（真实裸形态）。"""
     from nonebot_plugin_awmc_helper.core.games.chunithm.lxns import ChunithmLxnsClient
 
     with respx.mock(assert_all_called=True) as m:
         m.get(f"{BASE}/alias/list").respond(
-            json={
-                "success": True,
-                "code": 0,
-                "data": {"aliases": [{"song_id": 3, "aliases": ["bk", "bbkkbkk"]}]},
-            }
+            json={"aliases": [{"song_id": 3, "aliases": ["bk", "bbkkbkk"]}]}
         )
         m.get(f"{BASE}/trophy/list").respond(
-            json={
-                "success": True,
-                "code": 0,
-                "data": {
-                    "trophies": [{"id": 1, "name": "NEW COMER", "color": "normal"}]
-                },
-            }
+            json={"trophies": [{"id": 1, "name": "NEW COMER", "color": "normal"}]}
         )
         client = ChunithmLxnsClient()
         aliases = await client.alias_list()
@@ -94,7 +93,7 @@ async def test_alias_list_and_collections():
 @respx.mock
 @pytest.mark.asyncio
 async def test_error_paths():
-    """非 200 / success=false / 网络异常 → LxnsError 族。"""
+    """非 200 / success=false（包装形态）/ 网络异常 → LxnsError 族。"""
     from nonebot_plugin_awmc_helper.core.games.chunithm.lxns import (
         LxnsError,
         LxnsNetworkError,
@@ -128,9 +127,7 @@ async def test_developer_token_header_no_bearer():
     from nonebot_plugin_awmc_helper.core.games.chunithm.lxns import ChunithmLxnsClient
 
     with respx.mock(assert_all_called=True) as m:
-        route = m.get(f"{BASE}/plate/list").respond(
-            json={"success": True, "code": 0, "data": {"plates": []}}
-        )
+        route = m.get(f"{BASE}/plate/list").respond(json={"plates": []})
         client = ChunithmLxnsClient(developer_token="dev-token")
         await client.plate_list()
     assert route.calls.last.request.headers["Authorization"] == "dev-token"
