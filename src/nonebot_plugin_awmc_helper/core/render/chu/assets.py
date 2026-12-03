@@ -25,7 +25,16 @@ from ...games.chunithm.enums import jp_version_index
 from ...games.chunithm.fusion import ChuSongData
 
 JACKET_URL = "https://assets2.lxns.net/chunithm/jacket/{}.png"
-"""落雪中二曲绘 CDN（免鉴权；频控 → 必须本地缓存）。"""
+"""落雪中二曲绘 CDN（免鉴权；频控 → 必须本地缓存）。CN 曲覆盖，JP-only 大概率 404。"""
+
+OTOGE_JACKET_URL = (
+    "https://raw.githubusercontent.com/zvuc/otoge-db/main/chunithm/jacket/{}"
+)
+"""otoge-db 仓库曲绘（官方哈希名 jpg，1,929 张 = JP 曲库主力覆盖）。
+
+第二候选：落雪是国服快照，JP-only 曲必 404——官方哈希名（含 ``.jpg``
+后缀）在规范表 ``chu_song.image``（C0 已入库），raw 经智能代理 client
+拉取（2026-12-03 实测「狂命」5f167154120c68ed.jpg 200，190×190）。"""
 
 
 def jacket_cache_dir() -> Path:
@@ -40,6 +49,20 @@ def jacket_path(song_id: int) -> Path:
 _jacket_locks: "dict[int, asyncio.Lock]" = {}
 """按曲下载互斥（并发首查防重复拉取；键增长有界=曲库规模）。"""
 
+_proxy_client: "httpx.AsyncClient | None" = None
+"""GitHub raw 候选的智能代理 client（懒建单例；落雪域直连不需要）。"""
+
+
+async def _proxy_http() -> httpx.AsyncClient:
+    global _proxy_client
+    if _proxy_client is None:
+        from ...http import create_smart_client
+
+        _proxy_client = create_smart_client(
+            timeout=httpx.Timeout(connect=10, read=30, write=10, pool=10)
+        )
+    return _proxy_client
+
 
 def _default_jacket(theme: str = "mint") -> Image.Image:
     from .kit import theme_img_optional
@@ -51,10 +74,21 @@ def _default_jacket(theme: str = "mint") -> Image.Image:
 
 
 async def ensure_jacket(
-    song_id: int, client: "httpx.AsyncClient | None" = None
+    song_id: int,
+    *,
+    image_hash: "str | None" = None,
+    client: "httpx.AsyncClient | None" = None,
 ) -> Path:
-    """确保曲绘落盘：缓存命中直接返回；缺失经 CDN 下载（失败返回缓存路径
-    ——不存在时渲染层回落占位）。best-effort：任何异常不外抛。"""
+    """确保曲绘落盘（双候选链，2026-12-03 真机反馈：JP-only 曲落雪 404）：
+
+    1. 缓存命中直接返回；
+    2. 落雪 CDN ``jacket/{id}.png``（CN 曲主力）；
+    3. otoge-db 仓库 ``jacket/{官方哈希名}.jpg``（JP 曲主力；``image_hash``
+       来自规范表 ``chu_song.image``，走智能代理 client）；
+    4. 全失败返回缓存路径（不存在时渲染层回落占位图）。
+
+    best-effort：任何异常不外抛。
+    """
     path = jacket_path(song_id)
     if path.exists():
         return path
@@ -63,19 +97,35 @@ async def ensure_jacket(
     async with lock:
         if path.exists():
             return path
-        owns = client is None
-        http = client or httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=10, read=30, write=10, pool=10)
-        )
-        try:
-            resp = await http.get(JACKET_URL.format(song_id))
+
+        async def _grab(url: str, http: "httpx.AsyncClient") -> bool:
+            resp = await http.get(url)
             resp.raise_for_status()
             path.write_bytes(resp.content)
-        except Exception as e:
+            return True
+
+        try:
+            lxns = client or httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10, read=30, write=10, pool=10)
+            )
+            try:
+                if await _grab(JACKET_URL.format(song_id), lxns):
+                    return path
+            except Exception as e:
+                logger.debug(f"中二曲绘落雪候选失败（id={song_id}）：{e}")
+            finally:
+                if client is None:
+                    await lxns.aclose()
+            if image_hash:
+                proxy = await _proxy_http()
+                try:
+                    if await _grab(OTOGE_JACKET_URL.format(image_hash), proxy):
+                        logger.debug(f"中二曲绘 otoge 候选命中（id={song_id}）")
+                        return path
+                except Exception as e:
+                    logger.debug(f"中二曲绘 otoge 候选失败（id={song_id}）：{e}")
+        except Exception as e:  # 双候选外的意外异常同样不外抛
             logger.debug(f"中二曲绘下载失败（id={song_id}，渲染走占位）：{e}")
-        finally:
-            if owns:
-                await http.aclose()
     return path
 
 

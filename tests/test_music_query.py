@@ -1464,7 +1464,7 @@ async def chu_env(tmp_path, monkeypatch):
     """
     from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
 
-    async def _no_fetch(_song_id, _client=None):
+    async def _no_fetch(_song_id, *, image_hash=None, _client=None):
         return chu_assets.jacket_path(_song_id)
 
     monkeypatch.setattr(chu_assets, "ensure_jacket", _no_fetch)

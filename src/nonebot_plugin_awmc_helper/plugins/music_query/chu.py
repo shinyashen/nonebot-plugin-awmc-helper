@@ -42,16 +42,16 @@ async def _prefetch_jackets(rows: "list[ChuSongData]") -> None:
     """页内曲绘批量预取（best-effort：失败回占位图，不影响出图）。"""
     sem = asyncio.Semaphore(_JACKET_CONCURRENCY)
 
-    async def _one(song_id: int) -> None:
+    async def _one(row: ChuSongData) -> None:
         async with sem:
-            await chu_assets.ensure_jacket(song_id)
+            await chu_assets.ensure_jacket(row.id, image_hash=row.image)
 
-    await asyncio.gather(*(_one(r.id) for r in rows))
+    await asyncio.gather(*(_one(r) for r in rows))
 
 
 async def _finish_detail(row: ChuSongData, jp: bool, *, header: str = "") -> None:
     """单结果出详情卡；日服限定附标注文本段（单结果从简，任务边界）。"""
-    await chu_assets.ensure_jacket(row.id)
+    await chu_assets.ensure_jacket(row.id, image_hash=row.image)
     d = adapt.detail_dict(
         row,
         chu_assets.jacket_image(row.id),
@@ -157,6 +157,25 @@ async def search(kind: str, query, page: int = 1) -> None:
         flags = [not r.is_cn for r in jp_rows]
         await render_rows(jp_rows, page, jp_flags=flags)
         return
+    if kind == "title":
+        # 标题（两视图）全 miss → 别名兜底（用户实测口径 2026-12-03：
+        # 「中二查歌 祝福荣光」应命中别名——与「是什么歌」共用定位链；
+        # lookup_name 尾部的标题兜底再进本分支时别名必已 miss，无递归）
+        rows, strip_info = await chu_song_service.by_alias_detail(query)
+        if not rows:
+            rows, strip_info = await chu_song_service.by_alias_detail(query, "jp")
+        if rows:
+            header = ""
+            if strip_info:
+                _stripped, matched, pos_kind = strip_info
+                pos = "后缀" if pos_kind == "suffix" else "前缀"
+                header = (
+                    f"提示：别名库已合并谱面形态别名，无需添加「{matched}」{pos}，"
+                    f"直接搜索「{_stripped}」即可。"
+                )
+            flags = [not r.is_cn for r in rows]
+            await render_rows(rows, page, jp_flags=flags, header=header)
+            return
     await reply_text(NOT_FOUND).finish(at_sender=True)
 
 
