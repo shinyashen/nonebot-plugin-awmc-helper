@@ -176,6 +176,24 @@ help_registry.declare_guide(
   子插件不存在未声明的用户向 matcher；内部拦截类 matcher（on_message 的
   会话填充/答案判定）加进该测试白名单。
 
+## 多游戏接入（C1 起多游戏框架）
+
+插件自 C1 起支持多游戏（舞萌DX / 中二节奏），第三方子插件需要感知游戏时
+用 `core.games` 三个入口（详见 `core/games/registry.py` docstring）：
+
+- **指令的游戏归属**：帮助声明 `CommandSpec.games`（`None` = 游戏无关
+  基础设施；单游戏专属 `(GAME_MAIMAI,)` / `(GAME_CHUNITHM,)`；跨游戏复用
+  双游戏元组）。声明只服务帮助视角筛选；**触发门禁另挂
+  `game_gate(GAME_MAIMAI)`**（rule 级静默不消费事件，对齐 arcade_gate）；
+- **复用指令分派**：handler 内
+  `game = await resolve_session_game(session, None)`（显式前缀 >
+  active_game > 舞萌，含群级开关降级），按游戏走各自实现；
+- **跨游戏查歌协议**：`core.games.protocol.SongBrief` / `GameAdapter`
+  （`adapter_of(game)` 取适配器），禁止把两游戏领域模型互相 import。
+
+第三方游戏键的新增（如 obchodzenie）= protocol 枚举值 + 独立领域模型 +
+一个 `GameAdapter` 实现 + `register_adapter` 一行，不动现有游戏（D2）。
+
 ## 常用依赖注入
 
 ```python

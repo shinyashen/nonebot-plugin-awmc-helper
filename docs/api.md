@@ -260,3 +260,37 @@ page_text(help_registry, page) -> str                         # 页面 → 纯�
 内置类别表（`BUILTIN_CATEGORIES`）：基础 / 绑定 / 查歌 / 别名 / 查分 / 工具 /
 表格 / 娱乐 / 排卡 / 管理；内建指南「查分上手」由 `core/help.py` 注册。
 声明方式与守卫测试见 [子插件开发指南](subplugin-dev-guide.md)「帮助注册」。
+
+## games（多游戏框架，C1）
+
+```python
+# core.games.protocol
+GAME_MAIMAI = "maimai"; GAME_CHUNITHM = "chunithm"; GameId = Literal["maimai", "chunithm"]
+GAME_DISPLAY: dict[str, str]                 # 注册键 → 显示名（文案单源）
+SongBrief(game, song_id, title, artist, category, version, aliases, cover_key)
+GameAdapter(Protocol)                        # brief_of / briefs_by_title / briefs_by_artist
+                                             # / briefs_by_bpm / briefs_by_level_value
+                                             # / briefs_for_name / aliases_of
+
+# core.games.registry
+register_adapter(adapter) / adapter_of(game)  # 适配器注册表（模块导入即注册两游戏）
+session_game(session, *, explicit=None) -> GameId
+#   会话生效游戏：显式前缀 > active_game > 舞萌；群级开关关闭中二自动降级舞萌
+resolve_session_game(session, explicit) -> GameId   # ensure 建行形态（handler 用）
+game_gate(*games) -> Rule                    # 单游戏专属指令门禁（rule 级静默）
+MAI_GATE: Rule                               # 舞萌专属共享门禁单例
+strip_game_prefix(text) -> tuple[GameId | None, str]  # 消息头前缀词剥离
+GAME_PREFIX_HEADS: dict[str, GameId]         # 前缀词表（边界规则见 docstring）
+
+# core.chunithm_songs（中二查歌族服务，C1）
+chu_song_service: ChunithmSongService        # CN/JP 双视图 + 别名索引（指纹失效）
+chu_song_service.ensure_loaded() -> dict[int, ChuSongData]
+chu_song_service.search_title / search_artist / search_bpm
+                            / search_level_value / search_designer
+chu_song_service.resolve_id(song_id) -> tuple[ChuSongData, bool] | None
+#   (行, 仅日服)：CN 优先、JP 打标（日服 fallback）
+chu_song_service.aliases_of(song_id) -> tuple[native, inherited]
+```
+
+`user_binding.active_game` 列（默认 `maimai`）+「切换游戏」指令见
+[子插件开发指南](subplugin-dev-guide.md)「多游戏接入」。
