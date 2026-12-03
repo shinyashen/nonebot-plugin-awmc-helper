@@ -348,8 +348,11 @@ _load_task: asyncio.Task | None = None
 async def _startup() -> None:
     """冷启动：规范表为空（首启/新库）后台全量重建；指纹自 kv 恢复。
 
-    舞萌 ``core.songs._startup`` 已做 ``init_db``，此处不重复建表。
+    ``init_db`` 幂等前置：本钩子的注册顺序取决于 import 链（FIFO），不赌
+    舞萌 ``core.songs._startup`` 先行建表——缺表时 ``is_empty`` 会报
+    no such table 直接炸启动；同款调用幂等无害。
     """
+    await store.init_db()
     await restore_fingerprint()
     if not plugin_config.awmc_startup_tasks:
         logger.debug("awmc_startup_tasks=false，跳过 chunithm 冷启动（测试环境）")

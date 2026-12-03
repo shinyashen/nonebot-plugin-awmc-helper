@@ -4,4 +4,7 @@
 子插件一律通过 ``..core`` 公开接口访问数据，禁止自行实例化客户端。
 """
 
-from . import lxns_keepalive  # noqa: F401  # 导入即注册每日落雪令牌保活任务
+from . import (
+    chunithm_db,  # noqa: F401  # 导入即注册中二冷启动与每日刷新任务
+    lxns_keepalive,  # noqa: F401  # 导入即注册每日落雪令牌保活任务
+)
