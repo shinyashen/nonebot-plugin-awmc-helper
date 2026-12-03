@@ -409,11 +409,15 @@ async def refresh(*, include_jp: bool = True) -> dict:
         "elapsed": round(asyncio.get_event_loop().time() - started, 1),
     }
     removal_note = ""
-    if report["cn_removed"] or report["jp_removed"]:
-        removal_note = (
-            f"，本轮删除 CN {report['cn_removed']} / JP {report['jp_removed']}"
-            f"（复活/新增 CN {report['cn_added']} / JP {report['jp_added']}）"
-        )
+    if any(report.values()):
+        # 下架与新增/复活分列（任一非零即打印——新曲上架也是用户关心的
+        # 观测事件，中二侧无舞萌式轮询通知，靠刷新日志留痕）
+        parts = []
+        if report["cn_removed"] or report["jp_removed"]:
+            parts.append(f"下架 CN {report['cn_removed']} / JP {report['jp_removed']}")
+        if report["cn_added"] or report["jp_added"]:
+            parts.append(f"新增/复活 CN {report['cn_added']} / JP {report['jp_added']}")
+        removal_note = "，" + "、".join(parts)
     logger.info(
         f"chunithm 管线刷新完成：CN {result['cn_songs']} 曲 / "
         f"{result['charts']} 谱面（WE {result['we_charts']} 归原曲）/ "
