@@ -16,6 +16,9 @@ class Config(BaseModel):
     awmc_static_path: Path
     # 停用的子插件目录名列表（官方嵌套插件加载的停用扩展）
     awmc_disabled_plugins: set[str] = set()
+    # 启用的游戏（多游戏框架 C1，D9 部署级默认）：maimai / chunithm；群级
+    # 「开启/关闭中二」只记显式覆盖，部署级未列入的游戏群级也无法开启
+    awmc_enabled_games: set[str] = {"maimai", "chunithm"}
     # 默认查分器
     awmc_default_provider: Literal["divingfish", "lxns"] = "divingfish"
     # 水鱼 OAuth 应用（developer-token 已随 2026-10-01 端点日落整体移除，见

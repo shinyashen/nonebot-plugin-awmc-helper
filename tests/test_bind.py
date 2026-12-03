@@ -251,8 +251,15 @@ async def test_theme_and_mybind_and_unbind(app: App, db):
     binding = await binding_service.get("OneBot V11", "12345678")
     assert binding is not None
     assert binding.theme == "circle"
+    # active_game 默认舞萌（C1 多游戏框架：存量行自动默认值，D4）
+    assert binding.active_game == "maimai"
 
-    await _assert_reply(app, bind.my_bind, "我的绑定", "数据源：水鱼\n主题：圆圈版式")
+    await _assert_reply(
+        app,
+        bind.my_bind,
+        "我的绑定",
+        "当前游戏：舞萌DX\n数据源：水鱼\n主题：圆圈版式",
+    )
     await _assert_reply(app, bind.unbind, "解绑", "已解除绑定")
     await _assert_reply(app, bind.unbind, "解绑", "尚未绑定")
 
@@ -687,3 +694,131 @@ async def test_stray_tail_silent(app: App, db):
     binding = await binding_service.get("OneBot V11", "12345678")
     assert binding is not None
     assert binding.theme == "circle"
+
+
+# ---------------------------------------------------------------------------
+# 多游戏框架 C1：切换游戏（D4）与群级中二开关（D9）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_switch_game(app: App, db):
+    """「切换游戏 <舞萌|中二>」：0/1 与中英短名均可，active_game 落库；
+    残片（非枚举参数）静默；未知值不落库。"""
+    from nonebot_plugin_awmc_helper.plugins import bind
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    await _assert_reply(
+        app,
+        bind.switch_game,
+        "切换游戏 中二",
+        "已切换到中二节奏"
+        "（查歌/定数表/有什么别名等指令将返回中二数据；"
+        "切回舞萌请发送「切换游戏 舞萌」）",
+    )
+    binding = await binding_service.get("OneBot V11", "12345678")
+    assert binding is not None
+    assert binding.active_game == "chunithm"
+
+    # 0/1 与英文短名同效
+    await _assert_reply(app, bind.switch_game, "切换游戏 0", "已切换到舞萌DX")
+    binding = await binding_service.get("OneBot V11", "12345678")
+    assert binding is not None
+    assert binding.active_game == "maimai"
+    await _assert_reply(
+        app,
+        bind.switch_game,
+        "切换游戏 chu",
+        "已切换到中二节奏"
+        "（查歌/定数表/有什么别名等指令将返回中二数据；"
+        "切回舞萌请发送「切换游戏 舞萌」）",
+    )
+
+    # 切换后「我的绑定」展示当前游戏
+    await _assert_reply(
+        app,
+        bind.my_bind,
+        "我的绑定",
+        "当前游戏：中二节奏\n数据源：水鱼\n主题：PRiSM PLUS 版式",
+    )
+
+    # 残片静默（严格枚举参数表）：未知词不回话、不落库
+    await _run_silent(app, bind.switch_game, "切换游戏 音击")
+    binding = await binding_service.get("OneBot V11", "12345678")
+    assert binding is not None
+    assert binding.active_game == "chunithm"  # 保持上一次成功切换
+
+
+async def _assert_admin_reply(app, matcher, text: str, reply: str, *, role="admin"):
+    """带群管角色的回复断言（群级开关用例；_assert_reply 不支持 role）。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot.adapters.onebot.v11.event import Sender
+
+    event = fake_group_message_event_v11(
+        message=text, sender=Sender(card="", nickname="test", role=role)
+    )
+    async with app.test_matcher(matcher) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        # 权限判定与 handler 各建一次 uninfo 会话（对齐 arcade._run 的
+        # session_fetches=2 口径）
+        for _ in range(2):
+            ctx.should_call_api(
+                "get_group_info",
+                {"group_id": 87654321},
+                result={
+                    "group_id": 87654321,
+                    "group_name": "测试群",
+                    "member_count": 10,
+                    "max_member_count": 100,
+                },
+            )
+            ctx.should_call_api(
+                "get_group_member_info",
+                {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+                result={
+                    "user_id": 12345678,
+                    "role": role,
+                    "card": "",
+                    "nickname": "test",
+                },
+            )
+        ctx.should_call_send(
+            event,
+            Message([MessageSegment.at(12345678), MessageSegment.text(f" {reply}")]),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_chunithm_group_switch(app: App, db):
+    """「开启/关闭中二」：成员拒绝；管理员开启后群级覆盖（group_switch 落库）；
+    关闭恢复默认。部署级默认含 chunithm（本仓默认值），开启无部署提示。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.games.registry import (
+        CHUNITHM_SWITCH_FEATURE,
+    )
+    from nonebot_plugin_awmc_helper.plugins import bind
+
+    await _assert_admin_reply(
+        app, bind.chunithm_switch, "开启中二", "权限不足：仅群管理员可用", role="member"
+    )
+    await _assert_admin_reply(
+        app,
+        bind.chunithm_switch,
+        "开启中二",
+        "已开启本群中二节奏（群内「切换游戏 中二」即可使用中二查歌/定数表/别名）",
+    )
+    assert await store.get_switch("87654321", CHUNITHM_SWITCH_FEATURE, True) is True
+    await _assert_admin_reply(
+        app,
+        bind.chunithm_switch,
+        "关闭中二",
+        "已关闭本群中二节奏（群内已切换中二的成员将自动回落舞萌）",
+    )
+    assert await store.get_switch("87654321", CHUNITHM_SWITCH_FEATURE, True) is False

@@ -20,6 +20,7 @@ from nonebot.adapters import Event
 
 from . import store
 from .store import UserBinding
+from .games.protocol import GAME_CHUNITHM, GAME_MAIMAI
 from ..config import plugin_config
 
 # SERVICE_* 单一事实源在 constants.py（store 模型默认值也引用），此处
@@ -414,6 +415,18 @@ class BindingService:
         if theme not in THEMES:
             raise BindingError("主题参数错误：0 = prism_plus，1 = circle")
         binding.theme = theme
+        await store.save_binding(binding)
+
+    async def set_active_game(self, binding: UserBinding, game: str) -> None:
+        """切换当前游戏（多游戏框架 C1，D4）：个人偏好，群级开关关闭时由
+        解析层降级（core.games.registry.session_game），本列恒存显式选择。
+
+        数据源 ``service`` 是游戏内的查分器偏好，与游戏切换互不影响（C2 起
+        每游戏独立记忆，D6 拆表——本期两游戏共用凭据行，落雪 scope 游戏无关）。
+        """
+        if game not in (GAME_MAIMAI, GAME_CHUNITHM):
+            raise BindingError("游戏参数错误：0 = 舞萌，1 = 中二")
+        binding.active_game = game
         await store.save_binding(binding)
 
     def qq_of(self, binding: UserBinding) -> int | None:

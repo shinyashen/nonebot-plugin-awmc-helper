@@ -6,9 +6,9 @@ NET 绑定验证域的业务逻辑在 :mod:`.net`（无注册副作用）；本�
 
 from collections.abc import Callable
 
-from nonebot import on_command, on_message
+from nonebot import on_regex, on_command, on_message
 from nonebot.rule import Rule
-from nonebot.params import CommandArg
+from nonebot.params import CommandArg, RegexGroup
 from nonebot.adapters import Bot, Event, Message
 from nonebot_plugin_uninfo import Session, UniSession, get_session
 from nonebot_plugin_alconna.uniseg import UniMessage
@@ -18,7 +18,12 @@ from ...core.ext import lxns as lxns_ext
 from ...core.ext import divingfish as df_ext
 from ...constants import SERVICE_ZH, THEME_CIRCLE, THEME_DISPLAY, THEME_PRISM_PLUS
 from ...core.help import CommandSpec, help_registry
-from ...core.utils import NoTail, handle_errors, is_private_session
+from ...core.utils import (
+    NoTail,
+    handle_errors,
+    apply_group_switch,
+    is_private_session,
+)
 from ...core.binding import (
     SERVICE_NET,
     QQ_PLATFORMS,
@@ -32,6 +37,11 @@ from ...core.binding import (
     pending_bindings,
 )
 from ...core.sources import DF_AGREEMENT_HINT, command_hints
+from ...core.games.protocol import GAME_MAIMAI, GAME_DISPLAY, GAME_CHUNITHM
+from ...core.games.registry import (
+    CHUNITHM_SWITCH_FEATURE,
+    deployment_game_enabled,
+)
 
 # 落雪好友码位数区间（纯数字直绑判定，实测口径）
 _FRIEND_CODE_MIN_DIGITS = 9
@@ -69,6 +79,8 @@ unbind = on_command("解绑", block=True)
 set_provider = on_command("数据源", block=True)
 set_theme = on_command("主题", block=True)
 my_bind = on_command("我的绑定", block=True)
+switch_game = on_command("切换游戏", block=True)
+chunithm_switch = on_regex(r"^(开启|关闭)中二$", block=True)
 
 
 _CODE_SERVICES: tuple[tuple[str, Callable[[str], str | None]], ...] = (
@@ -487,6 +499,82 @@ async def _(session: Session = UniSession(), message: Message = CommandArg()):
     await UniMessage.text(" 主题已切换").finish(at_sender=True)
 
 
+@switch_game.handle()
+@handle_errors("设置失败，请稍后再试", except_with_message=(BindingError,))
+async def _(session: Session = UniSession(), message: Message = CommandArg()):
+    """「切换游戏 <舞萌|中二>」：个人当前游戏切换（多游戏框架 C1，D4）。
+
+    只改 ``active_game`` 偏好：查分数据源与凭据不随游戏切换（落雪 scope
+    游戏无关，D6）；群级开关关闭中二的群里切换会被查询解析自动降级回舞萌
+    （不在此拦截——偏好照存，开关恢复后即生效）。
+    """
+    arg = message.extract_plain_text().strip()
+    # 参数表：0/1 与中文名/英文短名均收（对齐「数据源 <0|1|2>」风格）
+    game = {
+        "0": GAME_MAIMAI,
+        "舞萌": GAME_MAIMAI,
+        "maimai": GAME_MAIMAI,
+        "mai": GAME_MAIMAI,
+        "1": GAME_CHUNITHM,
+        "中二": GAME_CHUNITHM,
+        "中二节奏": GAME_CHUNITHM,
+        "chunithm": GAME_CHUNITHM,
+        "chu": GAME_CHUNITHM,
+    }.get(arg.lower() if arg.isascii() else arg)
+    if game is None:
+        # 残片（「切换游戏是什么」类闲聊）静默：参数表为严格枚举
+        return
+    platform, user_id = session_keys(session)
+    binding = await binding_service.ensure(platform, user_id)
+    await binding_service.set_active_game(binding, game)
+    await UniMessage.text(
+        f" 已切换到{GAME_DISPLAY[game]}"
+        + (
+            "（查歌/定数表/有什么别名等指令将返回中二数据；"
+            "切回舞萌请发送「切换游戏 舞萌」）"
+            if game == GAME_CHUNITHM
+            else ""
+        )
+    ).finish(at_sender=True)
+
+
+@chunithm_switch.handle()
+@handle_errors("设置失败，请稍后再试")
+async def _(
+    bot: Bot,
+    event: Event,
+    session: Session = UniSession(),
+    groups: tuple = RegexGroup(),
+):
+    """「开启/关闭中二」：群级游戏开关（D9，group_switch 显式覆盖）。
+
+    关闭时群内 active_game=中二 的用户自动降级回舞萌（解析层静默降级，
+    core.games.registry）；部署级 AWMC_ENABLED_GAMES 未含 chunithm 时群级
+    开启不生效（提示部署配置）。
+    """
+    enabled = groups[0] == "开启"
+    await apply_group_switch(
+        session,
+        bot,
+        event,
+        switch_key=CHUNITHM_SWITCH_FEATURE,
+        enabled=enabled,
+        feature="游戏开关",
+    )
+    if enabled and not deployment_game_enabled(GAME_CHUNITHM):
+        await UniMessage.text(
+            "已开启本群中二节奏，但部署未启用该游戏"
+            "（AWMC_ENABLED_GAMES 需包含 chunithm），指令仍按舞萌执行"
+        ).finish(at_sender=True)
+    if enabled:
+        await UniMessage.text(
+            " 已开启本群中二节奏（群内「切换游戏 中二」即可使用中二查歌/定数表/别名）"
+        ).finish(at_sender=True)
+    await UniMessage.text(
+        " 已关闭本群中二节奏（群内已切换中二的成员将自动回落舞萌）"
+    ).finish(at_sender=True)
+
+
 @my_bind.handle()
 @handle_errors("查询失败，请稍后再试")
 async def _(_: NoTail, session: Session = UniSession()):
@@ -495,7 +583,8 @@ async def _(_: NoTail, session: Session = UniSession()):
     if binding is None:
         await UniMessage.text(" 尚未绑定").finish(at_sender=True)
     service_name = SERVICE_ZH.get(binding.service, binding.service)
-    lines = [f" 数据源：{service_name}"]
+    active_game = GAME_DISPLAY.get(binding.active_game, GAME_DISPLAY[GAME_MAIMAI])
+    lines = [f" 当前游戏：{active_game}", f"数据源：{service_name}"]
     if binding.divingfish_username:
         lines.append(f"水鱼用户名：{binding.divingfish_username}")
     if binding.divingfish_import_token:
@@ -617,6 +706,29 @@ help_registry.declare(
             detail=(
                 "切换成绩卡主题。"
                 f"格式：主题 <0|1>（{THEME_PRISM_PLUS}/{THEME_CIRCLE}）。"
+            ),
+        ),
+        CommandSpec(
+            matcher=switch_game,
+            name="切换游戏",
+            brief="切换当前游戏（舞萌DX / 中二节奏）",
+            detail=(
+                "切换当前游戏。格式：切换游戏 <舞萌|中二>（0/1 与"
+                " maimai/chunithm 等写法均可）。\n"
+                "查歌/定数表/有什么别名等复用指令按当前游戏返回数据；"
+                "查分凭据不随游戏切换（落雪授权两游戏通用）。"
+            ),
+            example="切换游戏 中二 / 切换游戏 舞萌",
+        ),
+        CommandSpec(
+            matcher=chunithm_switch,
+            name="开启/关闭中二",
+            scope="群管",
+            brief="本群中二节奏功能开关（部署默认开）",
+            detail=(
+                "格式：开启中二 / 关闭中二（仅群管理员）。\n"
+                "关闭后群内已切换中二的成员自动回落舞萌执行；"
+                "部署级 AWMC_ENABLED_GAMES 可整体禁用该游戏。"
             ),
         ),
         CommandSpec(
