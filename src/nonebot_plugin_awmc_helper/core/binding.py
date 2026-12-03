@@ -20,7 +20,6 @@ from nonebot.adapters import Event
 
 from . import store
 from .store import UserBinding
-from .games.protocol import GAME_CHUNITHM, GAME_MAIMAI
 from ..config import plugin_config
 
 # SERVICE_* 单一事实源在 constants.py（store 模型默认值也引用），此处
@@ -33,6 +32,7 @@ from ..constants import (
     SERVICE_DIVINGFISH,
 )
 from .session_store import TtlSession, TtlSessionStore
+from .games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 
 if TYPE_CHECKING:
     from nonebot_plugin_uninfo import Session

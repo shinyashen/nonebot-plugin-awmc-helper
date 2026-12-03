@@ -26,7 +26,7 @@ from nonebot import logger
 from nonebot.matcher import Matcher
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from .games.protocol import GAME_CHUNITHM, GAME_DISPLAY, GAME_MAIMAI
+from .games.protocol import GAME_MAIMAI, GAME_DISPLAY, GAME_CHUNITHM
 
 # ---------------------------------------------------------------- 数据模型
 
@@ -391,9 +391,7 @@ def _game_tag(spec: CommandSpec) -> str:
 
 def _scope_tags(spec: CommandSpec) -> str:
     """适用场景（scope）、数据源与游戏适用性标注合并；空串 = 无限制。"""
-    return "；".join(
-        p for p in (spec.scope, _source_tag(spec), _game_tag(spec)) if p
-    )
+    return "；".join(p for p in (spec.scope, _source_tag(spec), _game_tag(spec)) if p)
 
 
 def _command_body(spec: CommandSpec) -> str:
@@ -477,7 +475,9 @@ def _category_blocks(
         if block.category != cat.key:
             continue
         visible = [
-            s for s in block.commands if _visible(s, include_hidden) and _in_view(s, game)
+            s
+            for s in block.commands
+            if _visible(s, include_hidden) and _in_view(s, game)
         ]
         if not visible:
             continue

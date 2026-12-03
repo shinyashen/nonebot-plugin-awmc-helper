@@ -65,7 +65,7 @@ def test_registry_shape():
         SERVICE_LXNS,
         SERVICE_DIVINGFISH,
     )
-    from nonebot_plugin_awmc_helper.core.sources import SOURCES, source_for, source_of
+    from nonebot_plugin_awmc_helper.core.sources import SOURCES, source_of, source_for
 
     assert set(SOURCES) == {
         ("maimai", SERVICE_DIVINGFISH),

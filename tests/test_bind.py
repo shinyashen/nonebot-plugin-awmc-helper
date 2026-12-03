@@ -800,10 +800,10 @@ async def test_chunithm_group_switch(app: App, db):
     """「开启/关闭中二」：成员拒绝；管理员开启后群级覆盖（group_switch 落库）；
     关闭恢复默认。部署级默认含 chunithm（本仓默认值），开启无部署提示。"""
     from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.plugins import bind
     from nonebot_plugin_awmc_helper.core.games.registry import (
         CHUNITHM_SWITCH_FEATURE,
     )
-    from nonebot_plugin_awmc_helper.plugins import bind
 
     await _assert_admin_reply(
         app, bind.chunithm_switch, "开启中二", "权限不足：仅群管理员可用", role="member"

@@ -55,7 +55,7 @@ from ..constants import DX_ID_OFFSET, DEFAULT_THEME, SERVICE_DIVINGFISH
 # 游戏注册键：单一事实源在 core.games.protocol（多游戏共享协议，D2），
 # 本模块 re-export 供枢纽层与本地别名的 game 列消费（core.work 同样从
 # 本模块 re-export，既有导入面不变）
-from .games.protocol import GAME_CHUNITHM, GAME_MAIMAI  # noqa: E402
+from .games.protocol import GAME_MAIMAI
 
 # ---------------------------------------------------------------------------
 # 表定义

@@ -53,7 +53,6 @@ from .client import (
     divingfish_provider,
     divingfish_public_provider,
 )
-from .games.protocol import GAME_MAIMAI
 from .plates import PlatesView, build_local_plates
 from .songdb import Scope
 from .binding import (
@@ -67,6 +66,7 @@ from .binding import (
 from .ext.net import NET_ERROR_MESSAGES, NetError
 from .net_score import NetScoreError, net_score_service
 from .plate_source import filter_cn_plates
+from .games.protocol import GAME_MAIMAI
 
 if TYPE_CHECKING:
     from maimai_py import ScoreExtend
@@ -839,9 +839,10 @@ def source_of(service: str) -> SourceBase:
     score-updater 与第三方经 require 消费本函数，勿改签名；跨游戏查表走
     :func:`source_for`。
     """
-    return SOURCES.get((GAME_MAIMAI, service)) or SOURCES[
-        (GAME_MAIMAI, SERVICE_DIVINGFISH)
-    ]
+    return (
+        SOURCES.get((GAME_MAIMAI, service))
+        or SOURCES[(GAME_MAIMAI, SERVICE_DIVINGFISH)]
+    )
 
 
 def source_for(game: str, service: str) -> "SourceBase | None":
