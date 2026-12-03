@@ -34,6 +34,7 @@ NoneBot 侧胶水（拉取调度、store 读写封装、枢纽重算编排）在
 | 落雪 LXNS CHUNITHM API | **CN 主源**（规范表基线 + CN 运行时视图来源） | `song/list?notes=true`：曲库+定数+物量+谱师+WE 一站覆盖（免鉴权）；`alias/list` 别名 807 曲；地位对标舞萌侧「落雪 CN 视图」 |
 | otoge-db `chunithm/data/` | **JP 基线**（JP/INTL/删除曲入库） | `music-ex.json` 现役 + `-intl.json` 国际服在位 + `-deleted.json` 删除记录；`version` = 曲初登场代名；地位对标舞萌侧 otoge-db 日服源 |
 | 水鱼 chunithmprober | 不入曲库 | 结构脏（历史 WE 索引错位、ds=0 哨兵、版本口径混用）；仅 C2 起作查分备选源 |
+| chuni-const（unknnownnn003） | **定数补充源**（C1 接入） | SDHD HDD dump 观察值（日服无 CN）：官方未公布谱面的机台内部定数真值（otoge 历史曲 EXP 段实测有解，已公布谱面与落雪逐曲交叉验证一致）；manifest.index 解析当前 catalog 文件名（sha12 随内容换名）。仅回填 JP 侧无定数谱面（D12），CN 恒落雪 |
 
 - **落雪 CN 实测口径（2026-12-03）**：1,466 曲 / 5,790 谱面全物量零缺失；
   WE 谱 52 张全部为独立 8xxx 条目（恒单张谱、全带 `origin_id`）；锁曲 76；
