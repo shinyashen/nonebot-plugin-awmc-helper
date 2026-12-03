@@ -16,7 +16,15 @@ from nonebot_plugin_alconna.uniseg import UniMessage
 from . import net
 from ...core.ext import lxns as lxns_ext
 from ...core.ext import divingfish as df_ext
-from ...constants import SERVICE_ZH, THEME_CIRCLE, THEME_DISPLAY, THEME_PRISM_PLUS
+from ...constants import (
+    CHU_THEMES,
+    SERVICE_ZH,
+    THEME_CIRCLE,
+    THEME_DISPLAY,
+    THEME_PRISM_PLUS,
+    CHU_THEME_DISPLAY,
+    DEFAULT_CHU_THEME,
+)
 from ...core.help import CommandSpec, help_registry
 from ...core.utils import (
     NoTail,
@@ -36,16 +44,25 @@ from ...core.binding import (
     binding_service,
     pending_bindings,
 )
-from ...core.sources import DF_AGREEMENT_HINT, command_hints
+from ...core.sources import (
+    DF_AGREEMENT_HINT,
+    ChuLxnsSource,
+    UserScoreError,
+    source_for,
+    command_hints,
+)
 from ...core.games.protocol import GAME_MAIMAI, GAME_DISPLAY, GAME_CHUNITHM
 from ...core.games.registry import (
     CHUNITHM_SWITCH_FEATURE,
+    session_game,
     deployment_game_enabled,
 )
 
-# 落雪好友码位数区间（纯数字直绑判定，实测口径）
+# 落雪好友码位数区间（纯数字直绑判定，实测口径；中二好友码 13–15 位）
 _FRIEND_CODE_MIN_DIGITS = 9
 _FRIEND_CODE_MAX_DIGITS = 12
+_CHU_FRIEND_CODE_MIN_DIGITS = 6
+_CHU_FRIEND_CODE_MAX_DIGITS = 20
 # 水鱼设备码授权 expires_in 缺失时的兜底有效期（秒；设备码流默认 20 分钟，
 # 本地会话窗与之取小，见 df_bind handler）
 _DF_DEVICE_CODE_FALLBACK_TTL = 1200
@@ -75,6 +92,9 @@ lx_bind = on_command("绑定落雪", aliases={"绑定lx", "lxbind"}, block=True)
 lx_code = on_command("落雪授权码", aliases={"lxcode"}, block=True)
 df_code = on_command("水鱼授权码", aliases={"dfcode"}, block=True)
 net_bind = on_command("绑定日服", aliases={"绑定net", "netbind"}, block=True)
+chu_lx_bind = on_command(
+    "绑定中二落雪", aliases={"绑定中二lx", "chulxbind"}, block=True
+)
 unbind = on_command("解绑", block=True)
 set_provider = on_command("数据源", block=True)
 set_theme = on_command("主题", block=True)
@@ -85,10 +105,12 @@ chunithm_switch = on_regex(r"^(开启|关闭)中二$", block=True)
 
 _CODE_SERVICES: tuple[tuple[str, Callable[[str], str | None]], ...] = (
     ("lxns", lxns_ext.extract_authorization_code),
+    ("lxns_chu", lxns_ext.extract_authorization_code),
     ("divingfish", df_ext.extract_confirmation_code),
 )
 """回填会话覆盖的数据源 → 授权码提取函数（单一来源：_code_fill_state 与
-回填 handler 均由本表派生；两家授权码长相一样，靠会话 kind 区分归属）。"""
+回填 handler 均由本表派生；两家授权码长相一样，靠会话 kind 区分归属；
+``lxns_chu`` 为「绑定中二落雪」发起的首次落雪 OAuth，换票后顺带同步中二档案）。"""
 
 _CODE_EXTRACTORS: dict[str, Callable[[str], str | None]] = dict(_CODE_SERVICES)
 
@@ -141,8 +163,11 @@ async def _(bot: Bot, event: Event):
     assert state is not None
     keys, service, phase = state
     if phase == "expired":
-        zh = SERVICE_ZH[service]
-        cmd = "「绑定落雪」" if service == "lxns" else "「绑定水鱼」"
+        if service == "lxns_chu":
+            zh, cmd = SERVICE_ZH[SERVICE_LXNS], "「绑定中二落雪」"
+        else:
+            zh = SERVICE_ZH[service]
+            cmd = "「绑定落雪」" if service == "lxns" else "「绑定水鱼」"
         await UniMessage.text(
             f" {zh}授权已超时，请重新发送{cmd}获取新的授权链接"
         ).finish(at_sender=True)
@@ -151,6 +176,8 @@ async def _(bot: Bot, event: Event):
     assert code is not None
     if service == "lxns":
         await _complete_lxns(*keys, code)
+    elif service == "lxns_chu":
+        await _complete_lxns(*keys, code, sync_chu=True)
     else:
         await _complete_df(*keys, code)
 
@@ -390,10 +417,28 @@ async def _(session: Session = UniSession(), message: Message = CommandArg()):
     code = lxns_ext.extract_authorization_code(message.extract_plain_text())
     if code is None:
         await UniMessage.text(" 授权码格式有误，请重新提交").finish(at_sender=True)
-    await _complete_lxns(platform, user_id, code)
+    sync_chu = pending_bindings.is_active(platform, user_id, "lxns_chu")
+    await _complete_lxns(platform, user_id, code, sync_chu=sync_chu)
 
 
-async def _complete_lxns(platform: str, user_id: str, code: str) -> None:
+async def _sync_chu_lxns_profile(binding) -> str:
+    """用已有站点级落雪 OAuth token 调一次个人 API /user/chunithm/player：
+    自动拿中二好友码落 profile(chunithm) 并置 service=lxns（纯 OAuth 自动链路，
+    multigame-architecture §1.14）。返回成功文案；404/失败抛 UserScoreError。"""
+    src = source_for(GAME_CHUNITHM, SERVICE_LXNS)
+    assert isinstance(src, ChuLxnsSource)
+    profile = await binding_service.profile_of(binding, GAME_CHUNITHM)
+    player = await src.chu_player(binding, profile)
+    if player.friend_code:
+        await binding_service.bind_chunithm_friend_code(profile, player.friend_code)
+    await binding_service.set_game_service(profile, SERVICE_LXNS)
+    fc = f"（好友码 {player.friend_code}）" if player.friend_code else ""
+    return f"中二落雪已就绪：{player.name}{fc}，中二数据源已设为落雪"
+
+
+async def _complete_lxns(
+    platform: str, user_id: str, code: str, *, sync_chu: bool = False
+) -> None:
     try:
         token = await lxns_ext.fetch_token(code)
     except Exception as e:
@@ -406,8 +451,90 @@ async def _complete_lxns(platform: str, user_id: str, code: str) -> None:
         refresh_token=token.refresh_token,
     )
     pending_bindings.discard(platform, user_id)
+    if sync_chu:
+        try:
+            chu_note = await _sync_chu_lxns_profile(binding)
+        except UserScoreError as e:
+            await UniMessage.text(
+                f" 落雪 OAuth 授权已完成（两游戏通用），但中二侧同步失败：\n{e}"
+            ).finish(at_sender=True)
+        await UniMessage.text(f" 落雪授权完成（两游戏通用）！{chu_note}").finish(
+            at_sender=True
+        )
     fc = f"，好友码 {token.friend_code}" if token.friend_code else ""
     await UniMessage.text(f" 落雪绑定成功{fc}").finish(at_sender=True)
+
+
+@chu_lx_bind.handle()
+@handle_errors(
+    "绑定失败，请稍后再试", except_with_message=(UserScoreError, BindingError)
+)
+async def _(session: Session = UniSession(), message: Message = CommandArg()):
+    """「绑定中二落雪」——纯 OAuth 自动链路（multigame-architecture §1.14）：
+
+    - 无参 + 已有落雪 OAuth token：**绝不重走授权**，直接调个人 API
+      ``/user/chunithm/player`` 自动取得中二好友码落 profile(chunithm) 并置
+      service=lxns；个人 API 404（未同步中二数据）提示先到落雪同步；
+    - 无参 + 未绑落雪 OAuth：复用现有落雪 OAuth 授权流（完成后自动同步中二）；
+    - 带好友码参数（fallback）：开发者 API 校验后落 profile(chunithm)——好友码
+      唯一用途 = 落雪 @代查他人 / 无 OAuth 兜底。
+    """
+    platform, user_id = session_keys(session)
+    arg = message.extract_plain_text().strip()
+    if arg:
+        if not (
+            arg.isdigit()
+            and _CHU_FRIEND_CODE_MIN_DIGITS <= len(arg) <= _CHU_FRIEND_CODE_MAX_DIGITS
+        ):
+            await UniMessage.text(
+                " 用法：绑定中二落雪（推荐，自动复用落雪 OAuth）"
+                " 或 绑定中二落雪 <中二好友码>"
+            ).finish(at_sender=True)
+        fc = int(arg)
+        binding = await binding_service.ensure(platform, user_id)
+        profile = await binding_service.profile_of(binding, GAME_CHUNITHM)
+        src = source_for(GAME_CHUNITHM, SERVICE_LXNS)
+        assert isinstance(src, ChuLxnsSource)
+        # fallback 好友码经开发者 API 校验（404 拒落库；隐私/未配 dev token 保留带提示）
+        note = ""
+        try:
+            # 临时纯好友码绑定视图，避免有 token 时误走个人 API
+            temp_binding = binding.model_copy(update={"lxns_token": None})
+            temp_profile = profile.model_copy(update={"lxns_friend_code": fc})
+            player = await src.chu_player(temp_binding, temp_profile)
+            note = f"（玩家：{player.name}）"
+        except UserScoreError as e:
+            text_err = str(e)
+            if "尚未同步" in text_err or "没有找到" in text_err:
+                await UniMessage.text(
+                    f" 未在落雪查到好友码 {fc} 的中二数据，请核对好友码后重试"
+                ).finish(at_sender=True)
+            note = f"\n⚠️ 校验提示：{text_err}"
+        await binding_service.bind_chunithm_friend_code(profile, fc)
+        await binding_service.set_game_service(profile, SERVICE_LXNS)
+        await UniMessage.text(
+            f" 已绑定中二落雪好友码 {fc}{note}，中二数据源已设为落雪"
+        ).finish(at_sender=True)
+
+    # 无参：优先复用已有站点级落雪 OAuth token（绝不重走授权）
+    binding = await binding_service.get(platform, user_id)
+    if binding is not None and binding.lxns_token:
+        msg = await _sync_chu_lxns_profile(binding)
+        await UniMessage.text(f" {msg}").finish(at_sender=True)
+
+    # 尚未完成落雪 OAuth → 复用现有落雪 OAuth 授权流（一次授权两游戏通用）
+    if lxns_ext.oauth_configured():
+        pending_bindings.start(platform, user_id, "lxns_chu", ttl=LXNS_PENDING_TTL)
+        await UniMessage.text(
+            "落雪 OAuth 授权两游戏通用（舞萌/中二共用），请点击以下链接完成一次授权"
+            f"（授权码 {LXNS_PENDING_TTL} 秒内有效）：\n"
+            f"{lxns_ext.build_authorize_url()}\n\n"
+            "完成后请直接把授权码回复给我（无需任何前缀），将自动同步您的中二资料"
+        ).finish(at_sender=True)
+    await UniMessage.text(
+        " BOT 管理员尚未配置落雪 OAuth。\n"
+        "仍可直接绑定：绑定中二落雪 <中二好友码>（需部署配置落雪开发者 Token）"
+    ).finish(at_sender=True)
 
 
 @net_bind.handle()
@@ -460,6 +587,27 @@ async def _(_: NoTail, session: Session = UniSession()):
 @handle_errors("设置失败，请稍后再试", except_with_message=(BindingError,))
 async def _(session: Session = UniSession(), message: Message = CommandArg()):
     arg = message.extract_plain_text().strip()
+    game = await session_game(session)
+    if game == GAME_CHUNITHM:
+        if not arg:
+            await UniMessage.text(
+                " 用法：数据源 <0|1>（中二节奏：0 = 水鱼，1 = 落雪）"
+            ).finish(at_sender=True)
+        if arg == "2":
+            await UniMessage.text(
+                " 中二节奏暂不支持日服 NET 数据源，可选：0 = 水鱼，1 = 落雪"
+            ).finish(at_sender=True)
+        service = {"0": SERVICE_DIVINGFISH, "1": SERVICE_LXNS}.get(arg)
+        if service is None:
+            return
+        platform, user_id = session_keys(session)
+        binding = await binding_service.ensure(platform, user_id)
+        profile = await binding_service.profile_of(binding, GAME_CHUNITHM)
+        await binding_service.set_game_service(profile, service)
+        await UniMessage.text(
+            f" 中二节奏数据源已切换为{SERVICE_ZH.get(service, service)}"
+        ).finish(at_sender=True)
+
     if not arg:
         await UniMessage.text(
             " 用法：数据源 <0|1|2>（0 = 水鱼，1 = 落雪，2 = 日服 NET）"
@@ -478,9 +626,33 @@ async def _(session: Session = UniSession(), message: Message = CommandArg()):
 
 
 @set_theme.handle()
-@handle_errors("设置失败，请稍后再试")
+@handle_errors("设置失败，请稍后再试", except_with_message=(BindingError,))
 async def _(session: Session = UniSession(), message: Message = CommandArg()):
     arg = message.extract_plain_text().strip()
+    game = await session_game(session)
+    if game == GAME_CHUNITHM:
+        if not arg:
+            opts = "，".join(
+                f"{i} = {CHU_THEME_DISPLAY[t]}（{t}）" for i, t in enumerate(CHU_THEMES)
+            )
+            await UniMessage.text(f" 用法：主题 <编号>（中二节奏：{opts}）").finish(
+                at_sender=True
+            )
+        chosen: str | None = None
+        if arg.isdigit() and 0 <= int(arg) < len(CHU_THEMES):
+            chosen = CHU_THEMES[int(arg)]
+        elif arg.lower() in CHU_THEMES:
+            chosen = arg.lower()
+        if chosen is None:
+            return
+        platform, user_id = session_keys(session)
+        binding = await binding_service.ensure(platform, user_id)
+        profile = await binding_service.profile_of(binding, GAME_CHUNITHM)
+        await binding_service.set_game_theme(profile, chosen)
+        await UniMessage.text(
+            f" 中二节奏主题已切换为{CHU_THEME_DISPLAY[chosen]}"
+        ).finish(at_sender=True)
+
     if not arg:
         await UniMessage.text(
             f" 用法：主题 <0|1>（0 = {THEME_DISPLAY[THEME_PRISM_PLUS]}"
@@ -605,6 +777,17 @@ async def _(_: NoTail, session: Session = UniSession()):
     # 与 set_theme 同口径归一展示（theme 缺失回落 circle，保持原行为）
     theme = THEME_PRISM_PLUS if binding.theme == THEME_PRISM_PLUS else THEME_CIRCLE
     lines.append(f"主题：{THEME_DISPLAY[theme]}")
+    # 中二节奏档案（D6 拆表）：已建中二档案时追加分游戏展示
+    # （未建中二档案的老用户与纯切换游戏场景零输出变化，D16 既有测试零迁移）
+    chu_profile = await binding_service.get_profile(platform, user_id, GAME_CHUNITHM)
+    if chu_profile is not None:
+        chu_svc = chu_profile.service
+        chu_theme = chu_profile.theme or DEFAULT_CHU_THEME
+        lines.append("【中二节奏】")
+        lines.append(f"中二数据源：{SERVICE_ZH.get(chu_svc, chu_svc)}")
+        if chu_profile.lxns_friend_code:
+            lines.append(f"中二落雪好友码：{chu_profile.lxns_friend_code}")
+        lines.append(f"中二主题：{CHU_THEME_DISPLAY.get(chu_theme, chu_theme)}")
     await UniMessage.text("\n".join(lines)).finish(at_sender=True)
 
 
@@ -689,6 +872,19 @@ help_registry.declare(
                 "密码仅落本地库。"
             ),
         ),
+        CommandSpec(
+            games=frozenset({GAME_CHUNITHM}),
+            matcher=chu_lx_bind,
+            name="绑定中二落雪",
+            aliases=("绑定中二lx", "chulxbind"),
+            brief="绑定中二落雪（自动复用落雪 OAuth，或手动补好友码）",
+            detail=(
+                "无参发送「绑定中二落雪」：已绑定落雪 OAuth 的用户直接复用现有"
+                "授权，自动读取中二好友码并设为默认中二数据源（不重走授权）；"
+                "未授权则走一次落雪 OAuth（舞萌/中二通用）。\n"
+                "带参「绑定中二落雪 <中二好友码>」为无 OAuth 时的手动兜底。"
+            ),
+        ),
         CommandSpec(matcher=unbind, name="解绑", brief="解除当前用户全部绑定"),
         CommandSpec(
             matcher=set_provider,
@@ -696,7 +892,9 @@ help_registry.declare(
             brief="切换默认查分数据源",
             detail=(
                 "切换默认查分数据源。格式：数据源 <0|1|2>（水鱼/落雪/日服）；"
-                "目标源未绑定会被拒绝。"
+                "目标源未绑定会被拒绝。\n"
+                "当前游戏为中二节奏时格式为：数据源 <0|1>（水鱼/落雪），"
+                "偏好按游戏独立记忆。"
             ),
         ),
         CommandSpec(
@@ -705,7 +903,9 @@ help_registry.declare(
             brief="切换成绩卡主题",
             detail=(
                 "切换成绩卡主题。"
-                f"格式：主题 <0|1>（{THEME_PRISM_PLUS}/{THEME_CIRCLE}）。"
+                f"格式：主题 <0|1>（{THEME_PRISM_PLUS}/{THEME_CIRCLE}）。\n"
+                "当前游戏为中二节奏时切换中二主题（当前：薄荷 mint），"
+                "偏好按游戏独立记忆。"
             ),
         ),
         CommandSpec(
@@ -735,6 +935,11 @@ help_registry.declare(
             matcher=my_bind,
             name="我的绑定",
             brief="查看当前绑定详情（敏感信息打码）",
+            detail=(
+                "查看当前绑定详情（敏感信息打码）。\n"
+                "含舞萌DX 与中二节奏两游戏的数据源/好友码/主题分列展示"
+                "（站点级凭据两游戏通用，仅展示一次）。"
+            ),
         ),
     ],
 )

@@ -822,3 +822,177 @@ async def test_chunithm_group_switch(app: App, db):
         "已关闭本群中二节奏（群内已切换中二的成员将自动回落舞萌）",
     )
     assert await store.get_switch("87654321", CHUNITHM_SWITCH_FEATURE, True) is False
+
+
+@pytest.mark.asyncio
+async def test_chu_lxns_bind_oauth_auto_and_fallback(app: App, db, monkeypatch):
+    """「绑定中二落雪」纯 OAuth 自动链路 + 404 未同步提示 + 好友码 fallback：
+    - 已有站点级落雪 OAuth token 不重走授权，直调个人 API 自动拿中二好友码落
+      profile(chunithm)，且不干扰舞萌好友码与数据源；
+    - 个人 API 404 → 提示先到落雪同步中二数据；
+    - 无 token 时走落雪 OAuth 授权流（kind=lxns_chu）；
+    - 带好友码参数为 fallback（开发者 API 校验，404 拒落库）。
+    """
+    import respx
+
+    from nonebot_plugin_awmc_helper.config import plugin_config
+    from nonebot_plugin_awmc_helper.plugins import bind
+    from nonebot_plugin_awmc_helper.core.binding import (
+        SERVICE_LXNS,
+        binding_service,
+        pending_bindings,
+    )
+    from nonebot_plugin_awmc_helper.core.sources import ChuLxnsSource, source_for
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+    from nonebot_plugin_awmc_helper.core.games.chunithm.lxns import ChunithmLxnsClient
+
+    src = source_for(GAME_CHUNITHM, SERVICE_LXNS)
+    assert isinstance(src, ChuLxnsSource)
+    test_client = ChunithmLxnsClient(developer_token="dev-tok")
+    monkeypatch.setattr(src, "_client", lambda: test_client)
+
+    # 1) 已有落雪 OAuth token：直接复用，不重走授权
+    b = await binding_service.ensure("OneBot V11", "12345678")
+    await binding_service.bind_lxns(b, token="shared-jwt", friend_code=111222333)
+    await binding_service.set_service(b, "divingfish")  # 舞萌偏好水鱼
+
+    player_data = {
+        "name": "ChuOAuthPlayer",
+        "rating": 16.80,
+        "friend_code": 9998887776665,
+        "level": 60,
+    }
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player").respond(
+            json={"success": True, "code": 200, "data": player_data}
+        )
+        await _assert_reply(
+            app,
+            bind.chu_lx_bind,
+            "绑定中二落雪",
+            "中二落雪已就绪：ChuOAuthPlayer（好友码 9998887776665），"
+            "中二数据源已设为落雪",
+        )
+    # 舞萌与中二档案互不串（D6 验收项）
+    mai_after = await binding_service.get("OneBot V11", "12345678")
+    chu_after = await binding_service.get_profile(
+        "OneBot V11", "12345678", GAME_CHUNITHM
+    )
+    assert mai_after is not None
+    assert mai_after.service == "divingfish"
+    assert mai_after.lxns_friend_code == 111222333
+    assert chu_after is not None
+    assert chu_after.service == "lxns"
+    assert chu_after.lxns_friend_code == 9998887776665
+
+    # 2) 个人 API 404 → 提示先同步中二数据
+    b2 = await binding_service.ensure("OneBot V11", "22334455")
+    await binding_service.bind_lxns(b2, token="jwt-unsync", friend_code=None)
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player").respond(
+            status_code=404
+        )
+        await _assert_reply(
+            app,
+            bind.chu_lx_bind,
+            "绑定中二落雪",
+            "该落雪账号尚未同步中二节奏数据：\n"
+            "请先登录落雪查分器（https://maimai.lxns.net/）同步一次中二成绩后重试",
+            user_id=22334455,
+        )
+
+    # 3) 无 OAuth token 且已配落雪 OAuth → 发起一次两游戏通用授权（kind=lxns_chu）
+    monkeypatch.setattr(plugin_config, "awmc_lxns_client_id", "cid")
+    monkeypatch.setattr(plugin_config, "awmc_lxns_client_secret", "sec")
+    monkeypatch.setattr(plugin_config, "awmc_lxns_redirect_uri", "oob")
+    from nonebot_plugin_awmc_helper.core.ext import lxns as lxns_ext
+
+    link = lxns_ext.build_authorize_url()
+    await _assert_reply(
+        app,
+        bind.chu_lx_bind,
+        "绑定中二落雪",
+        "落雪 OAuth 授权两游戏通用（舞萌/中二共用），请点击以下链接完成一次授权"
+        f"（授权码 90 秒内有效）：\n{link}\n\n"
+        "完成后请直接把授权码回复给我（无需任何前缀），将自动同步您的中二资料",
+        user_id=33445566,
+    )
+    assert pending_bindings.is_active("OneBot V11", "33445566", "lxns_chu")
+    pending_bindings.discard("OneBot V11", "33445566")
+
+    # 4) 带好友码 fallback：开发者 API 校验 200 落库 / 404 拒落库
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/chunithm/player/1234567890123").respond(
+            json={"success": True, "code": 200, "data": player_data}
+        )
+        await _assert_reply(
+            app,
+            bind.chu_lx_bind,
+            "绑定中二落雪 1234567890123",
+            "已绑定中二落雪好友码 1234567890123（玩家：ChuOAuthPlayer），"
+            "中二数据源已设为落雪",
+            user_id=44556677,
+        )
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/chunithm/player/9999999999999").respond(
+            status_code=404
+        )
+        await _assert_reply(
+            app,
+            bind.chu_lx_bind,
+            "绑定中二落雪 9999999999999",
+            "未在落雪查到好友码 9999999999999 的中二数据，请核对好友码后重试",
+            user_id=44556677,
+        )
+
+
+@pytest.mark.asyncio
+async def test_chu_provider_theme_and_mybind_isolated(app: App, db):
+    """同账号舞萌/中二数据源与主题互不串（D6 验收）：
+    切到中二后改数据源/主题只写 profile(chunithm)，舞萌偏好原封不动；
+    「我的绑定」按游戏分列展示。
+    """
+    from nonebot_plugin_awmc_helper.plugins import bind
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+
+    # 舞萌先设为 落雪 + circle
+    b = await binding_service.ensure("OneBot V11", "12345678")
+    await binding_service.bind_lxns(b, token="tok", friend_code=123456)
+    await binding_service.set_theme(b, "circle")
+
+    # 切到中二：改数据源为水鱼（0）、主题为 mint（0），NET（2）被拒
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+    await _assert_reply(
+        app,
+        bind.set_provider,
+        "数据源 2",
+        "中二节奏暂不支持日服 NET 数据源，可选：0 = 水鱼，1 = 落雪",
+    )
+    await _assert_reply(
+        app, bind.set_provider, "数据源 0", "中二节奏数据源已切换为水鱼"
+    )
+    await _assert_reply(app, bind.set_theme, "主题 0", "中二节奏主题已切换为薄荷版式")
+
+    # 舞萌侧保持落雪 + circle，中二侧为水鱼 + mint，互不串
+    mai = await binding_service.get("OneBot V11", "12345678")
+    chu = await binding_service.get_profile("OneBot V11", "12345678", GAME_CHUNITHM)
+    assert mai is not None
+    assert (mai.service, mai.theme) == ("lxns", "circle")
+    assert chu is not None
+    assert (chu.service, chu.theme) == ("divingfish", "mint")
+
+    # 我的绑定按游戏展示
+    await _assert_reply(
+        app,
+        bind.my_bind,
+        "我的绑定",
+        "当前游戏：中二节奏\n"
+        "数据源：落雪\n"
+        "落雪好友码：123456\n"
+        "落雪 Token：tok****\n"
+        "主题：圆圈版式\n"
+        "【中二节奏】\n"
+        "中二数据源：水鱼\n"
+        "中二主题：薄荷版式",
+    )

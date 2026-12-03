@@ -485,6 +485,12 @@ class BindingService:
         await self._overlay_maimai_profile(binding)
         return binding
 
+    async def get_profile(
+        self, platform: str, user_id: str, game: str
+    ) -> UserGameProfile | None:
+        """只读获取单游戏档案（不存在返回 None，不建档；供「我的绑定」等展示用）。"""
+        return await store.get_profile(platform, user_id, game)
+
     async def _overlay_maimai_profile(self, binding: UserBinding | None) -> None:
         """舞萌档案镜像到绑定行内存字段（D6 拆表读路径，D13 零破坏）。
 
