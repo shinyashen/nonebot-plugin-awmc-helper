@@ -18,6 +18,21 @@ QUERY_PLAYER_URL = "https://www.diving-fish.com/api/maimaidxprober/query/player"
 RECORDS_URL = "https://www.diving-fish.com/api/maimaidxprober/player/records"
 
 
+CHUNITHM_MUSIC_DATA_URL = "https://www.diving-fish.com/api/chunithmprober/music_data"
+
+
+async def fetch_chunithm_music_data() -> list[dict]:
+    """直连拉取水鱼中二曲库（CN 对账源，2026-12-03 接入）。
+
+    集合关系实测：水鱼 ⊇ 落雪（1,621 = 落雪 1,466 + 88 历史 WE `[止]` 前缀
+    + 67 已删/历史普通曲——**保留历史条目**），故只作定数交叉对账（交集内
+    与落雪零差异，2026-12-03 实测），**不做删除确认信号**（永不缺席，Q71）。
+    结构脏点见 chunithm-data-source-notes §C：0.0 定数哨兵须滤、WE 索引
+    错位（对账只按普通曲难度位取值天然避开）。
+    """
+    return await fetch_json(CHUNITHM_MUSIC_DATA_URL, name="水鱼中二曲库")
+
+
 async def fetch_music_data() -> list[dict]:
     """直连拉取水鱼曲库（国服对账源：version_cn/定数互证，song-db-design §7.2）。
 

@@ -265,6 +265,57 @@ async def fetch_otoge() -> "tuple[list[dict], list[dict], list[dict]] | None":
     return live, intl, deleted
 
 
+async def _fetch_lxns_songs_for_test() -> "list":
+    """测试助手：经 chu_client 拉落雪曲库对象列表（对账单测喂入用，
+    与 refresh 的拉取同端点同解析）。"""
+    return await chu_client().song_list()
+
+
+async def _crosscheck_divingfish(songs: "list") -> int:
+    """CN 定数交叉对账（水鱼 vs 落雪，轻量常驻：防单源错值无感知）。
+
+    交集按普通曲难度位对齐（水鱼 WE 索引错位/`[止]` 前缀条目与历史条目
+    天然不进落雪交集）；水鱼 0.0/空 = 未测定哨兵跳过。**只记日志不覆盖**
+    ——落雪为 CN 主源（D12），差异交人工核对。返回差异数（进 refresh
+    统计与日志）。
+    """
+    from .ext import ExtError
+    from .ext import divingfish as df_ext
+
+    try:
+        df_rows = await df_ext.fetch_chunithm_music_data()
+    except (ExtError, Exception) as e:  # 对账失败不影响主管线
+        logger.warning(f"chunithm 管线：水鱼定数对账拉取失败（跳过本轮）：{e}")
+        return -1
+    df_by = {row["id"]: row for row in df_rows}
+    diffs = 0
+    for song in songs:
+        dfe = df_by.get(song.id)
+        if dfe is None or song.title.startswith("["):
+            continue
+        ds = dfe.get("ds") or []
+        for chart in song.difficulties:
+            if chart.is_we or chart.difficulty.value >= len(ds):
+                continue
+            dfv = ds[chart.difficulty.value]
+            lv = chart.level_value
+            if not dfv or lv is None:
+                continue  # 水鱼未测定哨兵 / 谱面无定数
+            if abs(lv - float(dfv)) > 0.001:
+                diffs += 1
+                logger.warning(
+                    f"chunithm 定数对账差异（落雪 {lv} vs 水鱼 {dfv}）："
+                    f"id={song.id} {song.title} diff={chart.difficulty.name}"
+                )
+    if diffs:
+        logger.warning(
+            f"chunithm 定数对账：本轮共 {diffs} 处差异（落雪 vs 水鱼），请人工核对"
+        )
+    else:
+        logger.info("chunithm 定数对账：落雪与水鱼交集内零差异")
+    return diffs
+
+
 async def refresh(*, include_jp: bool = True) -> dict:
     """中二规范表刷新（CN 主源 + 可选 JP 基线），返回统计（已记日志）。
 
@@ -279,6 +330,7 @@ async def refresh(*, include_jp: bool = True) -> dict:
     except LxnsError as e:
         logger.warning(f"chunithm 管线：落雪 CN 主源拉取失败（本轮放弃）：{e}")
         return {"status": "cn_unavailable"}
+    df_diffs = await _crosscheck_divingfish(songs)
     otoge_payload = await fetch_otoge() if include_jp else None
     otoge_data = parse_music_ex(*otoge_payload) if otoge_payload is not None else None
     chuniconst = await fetch_chuniconst() if include_jp else None
@@ -307,6 +359,7 @@ async def refresh(*, include_jp: bool = True) -> dict:
         "aliases": sum(len(v) for v in aliases.values()),
         "jp_available": otoge_data is not None,
         "chuniconst": bool(chuniconst),
+        "df_diffs": df_diffs,
         "fingerprint": CURRENT_CHU_FINGERPRINT,
         "elapsed": round(asyncio.get_event_loop().time() - started, 1),
     }

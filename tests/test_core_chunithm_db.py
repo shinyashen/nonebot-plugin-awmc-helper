@@ -190,3 +190,49 @@ async def test_rows_catalog_roundtrip(db):
     assert we.star == 4
     assert we.notes is not None
     assert we.notes.tap == 599
+
+
+# ---------------------------------------------------------------------------
+# CN 定数交叉对账（水鱼 vs 落雪，2026-12-03 接入：防单源错值无感知）
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_crosscheck_divingfish(db):
+    """对账四态：交集一致零差异、差异记 warning、0.0 哨兵跳过、水鱼失败
+    返回 -1 不影响主管线。"""
+
+    import respx
+
+    from nonebot_plugin_awmc_helper.core import chunithm_db
+
+    base = "https://www.diving-fish.com/api/chunithmprober"
+
+    def _lxns_payload():
+        import chu_fixtures
+
+        return chu_fixtures.make_chu_lxns_songs()
+
+    with respx.mock(assert_all_called=False) as m:
+        _mock_lxns(m)
+        # 水鱼：B.B.K.K.B.K.K.(3) EXP 落雪 10.0 一致、MASTER 改 9.9 制造差异、
+        # BAS 0.0 哨兵跳过；其余曲目条目缺失 = 天然不在交集
+        df_rows = [
+            {
+                "id": 3,
+                "title": "B.B.K.K.B.K.K.",
+                "ds": [0.0, 6.0, 10.0, 9.9, 13.7, 0.0],
+            }
+        ]
+        m.get(f"{base}/music_data").respond(json=df_rows)
+        songs = await chunithm_db._fetch_lxns_songs_for_test()
+        diffs = await chunithm_db._crosscheck_divingfish(songs)
+        assert diffs == 1  # 仅 MASTER 一处差异（BAS 哨兵跳过、EXP 一致）
+
+    # 水鱼失败 → -1（主管线不受影响）
+    with respx.mock(assert_all_called=False) as m2:
+        _mock_lxns(m2)
+        m2.get(f"{base}/music_data").respond(500)
+        songs = await chunithm_db._fetch_lxns_songs_for_test()
+        assert await chunithm_db._crosscheck_divingfish(songs) == -1
