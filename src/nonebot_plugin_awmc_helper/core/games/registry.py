@@ -178,6 +178,9 @@ def game_gate(*games: GameId) -> Rule:
 MAI_GATE = game_gate(GAME_MAIMAI)
 """舞萌专属指令的共享门禁单例（on_command/on_regex 的 ``rule=`` 直接传）。"""
 
+CHU_GATE = game_gate(GAME_CHUNITHM)
+"""中二专属指令的共享门禁单例（舞萌态或群关闭中二时静默不触发，D3/Q70）。"""
+
 # ---------------------------------------------------------------------------
 # 游戏前缀词（D3 显式前缀单次执行）
 # ---------------------------------------------------------------------------
@@ -228,6 +231,7 @@ def strip_game_prefix(text: str) -> "tuple[GameId | None, str]":
 
 __all__ = [
     "CHUNITHM_SWITCH_FEATURE",
+    "CHU_GATE",
     "GAME_CHUNITHM",
     "GAME_DISPLAY",
     "GAME_MAIMAI",

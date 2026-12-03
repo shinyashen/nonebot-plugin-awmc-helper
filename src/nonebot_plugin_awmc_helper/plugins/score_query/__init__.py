@@ -32,4 +32,6 @@ from .matchers import (  # noqa: F401
     star5_cmd,
     star6_cmd,
     star7_cmd,
+    chu_50_cmd,
+    chu_b50_prefix,
 )

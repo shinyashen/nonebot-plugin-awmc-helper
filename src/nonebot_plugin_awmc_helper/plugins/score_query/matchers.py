@@ -10,7 +10,13 @@ from nonebot_plugin_alconna.uniseg import UniMessage
 
 from ...core import star_rate  # core.star_rate：DX 分数☆自制 rating 计算口径
 from .render import _ginfo_image
-from ...constants import DEFAULT_THEME, UTAGE_ID_BASE, COLOR_TO_LEVEL_INDEX
+from ...constants import (
+    DEFAULT_THEME,
+    UTAGE_ID_BASE,
+    DEFAULT_CHU_THEME,
+    SERVICE_DIVINGFISH,
+    COLOR_TO_LEVEL_INDEX,
+)
 from ...core.help import CommandSpec, help_registry
 from ...core.combo import (
     B40_DAN_SCORE,
@@ -52,17 +58,41 @@ from ...core.binding import (
     at_tolerant,
     query_binding,
     binding_service,
+    strip_at_segments,
     resolve_session_query,
+    resolve_query_binding_game,
 )
 from ...core.maxbest import max_bests, prefetch_covers
-from ...core.sources import Capability
+from ...core.sources import (
+    Capability,
+    ChuSourceBase,
+    ChuDivingFishSource,
+    source_for,
+)
 from ...core.net_score import net_best50_card
-from ...core.games.protocol import GAME_MAIMAI
-from ...core.games.registry import MAI_GATE
+from ...core.render.chu import b50 as chu_b50_render
+from ...core.chunithm_songs import chu_song_service
+from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
+from ...core.games.registry import (
+    CHU_GATE,
+    MAI_GATE,
+    session_game,
+    group_game_enabled,
+)
 
-# 查分族为舞萌专属（C1）：中二查分随 C2 落雪/水鱼双源接入后按复用改造
-# （D5）；MAI_GATE 使中二态下静默不触发（D3），群关中二的降级态不受影响
-b50 = on_command("b50", aliases={"B50"}, block=True, rule=MAI_GATE)
+# b50 双游戏复用（C2，D5/D11）：handler 按发起人会话生效游戏分派
+# （舞萌 B35+B15 ↔ 中二 B30+N20），绝不跨游戏返回；其余查分族暂维持
+# MAI_GATE（中二态静默，D3，随 C3 逐步接入）
+b50 = on_command("b50", aliases={"B50"}, block=True)
+# 中二 b50 显式前缀单次执行（D3）：chu/chunithm + b50（无舞萌语义冲突）
+chu_b50_prefix = on_regex(
+    at_tolerant(r"^(?:chunithm|chu)\s+[bB]50(?:\s+(.+))?$"), block=True
+)
+# 中二态「中二50 / 中二b50」字面语义（Q70 拍板）：舞萌态由 CHU_GATE 静默
+# 让给 combo50（中二类别 best50，D13 红线零破坏），中二态触发中二 b50
+chu_50_cmd = on_regex(
+    at_tolerant(r"^中二[bB]?50(?:\s+(.+))?$"), block=True, rule=CHU_GATE
+)
 b40 = on_command("b40", aliases={"B40"}, block=True, rule=MAI_GATE)
 # 理论最大卡（b50max/b40max）：曲库上界、与用户成绩无关，无需绑定；
 # priority 1（on_command 缺省）先于 combo50 松匹配（max50/max40 否则会被当
@@ -308,6 +338,74 @@ async def _render_b50(
     )
 
 
+async def _chu_b50(session: Session, event: Event | None, username: str) -> None:
+    """中二节奏 b50（B30 + N20）查分收口（b50 / chu b50 / 中二50 共用）：
+
+    - 带用户名参数：水鱼中二公开代查（无需绑定、跳过绑定解析，对齐
+      ``b50 <水鱼用户名>`` 形态）；
+    - 无参 / @某人：复用 ``resolve_query_binding_game``（D11/§1.15——
+      目标行与档案只读不建行，QQ 平台未绑定回退临时水鱼档案按 QQ 公开查，
+      凭据门禁按 ``profile(chunithm)`` 判定）；
+    - 按 ``source_for(GAME_CHUNITHM, profile.service)`` 分派落雪/水鱼双源，
+      渲染薄荷（或用户中二主题）b50 卡。
+    """
+    clean_user = strip_at_segments(username).strip() if username else ""
+    catalog = await chu_song_service.ensure_loaded()
+    if clean_user:
+        df_src = source_for(GAME_CHUNITHM, SERVICE_DIVINGFISH)
+        assert isinstance(df_src, ChuDivingFishSource)
+        res = await df_src.get_b50_public(clean_user)
+        png = await chu_b50_render.chu_b50_bytes(
+            res,
+            catalog=catalog,
+            service=SERVICE_DIVINGFISH,
+            theme=DEFAULT_CHU_THEME,
+        )
+    else:
+        binding, profile = await resolve_query_binding_game(
+            session,
+            event,
+            GAME_CHUNITHM,
+            unbound_hint=(
+                "对方尚未绑定中二查分器，无法代查"
+                "（水鱼可使用「b50 <水鱼用户名>」公开代查）"
+            ),
+        )
+        src = source_for(GAME_CHUNITHM, profile.service)
+        if not isinstance(src, ChuSourceBase):
+            raise UserScoreError("当前中二数据源暂不支持 b50 查询")
+        res = await src.chu_b50(binding, profile, notify_slow=slow_notice())
+        png = await chu_b50_render.chu_b50_bytes(
+            res,
+            catalog=catalog,
+            service=profile.service,
+            theme=profile.theme or DEFAULT_CHU_THEME,
+        )
+    await UniMessage.image(raw=png).finish(at_sender=True)
+
+
+@chu_b50_prefix.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    groups: tuple = RegexGroup(),
+):
+    if not await group_game_enabled(session, GAME_CHUNITHM):
+        return
+    await _chu_b50(session, event, groups[0] or "")
+
+
+@chu_50_cmd.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    groups: tuple = RegexGroup(),
+):
+    await _chu_b50(session, event, groups[0] or "")
+
+
 @b50.handle()
 @handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
 async def _(
@@ -316,6 +414,9 @@ async def _(
     message: Message = CommandArg(),
 ):
     username = message.extract_plain_text().strip()
+    # D11：以发起人的会话生效游戏为准（只读不建行，带参公开代查同样生效）
+    if await session_game(session) == GAME_CHUNITHM:
+        await _chu_b50(session, event, username)
     if username:  # 水鱼公开代查：b50 <水鱼用户名>（extract_plain_text 丢弃 at 段，
         # 纯 at 触发下方绑定链；对齐 Hoshino 的参数取法）
         player, bests = await score_service.get_b50_by_username(username)
@@ -668,7 +769,9 @@ async def _(groups: tuple = RegexGroup()):
 # ---------------------------------------------------------------- 帮助声明
 
 _MAI_GAMES = frozenset({GAME_MAIMAI})
-"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+_CHU_GAMES = frozenset({GAME_CHUNITHM})
+_MULTI_GAMES = frozenset({GAME_MAIMAI, GAME_CHUNITHM})
+"""指令归属游戏集（D5）：b50 双游戏复用，其余舞萌专属维持 MAI_GATE 静默。"""
 
 help_registry.declare(
     plugin="awmc.score_query",
@@ -677,19 +780,44 @@ help_registry.declare(
     description="b50 / ap50 / 单曲成绩 / 谱面统计",
     commands=[
         CommandSpec(
-            games=_MAI_GAMES,
+            games=_MULTI_GAMES,
             matcher=b50,
             name="b50",
             aliases=("B50",),
             capability=Capability.B50,
-            brief="B50 成绩大图（带参数=水鱼用户名代查，@某人=代查）",
+            brief="B50 成绩大图（舞萌 B35+B15 / 中二 B30+N20，带参数或 @代查）",
             detail=(
-                "查询自己的 B50 成绩大图。\n"
+                "查询 B50 成绩大图（按当前游戏自动切换："
+                "舞萌 B35+B15 / 中二 B30+N20）。\n"
                 "格式：b50 [@某人|水鱼用户名]\n"
-                "带参数=水鱼公开代查（无需绑定）；@某人 代查优先用对方绑定，"
-                "对方未绑定时 QQ 平台回退水鱼按 QQ 公开查询。\n"
+                "带参数=水鱼公开代查（无需绑定）；@某人 代查以发起人当前游戏为准，"
+                "优先用对方该游戏绑定，对方未绑定时 QQ 平台回退水鱼按 QQ 公开查询。\n"
                 "水鱼公开查询凭据优先级：绑定用户名 > QQ 号。\n"
-                "数据源为日服 NET 时按日服定数与现行版本组装。"
+                "舞萌数据源为日服 NET 时按日服定数与现行版本组装。"
+            ),
+        ),
+        CommandSpec(
+            games=_CHU_GAMES,
+            matcher=chu_b50_prefix,
+            name="chu b50",
+            aliases=("chunithm b50",),
+            capability=Capability.B50,
+            brief="单次穿透查中二节奏 B50（B30+N20）成绩卡",
+            detail=(
+                "无需切换游戏，单次查询中二节奏 B50（B30+N20）成绩大图。\n"
+                "格式：chu b50 [@某人|水鱼用户名]"
+            ),
+        ),
+        CommandSpec(
+            games=_CHU_GAMES,
+            matcher=chu_50_cmd,
+            name="中二50",
+            aliases=("中二b50",),
+            capability=Capability.B50,
+            brief="中二态查中二节奏 B50（舞萌态保持中二类别条件50）",
+            detail=(
+                "中二节奏状态下查询中二 B50（B30+N20）成绩卡；\n"
+                "舞萌状态下「中二50 / 中二b50」保持舞萌中二类别条件50 语义。"
             ),
         ),
         CommandSpec(
