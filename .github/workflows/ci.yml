@@ -24,7 +24,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      # 显式传配置：_typos.toml 排除 tests/data/snapshots（真实数据快照的
+      # 哈希名/别名原文会被误报为拼写错误，内容不可改动）
       - uses: crate-ci/typos@master
+        with:
+          config: _typos.toml
 
   basedpyright:
     name: BasedPyright

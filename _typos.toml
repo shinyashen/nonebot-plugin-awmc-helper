@@ -1,0 +1,5 @@
+# typos 拼写检查配置（CI typos job 用）
+# tests/data/snapshots/ 是真实数据快照（曲绘哈希名、社区别名原文、日文曲名），
+# 内容不可改动；哈希名片段与短别名（ba/aci 等）会被误报为拼写错误，整目录排除。
+[files]
+extend-exclude = ["tests/data/snapshots"]

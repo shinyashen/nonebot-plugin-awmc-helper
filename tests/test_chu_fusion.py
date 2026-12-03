@@ -65,10 +65,14 @@ def test_fuse_jp_fields_and_jp_only_rows():
     """otoge 交集回填 JP 字段（CN 数据不动）+ JP-only 建行。"""
     cat = _fuse()
     # 交集：B.B.K.K.B.K.K.（otoge id=3 同曲）→ image/version_jp/date_jp 回填
+    # （哈希名从快照取值断言，避免源数据字面量散落测试代码）
+    expected_image = next(
+        x["image"] for x in chu_fixtures.make_otoge_live() if x["id"] == "3"
+    )
     bkk = cat[3]
     assert bkk.version_cn == 10000  # CN 侧不动
     assert bkk.version_jp == "無印"
-    assert bkk.image == "d739ba44da6798a0.jpg"
+    assert bkk.image == expected_image
     assert bkk.genre_cn == "其他游戏"
     assert bkk.genre_jp == "VARIETY"
     # 交集曲补 JP 独有难度谱（2175 otoge 有 Ult、落雪快照无）
