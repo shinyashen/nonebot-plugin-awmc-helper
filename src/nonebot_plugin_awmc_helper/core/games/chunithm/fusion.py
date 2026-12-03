@@ -149,9 +149,13 @@ def fuse(
     catalog: dict[int, ChuSongData] = {}
     if lxns is None:
         return catalog
-    # 第一遍：普通条目建行（普通谱 difficulty 0–4 归条目自身 id）
+    # 第一遍：普通条目建行（普通谱 difficulty 0–4 归条目自身 id）。
+    # 落雪 disabled = 国服下架（Q71 实测：中二落雪的删除形态为留列打标或
+    # 整条移出）——**行照常建**（普通谱/JP 数据保留：WE 归挂宿主信息完整、
+    # 复活免重建），仅 CN 列不设（CN 视图排除；复活时落雪恢复即回 CN 视图）
     we_items: list[ChuSong] = []
     for song in lxns:
+        disabled = song.disabled
         normal = [c for c in song.difficulties if not c.is_we]
         if normal:
             row = ChuSongData(
@@ -159,9 +163,9 @@ def fuse(
                 title=song.title,
                 artist=song.artist,
                 bpm=str(song.bpm),
-                genre_cn=song.genre,
-                version_cn=song.version,
-                date_cn=_date_int(song.release_date),
+                genre_cn=None if disabled else song.genre,
+                version_cn=None if disabled else song.version,
+                date_cn=None if disabled else _date_int(song.release_date),
                 locked=song.locked,
                 rights=song.rights,
                 map=song.map,
@@ -218,7 +222,8 @@ def _attach_lxns_we(catalog: dict[int, ChuSongData], song: ChuSong) -> None:
         target_id = chart.origin_id if chart.origin_id is not None else song.id
         row = catalog.get(target_id)
         if row is None:
-            # 原曲未收录国服：WE 条目元数据即原曲元数据（落雪口径）
+            # 原曲未收录国服：WE 条目元数据即原曲元数据（落雪口径，CN 列
+            # 跟随 WE 条目自身在役态——宿主缺失多为未收录，WE 在役即可见）
             row = ChuSongData(
                 id=target_id,
                 title=song.title,

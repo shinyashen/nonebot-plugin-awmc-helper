@@ -316,6 +316,43 @@ async def _crosscheck_divingfish(songs: "list") -> int:
     return diffs
 
 
+async def _detect_removals(
+    catalog: "dict[int, fusion.ChuSongData]", *, jp_available: bool
+) -> dict:
+    """本轮删除/复活检测（对比旧库可见集，仅日志+统计；写库前调用）。
+
+    可见集 = version_cn 非空（CN 视图）/ version_jp 非空（JP 视图）。
+    信号已由融合层承载：CN 消失 = 落雪条目移出或 disabled 打标；JP 消失 =
+    otoge 现役缺席。``jp_available=False``（otoge 缺档轮）JP 侧不判定
+    （catalog 未含 JP 重建，全部 JP 行会被误报消失）。
+    """
+    old_rows, _charts = await store.load_chu_catalog()
+    old_catalog = _rows_to_catalog(old_rows, _charts)
+    old_cn = {i for i, r in old_catalog.items() if r.is_cn}
+    old_jp = {i for i, r in old_catalog.items() if r.is_jp}
+    new_cn = {i for i, r in catalog.items() if r.is_cn}
+    new_jp = {i for i, r in catalog.items() if r.is_jp} if jp_available else old_jp
+    report = {
+        "cn_removed": len(old_cn - new_cn),
+        "cn_added": len(new_cn - old_cn),
+        "jp_removed": len(old_jp - new_jp) if jp_available else 0,
+        "jp_added": len(new_jp - old_jp) if jp_available else 0,
+    }
+    for label, gone in (
+        ("CN", sorted(old_cn - new_cn)),
+        ("JP", sorted(old_jp - new_jp)) if jp_available else ("JP", []),
+    ):
+        if gone:
+
+            def _title(i: int) -> str:
+                r = catalog.get(i) or old_catalog.get(i)
+                return r.title if r else "?"
+
+            names = "、".join(f"{i}「{_title(i)}」" for i in gone[:10])
+            logger.warning(f"chunithm 检测到{label}侧下架 {len(gone)} 首：{names}")
+    return report
+
+
 async def refresh(*, include_jp: bool = True) -> dict:
     """中二规范表刷新（CN 主源 + 可选 JP 基线），返回统计（已记日志）。
 
@@ -339,6 +376,13 @@ async def refresh(*, include_jp: bool = True) -> dict:
         logger.warning("chunithm 管线：融合产物为空（异常 payload），本轮放弃")
         return {"status": "empty"}
     song_rows, chart_rows = _catalog_to_rows(catalog)
+    # 删除/复活检测（Q71，用户拍板 2026-12-03）：写库前对比旧库可见集。
+    # 信号口径（实测）：CN = 落雪条目整条移出（closed-world「在列→消失」）
+    # + disabled 打标（融合层已把 disabled 曲 CN 列排除）；JP = otoge 现役
+    # 缺席（拉取成功轮才判定，缺档轮 otoge_data None 时跳过 JP 对比）。
+    # 「行保留 vs 行删除」取整表替换的行删除语义——用户面等价（复活自动
+    # 重建行+别名快照独立不孤儿），管线更简。只记日志+统计，不做墓碑。
+    report = await _detect_removals(catalog, jp_available=otoge_data is not None)
     if otoge_data is not None:
         await store.replace_chu_catalog(song_rows, chart_rows)
     else:
@@ -360,15 +404,22 @@ async def refresh(*, include_jp: bool = True) -> dict:
         "jp_available": otoge_data is not None,
         "chuniconst": bool(chuniconst),
         "df_diffs": df_diffs,
+        "removals": report,
         "fingerprint": CURRENT_CHU_FINGERPRINT,
         "elapsed": round(asyncio.get_event_loop().time() - started, 1),
     }
+    removal_note = ""
+    if report["cn_removed"] or report["jp_removed"]:
+        removal_note = (
+            f"，本轮删除 CN {report['cn_removed']} / JP {report['jp_removed']}"
+            f"（复活/新增 CN {report['cn_added']} / JP {report['jp_added']}）"
+        )
     logger.info(
         f"chunithm 管线刷新完成：CN {result['cn_songs']} 曲 / "
         f"{result['charts']} 谱面（WE {result['we_charts']} 归原曲）/ "
         f"别名 {result['aliases']} 条，JP 侧"
-        f"{'在场' if otoge_data is not None else '缺档（保留旧值）'}，"
-        f"耗时 {result['elapsed']}s"
+        f"{'在场' if otoge_data is not None else '缺档（保留旧值）'}"
+        f"{removal_note}，耗时 {result['elapsed']}s"
     )
     from . import work
 
