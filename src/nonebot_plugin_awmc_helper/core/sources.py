@@ -24,6 +24,7 @@ core.binding。能力门禁、拦截文案、帮助标注、能力清单随之�
 import asyncio
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar
+from dataclasses import dataclass
 
 import httpx
 from maimai_py import (
@@ -45,6 +46,7 @@ from maimai_py import (
 )
 from nonebot.log import logger
 
+from . import store
 from .ext import ExtError
 from .ext import divingfish as df_ext
 from .songs import song_service
@@ -61,12 +63,15 @@ from .binding import (
     SERVICE_DIVINGFISH,
     UserBinding,
     BindingError,
+    UserGameProfile,
     binding_service,
 )
 from .ext.net import NET_ERROR_MESSAGES, NetError
 from .net_score import NetScoreError, net_score_service
 from .plate_source import filter_cn_plates
-from .games.protocol import GAME_MAIMAI
+from .games.protocol import GAME_MAIMAI, GAME_CHUNITHM
+from .games.chunithm.enums import ChuFullComboType, rank_of_score
+from .games.chunithm.models import ChuBests, ChuScore, ChuPlayer, ChuRatingTrend
 
 if TYPE_CHECKING:
     from maimai_py import ScoreExtend
@@ -76,10 +81,13 @@ __all__ = [
     "DF_AGREEMENT_HINT",
     "SOURCES",
     "Capability",
+    "ChuB50Result",
+    "ChuSourceBase",
     "SourceBase",
     "UserScoreError",
     "access_denied_hint",
     "command_hints",
+    "source_for",
     "source_of",
     "support_note",
 ]
@@ -191,6 +199,7 @@ class Capability(str, Enum):
     PLATES = "plates"  # 牌子完成表 / 牌子进度
     PLAYER = "players"  # 查分器玩家资料（b50 卡头 / 排名的前置）
     MY_RANKING = "my_ranking"  # 水鱼 RA 榜个人排名
+    TREND = "trend"  # 中二 Rating 趋势（落雪独有，水鱼侧走 SourceBase 默认拒答）
 
 
 CAP_LABELS: dict[Capability, str] = {
@@ -200,6 +209,7 @@ CAP_LABELS: dict[Capability, str] = {
     Capability.PLATES: "牌子进度",
     Capability.PLAYER: "玩家信息",
     Capability.MY_RANKING: "RA 排名",
+    Capability.TREND: "Rating 趋势",
 }
 """能力域 → 中文标签（拦截文案用；b50 本身即指令名不译）。"""
 
@@ -460,6 +470,16 @@ class SourceBase:
         """RA 榜个人定位：返回 (榜内条目, 名次)；未上榜 None。"""
         raise self.unsupported(Capability.MY_RANKING)
 
+    async def get_trend(
+        self,
+        binding: UserBinding,
+        *,
+        version: int | None = None,
+        notify_slow=None,
+    ) -> "list[ChuRatingTrend]":
+        """中二 Rating 趋势（仅落雪中二支持，其余源默认拒答）。"""
+        raise self.unsupported(Capability.TREND)
+
     # ---- 附属钩子（抓取提示 / 卡面身份，默认空实现） ----
 
     def needs_fetch(self, binding: UserBinding) -> bool:
@@ -605,12 +625,21 @@ class ProberSource(SourceBase):
 
 
 class DivingFishSource(ProberSource):
-    """水鱼适配器：全能力 + RA 榜定位 + 公开代查 + OAuth 资料兜底。"""
+    """水鱼适配器：舞萌全能力 + RA 榜定位 + 公开代查 + OAuth 资料兜底。"""
 
     key = SERVICE_DIVINGFISH
     zh_name = "水鱼数据源"
     short_zh = "水鱼"
-    capabilities = frozenset(Capability)
+    capabilities = frozenset(
+        {
+            Capability.B50,
+            Capability.MINFO,
+            Capability.SCORES_ALL,
+            Capability.PLATES,
+            Capability.PLAYER,
+            Capability.MY_RANKING,
+        }
+    )
 
     async def get_player(
         self,
@@ -822,14 +851,560 @@ class NetSource(SourceBase):
         return net_score_service.player_of(binding)
 
 
+# ---------------------------------------------------------------- 中二节奏数据源（C2）
+# D5 二维注册（键 = (GAME_CHUNITHM, service)）：落雪为双修主源（个人 API Bearer
+# 零改造，Q67），水鱼为公开键备选源。凭据语义（multigame-architecture §1.14/
+# §1.15）：站点级凭据两游戏通用——落雪 token 链、水鱼 OAuth/Import-Token 都
+# 在 user_binding；每游戏独立的只有 profile 的 service/theme/中二好友码。
+
+
+@dataclass
+class ChuB50Result:
+    """中二 b50 查询产物（B30 + N20 成绩区 + 官方合计 Rating + 卡头身份）。
+
+    ``player``：落雪源携带完整 ChuPlayer（收藏品/好友码/OP 等卡面身份）；
+    水鱼源无收藏品字段恒 None，身份走 ``player_name`` + ``qqid``（QQ 头像
+    回退链，chunithm-mint-theme-spec §2.1）。``rating`` 为官方合计值
+    （落雪 ChuPlayer.rating / 水鱼 payload rating），不用成绩逐条加和——
+    落雪 rating 构成含 S10（Selection 10），卡面仅展示 B30/N20 分区。
+    """
+
+    bests: "ChuBests"
+    rating: float
+    player: "ChuPlayer | None" = None
+    player_name: str = "PLAYER"
+    qqid: int | None = None
+
+
+_CHU_LXNS_SYNC_HINT = (
+    "该落雪账号尚未同步中二节奏数据：\n"
+    "请先登录落雪查分器（https://maimai.lxns.net/）同步一次中二成绩后重试"
+)
+"""落雪个人 API 404（认证通过、查无中二玩家）的处置文案（Q67 实测语义）。"""
+
+_CHU_LXNS_PRIVACY_HINT = (
+    "该玩家在落雪查分器设置了隐私限制，落雪拒绝了本次访问：\n"
+    "请在 落雪查分器 → 隐私设置 中允许第三方通过好友码查询中二数据后再试"
+)
+"""落雪开发者 API 403（中二侧 allow_third_party_fetch 开关，与舞萌独立）。"""
+
+_CHU_LXNS_DEV_TOKEN_HINT = (
+    "落雪开发者 Token 未配置或已失效，无法按好友码查询：请联系管理员检查部署配置\n"
+    "（对方也可自行绑定后由您直接查询）"
+)
+"""落雪开发者 API 401（开发者 token 缺失/无效，部署问题）。"""
+
+_CHU_DF_AGREEMENT_HINT = (
+    "该水鱼账号尚未同意水鱼查分器的用户协议，水鱼拒绝了本次访问：\n"
+    "请登录水鱼查分器网页（https://www.diving-fish.com/chunithmprober/）"
+    "同意用户协议后再试"
+)
+"""水鱼中二侧未同意用户协议（与舞萌同形不同站，URL 指中二 prober）。"""
+
+_CHU_DF_NOT_FOUND_HINT = (
+    "没有找到这个水鱼账号（中二）：请确认水鱼用户名/QQ 已在水鱼查分器绑定，"
+    "且账号中存有中二节奏成绩"
+)
+
+
+def _map_chu_error(e: Exception) -> UserScoreError:
+    """中二数据源异常 → 用户文案（落雪 LxnsError / 水鱼 ext 分支）。"""
+    from .games.chunithm.lxns import LxnsError, LxnsAuthError, LxnsNetworkError
+
+    if isinstance(e, LxnsNetworkError) or isinstance(e, httpx.RequestError):
+        return UserScoreError("查分器网络异常，请稍后再试")
+    if isinstance(e, LxnsAuthError):
+        # 个人 API 401 由续期阶梯先行处理，此处是 403（隐私）等兜底
+        return UserScoreError(_CHU_LXNS_PRIVACY_HINT)
+    if isinstance(e, LxnsError):
+        if e.status_code == 404:
+            return UserScoreError(_CHU_LXNS_SYNC_HINT)
+        return UserScoreError(f"落雪中二查询失败：{e}")
+    if isinstance(e, df_ext.DivingFishAgreementRequired):
+        return UserScoreError(_CHU_DF_AGREEMENT_HINT)
+    if isinstance(e, df_ext.DivingFishUserNotFoundError):
+        return UserScoreError(_CHU_DF_NOT_FOUND_HINT)
+    if isinstance(e, df_ext.ExtError):
+        return UserScoreError(str(e))
+    return UserScoreError("查询失败，请稍后再试")
+
+
+class ChuSourceBase(SourceBase):
+    """中二数据源基座：查询面按 (binding, profile(game)) 装配。
+
+    与舞萌侧 SourceBase 的差异：凭据装配吃**每游戏档案**（profile 的
+    service/中二好友码），站点级凭据仍从 binding 行取（§1.15 差异①）；
+    返回类型为中二领域模型（ChuPlayer/ChuBests），不经 maimai_py。
+    ``capabilities`` 一致性由 test_core_sources 守护（泛用方法
+    get_b50/get_player 薄委托到中二查询面）。
+    """
+
+    game = GAME_CHUNITHM
+
+    async def chu_b50(
+        self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
+    ) -> ChuB50Result:
+        raise self.unsupported(Capability.B50)
+
+    async def chu_player(
+        self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
+    ) -> ChuPlayer:
+        raise self.unsupported(Capability.PLAYER)
+
+    async def chu_scores_all(
+        self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
+    ) -> "list[ChuScore]":
+        raise self.unsupported(Capability.SCORES_ALL)
+
+    async def chu_trend(
+        self,
+        binding: UserBinding,
+        profile: "UserGameProfile",
+        *,
+        version: int | None = None,
+        notify_slow=None,
+    ) -> "list[ChuRatingTrend]":
+        raise self.unsupported(Capability.TREND)
+
+    async def _profile_of(self, binding: UserBinding) -> "UserGameProfile":
+        profile = await binding_service.resolve_profile(
+            binding, GAME_CHUNITHM, ensure=True
+        )
+        assert profile is not None
+        return profile
+
+    async def get_b50(self, binding: UserBinding, notify_slow=None):
+        """SourceBase 泛用面（注册表一致性守护与第三方消费）：
+        解析档案后委托 :meth:`chu_b50`，返回其成绩区。"""
+        result = await self.chu_b50(
+            binding, await self._profile_of(binding), notify_slow
+        )
+        return result.bests
+
+    async def get_player(self, binding: UserBinding, notify_slow=None):
+        """SourceBase 泛用面：委托 :meth:`chu_player`（返回 ChuPlayer）。"""
+        return await self.chu_player(
+            binding, await self._profile_of(binding), notify_slow
+        )
+
+    async def get_scores_all(self, binding: UserBinding, notify_slow=None):  # type: ignore[override]
+        """SourceBase 泛用面：委托 :meth:`chu_scores_all`（返回 list[ChuScore]）。"""
+        return await self.chu_scores_all(
+            binding, await self._profile_of(binding), notify_slow
+        )
+
+
+class ChuLxnsSource(ChuSourceBase):
+    """落雪中二适配器（双修主源）：个人 API Bearer + 好友码开发者 API。
+
+    查询路径（凭据都在目标行内，发送者与 @ 代查同构——token 读的是令牌
+    本人，与舞萌代查复用目标凭据同语义）：
+
+    - 行内有落雪 OAuth token → 个人 API（Bearer；401 走续期阶梯，与舞萌
+      同款 0/5/10s——落雪新令牌生效有短延迟）；好友码从中二玩家资料顺带
+      学到 profile(chunithm)（对齐舞萌侧 token 响应自动拿好友码）；
+    - 无 token 有中二好友码 → 开发者 API（好友码代查他人唯一路径；受对方
+      中二侧隐私开关控制；401 = 部署开发者 token 缺失）。
+    """
+
+    key = SERVICE_LXNS
+    zh_name = "落雪中二数据源"
+    short_zh = "落雪"
+    capabilities = frozenset(
+        {
+            Capability.B50,
+            Capability.PLAYER,
+            Capability.SCORES_ALL,
+            Capability.TREND,
+        }
+    )
+
+    def _client(self):
+        from .chunithm_db import chu_client
+
+        return chu_client()
+
+    async def _user_call(self, binding: UserBinding, make, notify_slow=None):
+        """个人 API 调用 + 401 续期阶梯（复用舞萌的 refresh_lxns 与
+        生效延迟口径；403 隐私类不续期直接映射；404 透传给调用方区分未同步）。"""
+        from .games.chunithm.lxns import (
+            LxnsError,
+            LxnsAuthError,
+            LxnsNotFoundError,
+        )
+
+        await binding_service.preflight_lxns(binding)
+        try:
+            return await make(binding.lxns_token)
+        except LxnsNotFoundError:
+            raise
+        except LxnsAuthError as e:
+            if e.status_code != 401:
+                raise _map_chu_error(e) from e
+        except (LxnsError, httpx.RequestError) as e:
+            raise _map_chu_error(e) from e
+        status = await binding_service.refresh_lxns(binding)
+        if status == "dead":
+            raise UserScoreError("落雪授权已过期，请重新「绑定落雪」") from None
+        if status != "refreshed":
+            raise UserScoreError("落雪查分器暂时无法访问，请稍后再试") from None
+        last: Exception | None = None
+        for delay in (0, 5, 10):
+            if delay >= 10 and notify_slow is not None:
+                try:
+                    await notify_slow()
+                except Exception:
+                    logger.debug("慢查询提示发送失败（不影响查询）")
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                return await make(binding.lxns_token)
+            except LxnsNotFoundError:
+                raise
+            except LxnsAuthError as e2:
+                if e2.status_code != 401:
+                    raise _map_chu_error(e2) from e2
+                last = e2  # 生效延迟窗口内继续阶梯
+            except (LxnsError, httpx.RequestError) as e2:
+                raise _map_chu_error(e2) from e2
+        logger.warning(f"落雪中二续期后阶梯重试（0/5/10s）仍 401：{last!r}")
+        raise UserScoreError("落雪查分器暂时无法访问，请一分钟后再试") from last
+
+    async def _dev_call(self, make):
+        from .games.chunithm.lxns import (
+            LxnsError,
+            LxnsAuthError,
+            LxnsNotFoundError,
+        )
+
+        try:
+            return await make()
+        except LxnsAuthError as e:
+            # 开发者 API 无 Bearer：401 = 开发者 token 缺失/无效（部署面）
+            if e.status_code == 401:
+                raise UserScoreError(_CHU_LXNS_DEV_TOKEN_HINT) from e
+            raise UserScoreError(_CHU_LXNS_PRIVACY_HINT) from e
+        except LxnsNotFoundError as e:
+            raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
+        except (LxnsError, httpx.RequestError) as e:
+            raise _map_chu_error(e) from e
+
+    async def _learn_friend_code(
+        self, binding: UserBinding, profile: "UserGameProfile", player: ChuPlayer
+    ) -> None:
+        """中二好友码自动落档（OAuth 自动链路，§1.14）：与舞萌侧「token
+        响应自动拿 friend_code」同理；仅持久化行落档（@ 代查临时行只读不建行），
+        已有值不覆盖（手动 fallback 值优先）。"""
+        if profile.lxns_friend_code is None and player.friend_code:
+            if await store.get_binding(binding.platform, binding.user_id) is not None:
+                await binding_service.bind_chunithm_friend_code(
+                    profile, player.friend_code
+                )
+
+    async def _fetch_pair(self, binding: UserBinding, profile, notify_slow=None):
+        """(玩家资料, bests) 并行拉取：token 优先个人 API，缺 token 走
+        好友码开发者 API（门禁保证二者至少其一）。个人 API 404（未同步
+        中二数据）且有好友码时回落开发者 API。"""
+        from .games.chunithm.lxns import LxnsNotFoundError
+
+        client = self._client()
+        if binding.lxns_token:
+            try:
+                player, bests = await asyncio.gather(
+                    self._user_call(
+                        binding,
+                        lambda token: client.user_player(token),
+                        notify_slow,
+                    ),
+                    self._user_call(binding, lambda token: client.user_bests(token)),
+                )
+            except LxnsNotFoundError as e:
+                if profile.lxns_friend_code is None:
+                    raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
+                player, bests = await self._dev_pair(profile)
+            await self._learn_friend_code(binding, profile, player)
+            return player, bests
+        return await self._dev_pair(profile)
+
+    async def _dev_pair(self, profile):
+        client = self._client()
+        fc = profile.lxns_friend_code
+        if fc is None:  # 门禁已挡，防御
+            raise UserScoreError(_CHU_LXNS_SYNC_HINT)
+        return await asyncio.gather(
+            self._dev_call(lambda: client.player(fc)),
+            self._dev_call(lambda: client.bests(fc)),
+        )
+
+    async def chu_b50(
+        self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
+    ) -> ChuB50Result:
+        player, bests = await self._fetch_pair(binding, profile, notify_slow)
+        return ChuB50Result(
+            bests=bests,
+            rating=float(player.rating),
+            player=player,
+            player_name=player.name,
+            qqid=binding_service.qq_of(binding),
+        )
+
+    async def chu_player(
+        self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
+    ) -> ChuPlayer:
+        from .games.chunithm.lxns import LxnsNotFoundError
+
+        client = self._client()
+        if binding.lxns_token:
+            try:
+                player = await self._user_call(
+                    binding, lambda token: client.user_player(token), notify_slow
+                )
+            except LxnsNotFoundError as e:
+                if profile.lxns_friend_code is None:
+                    raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
+                player = await self._dev_call(
+                    lambda: client.player(profile.lxns_friend_code)
+                )
+            await self._learn_friend_code(binding, profile, player)
+            return player
+        fc = profile.lxns_friend_code
+        if fc is None:
+            raise UserScoreError(_CHU_LXNS_SYNC_HINT)
+        return await self._dev_call(lambda: client.player(fc))
+
+    async def chu_scores_all(
+        self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
+    ) -> "list[ChuScore]":
+        from .games.chunithm.lxns import LxnsNotFoundError
+
+        client = self._client()
+        if binding.lxns_token:
+            try:
+                return await self._user_call(
+                    binding, lambda token: client.user_scores(token), notify_slow
+                )
+            except LxnsNotFoundError as e:
+                if profile.lxns_friend_code is None:
+                    raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
+        fc = profile.lxns_friend_code
+        if fc is None:
+            raise UserScoreError(_CHU_LXNS_SYNC_HINT)
+        return await self._dev_call(lambda: client.scores(fc))
+
+    async def chu_trend(
+        self,
+        binding: UserBinding,
+        profile: "UserGameProfile",
+        *,
+        version: int | None = None,
+        notify_slow=None,
+    ) -> "list[ChuRatingTrend]":
+        from .games.chunithm.lxns import LxnsNotFoundError
+
+        client = self._client()
+        if binding.lxns_token:
+            try:
+                return await self._user_call(
+                    binding,
+                    lambda token: client.user_trend(token, version=version),
+                    notify_slow,
+                )
+            except LxnsNotFoundError as e:
+                if profile.lxns_friend_code is None:
+                    raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
+        fc = profile.lxns_friend_code
+        if fc is None:
+            raise UserScoreError(_CHU_LXNS_SYNC_HINT)
+        return await self._dev_call(lambda: client.trend(fc, version=version))
+
+    async def get_trend(
+        self,
+        binding: UserBinding,
+        *,
+        version: int | None = None,
+        notify_slow=None,
+    ) -> "list[ChuRatingTrend]":
+        return await self.chu_trend(
+            binding,
+            await self._profile_of(binding),
+            version=version,
+            notify_slow=notify_slow,
+        )
+
+
+_DF_FC_MAP: dict[str, ChuFullComboType] = {
+    "fc": ChuFullComboType.FC,
+    "fullcombo": ChuFullComboType.FC,
+    "aj": ChuFullComboType.AJ,
+    "alljustice": ChuFullComboType.AJ,
+    "ajc": ChuFullComboType.AJC,
+    "alljusticecritical": ChuFullComboType.AJC,
+}
+
+
+class ChuDivingFishSource(ChuSourceBase):
+    """水鱼中二适配器（备选源）：query/player 公开查 + records 全量（Bearer/Token）。
+
+    水鱼中二**无好友码维度**（KarenBot 对好友码直接返回 null）：
+    - 公开 b50/player：绑定用户名优先（有用户名不带 qq，防聊天 QQ ≠ 水鱼 QQ
+      查错账号），无用户名回落 QQ 号；OAuth 用户公开键查无此人时换票 Bearer
+      兜底并顺带学用户名（兜底每人至多一次）；
+    - 全量成绩（SCORES_ALL）：确定性路由（``divingfish_oauth`` → Bearer，否则
+      ``divingfish_import_token`` → Import-Token 头，对齐舞萌 full_identifier）；
+    - 不声明 TREND（落雪独有，继承基类默认拒答）。
+    """
+
+    key = SERVICE_DIVINGFISH
+    zh_name = "水鱼中二数据源"
+    short_zh = "水鱼"
+    capabilities = frozenset({Capability.B50, Capability.PLAYER, Capability.SCORES_ALL})
+
+    async def _query(self, binding: UserBinding) -> dict:
+        """query/player：公开键优先（用户名优先不带 qq）→ OAuth Bearer 兜底。"""
+        username = binding.divingfish_username
+        qq = None if username else binding_service.qq_of(binding)
+        if username or qq is not None:
+            try:
+                return await df_ext.query_chunithm_player(username=username, qq=qq)
+            except df_ext.DivingFishUserNotFoundError as e:
+                if not (
+                    binding.divingfish_oauth
+                    and binding_service.divingfish_subject(binding)
+                ):
+                    raise _map_chu_error(e) from e
+                original = e
+            except df_ext.ExtError as e:
+                raise _map_chu_error(e) from e
+        else:
+            original = None
+        subject = (
+            binding_service.divingfish_subject(binding)
+            if binding.divingfish_oauth
+            else None
+        )
+        if subject is None:
+            if original is not None:
+                raise _map_chu_error(original) from original
+            raise UserScoreError(_CHU_DF_NOT_FOUND_HINT)
+        try:
+            token = await df_ext.exchange_subject_token(subject)
+            data = await df_ext.query_chunithm_player(access_token=token)
+        except df_ext.DivingFishAgreementRequired as e:
+            raise _map_chu_error(e) from e
+        except df_ext.ExtError as e:
+            if original is not None:
+                raise _map_chu_error(original) from original
+            raise _map_chu_error(e) from e
+        learned = data.get("username")
+        if learned:
+            await binding_service.learn_divingfish_username(binding, str(learned))
+        return data
+
+    @staticmethod
+    def _to_chu_score(record: dict) -> ChuScore:
+        """水鱼中二成绩条目 → ChuScore（KarenBot payload 口径）：mid/id、
+        level_index、score、ra、fc（简写 fc/aj/ajc 与全拼统一归一到
+        ChuFullComboType）；水鱼无 rank 字段，按分数阈值推导。"""
+        raw_fc = str(record.get("fc") or "").lower()
+        fc = _DF_FC_MAP.get(raw_fc)
+        score = int(record["score"])
+        ra = float(record.get("ra") or 0.0)
+        return ChuScore(
+            id=int(record["mid"]),
+            level_index=int(record["level_index"]),
+            score=score,
+            rating=ra if ra > 0 else None,
+            song_name=record.get("title") or None,
+            level=record.get("level") or None,
+            full_combo=fc,
+            rank=rank_of_score(score),
+        )
+
+    def _pack_b50(self, data: dict, *, qqid: int | None = None) -> ChuB50Result:
+        records = data.get("records") or {}
+        # N20 口径收口（适配层单点）：水鱼 records = b30 + n20 两组直译
+        # （KarenBot 同款 old=b30/new=n20），无落雪 S10——selections 留空，
+        # 合计 rating 取 payload 官方值
+        bests = ChuBests(
+            bests=[self._to_chu_score(r) for r in records.get("b30", [])],
+            new_bests=[self._to_chu_score(r) for r in records.get("n20", [])],
+        )
+        name = str(data.get("nickname") or data.get("username") or "PLAYER")
+        return ChuB50Result(
+            bests=bests,
+            rating=float(data.get("rating") or 0.0),
+            player=None,  # 水鱼中二无收藏品字段，卡头走名称 + QQ 头像回退链
+            player_name=name,
+            qqid=qqid,
+        )
+
+    async def chu_b50(
+        self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
+    ) -> ChuB50Result:
+        data = await self._query(binding)
+        return self._pack_b50(data, qqid=binding_service.qq_of(binding))
+
+    async def get_b50_public(self, username: str) -> ChuB50Result:
+        """水鱼中二公开代查：``b50 <水鱼用户名>``（无需绑定、零凭据）。"""
+        try:
+            data = await df_ext.query_chunithm_player(username=username)
+        except df_ext.ExtError as e:
+            raise _map_chu_error(e) from e
+        return self._pack_b50(data, qqid=None)
+
+    async def chu_player(
+        self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
+    ) -> ChuPlayer:
+        """水鱼侧玩家信息：query/player 顶层只有昵称与 rating（无收藏品/
+        好友码），装配最小 ChuPlayer 供卡面与绑定校验消费。"""
+        data = await self._query(binding)
+        return ChuPlayer(
+            name=str(data.get("nickname") or data.get("username") or "PLAYER"),
+            rating=float(data.get("rating") or 0.0),
+            friend_code=0,  # 水鱼中二无好友码维度（占位 0，落雪侧才有真值）
+        )
+
+    async def chu_scores_all(
+        self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
+    ) -> "list[ChuScore]":
+        """水鱼中二全量成绩（GET /player/records）：OAuth Bearer 优先，否则
+        Import-Token（账号级两游戏通用，§1.14）。"""
+        subject = (
+            binding_service.divingfish_subject(binding)
+            if binding.divingfish_oauth
+            else None
+        )
+        try:
+            if subject is not None:
+                token = await df_ext.exchange_subject_token(subject)
+                data = await df_ext.fetch_chunithm_records(access_token=token)
+            elif binding.divingfish_import_token:
+                data = await df_ext.fetch_chunithm_records(
+                    import_token=binding.divingfish_import_token
+                )
+            else:
+                raise UserScoreError(_DF_OAUTH_HINT)
+        except df_ext.ExtError as e:
+            raise _map_chu_error(e) from e
+        records = data.get("records") or {}
+        return [self._to_chu_score(r) for r in records.get("best", [])]
+
+
 SOURCES: dict[tuple[str, str], SourceBase] = {
-    (s.game, s.key): s for s in (DivingFishSource(), LxnsSource(), NetSource())
+    (s.game, s.key): s
+    for s in (
+        DivingFishSource(),
+        LxnsSource(),
+        NetSource(),
+        ChuLxnsSource(),
+        ChuDivingFishSource(),
+    )
 }
 """数据源适配器注册表（进程单例）：键 = ``(game, service)`` 二维（D5）——
 每个游戏独立记住用户默认数据源是常态前提（双修玩家舞萌用 NET/水鱼、中二
 用落雪，共用一个 service 字段必然冲突）。game 维度与 core.games.protocol
 的 ``GAME_*`` 同值；``service`` 维度与 core.binding 的 SERVICE_* 一致。
-本期仅舞萌三源，中二源随 C2 落位（注册一行即接入全部门禁/文案派生）。"""
+中二双源 C2 落位：查分指令经 ``source_for(GAME_CHUNITHM, profile.service)``。"""
 
 
 def source_of(service: str) -> SourceBase:
@@ -863,18 +1438,19 @@ def command_hints(service: str) -> str:
     )
 
 
-def support_note(cap: Capability) -> "str | None":
-    """能力域 → 帮助适用性标注；全源支持时 None。
+def support_note(cap: Capability, game: str = GAME_MAIMAI) -> "str | None":
+    """能力域 → 帮助适用性标注（**按游戏面**过滤注册表）；全源支持时 None。
 
-    单源支持标「仅水鱼数据源」；部分源缺失标「日服 NET 暂不支持」
-    （第三方声明未知的 capability 值由调用方忽略，不在此校验）。
+    C2 起注册表跨游戏二维，标注必须限定单游戏视角——否则中二源缺席
+    SCORES_ALL 会把舞萌指令误标「水鱼、落雪 暂不支持」。既有调用方
+    （舞萌帮助/绑定提示）经默认参数 ``game=maimai`` 行为零变化（D13/D16）；
+    第三方声明未知的 capability 值由调用方忽略，不在此校验。
     """
-    supported = [s for s in SOURCES.values() if cap in s.capabilities]
-    if len(supported) == len(SOURCES):
+    game_sources = [s for s in SOURCES.values() if s.game == game]
+    supported = [s for s in game_sources if cap in s.capabilities]
+    if len(supported) == len(game_sources):
         return None
     if len(supported) == 1:
         return f"仅{supported[0].short_zh}数据源"
-    missing = "、".join(
-        s.short_zh for s in SOURCES.values() if cap not in s.capabilities
-    )
+    missing = "、".join(s.short_zh for s in game_sources if cap not in s.capabilities)
     return f"{missing} 暂不支持"

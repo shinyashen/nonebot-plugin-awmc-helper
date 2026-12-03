@@ -46,13 +46,17 @@ _client: ChunithmLxnsClient | None = None
 
 
 def chu_client() -> ChunithmLxnsClient:
-    """落雪中二客户端单例（注入智能代理 client：maimai.lxns.net 属国内直连
-    域，SmartProxyTransport 未命中国外名单自动直连，行为等价裸建）。"""
+    """落雪中二客户端单例（注入智能代理 client 与开发者 token：maimai.lxns.net
+    属国内直连域，SmartProxyTransport 未命中国外名单自动直连；开发者 token
+    用于好友码代查他人等开发者 API 端点，公开端点免鉴权不受影响）。"""
     global _client
     if _client is None:
         from .ext import EXT_CLIENT_TIMEOUT
 
-        _client = ChunithmLxnsClient(create_smart_client(timeout=EXT_CLIENT_TIMEOUT))
+        _client = ChunithmLxnsClient(
+            create_smart_client(timeout=EXT_CLIENT_TIMEOUT),
+            developer_token=plugin_config.awmc_lxns_developer_token,
+        )
     return _client
 
 

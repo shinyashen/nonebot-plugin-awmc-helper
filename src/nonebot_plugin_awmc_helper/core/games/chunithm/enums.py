@@ -79,6 +79,34 @@ class ChuRankType(str, enum.Enum):
     D = "d"
 
 
+_RANK_THRESHOLDS: tuple[tuple[int, ChuRankType], ...] = (
+    (1_009_000, ChuRankType.SSSP),
+    (1_007_500, ChuRankType.SSS),
+    (1_005_000, ChuRankType.SSP),
+    (1_000_000, ChuRankType.SS),
+    (990_000, ChuRankType.SP),
+    (975_000, ChuRankType.S),
+    (950_000, ChuRankType.AAA),
+    (925_000, ChuRankType.AA),
+    (900_000, ChuRankType.A),
+    (800_000, ChuRankType.BBB),
+    (700_000, ChuRankType.BB),
+    (600_000, ChuRankType.B),
+    (500_000, ChuRankType.C),
+)
+
+
+def rank_of_score(score: int) -> ChuRankType:
+    """中二分数（0–1,010,000）→ 评级（官方固定阈值表）。
+
+    水鱼成绩记录不带 rank 字段，由本函数按分数推导；落雪成绩缺省时同口径兜底。
+    """
+    for threshold, rank in _RANK_THRESHOLDS:
+        if score >= threshold:
+            return rank
+    return ChuRankType.D
+
+
 # ---------------------------------------------------------------------------
 # rating 色档（10 档阈值；对照 Rikka painters/chunithm/_config.py 实测口径，
 # 降序自上而下取首个 ``rating >= threshold`` 的档位）

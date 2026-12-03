@@ -27,15 +27,15 @@ import httpx
 from pydantic import ValidationError
 
 from .models import (
-    ChuBests,
     ChuIcon,
-    ChuPlayer,
-    ChuRatingTrend,
-    ChuScore,
     ChuSong,
+    ChuBests,
     ChuPlate,
+    ChuScore,
+    ChuPlayer,
     ChuTrophy,
     ChuCharacter,
+    ChuRatingTrend,
 )
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10, read=30, write=10, pool=10)
@@ -69,9 +69,10 @@ class LxnsNetworkError(LxnsError):
 
 
 class ChunithmLxnsClient:
-    """落雪 CHUNITHM API 客户端（C0 曲库/别名/收藏品列表面）。"""
+    """落雪 CHUNITHM API 客户端（曲库/别名/收藏品 + 开发者/个人玩家族）。"""
 
     BASE_URL = "https://maimai.lxns.net/api/v0/chunithm"
+    USER_BASE_URL = "https://maimai.lxns.net/api/v0/user/chunithm"
 
     def __init__(
         self,
@@ -83,7 +84,7 @@ class ChunithmLxnsClient:
         """注入的外部 client；None 时首次请求时裸建（懒创建，测试可 respx 拦截）。"""
         self._owns_client = client is None
         self.developer_token = developer_token
-        """开发者 token（公开端点可省；留作 C2 玩家族端点鉴权）。"""
+        """开发者 token（公开端点可省；开发者玩家族端点鉴权用）。"""
 
     @property
     def client(self) -> httpx.AsyncClient:
@@ -107,22 +108,29 @@ class ChunithmLxnsClient:
             self._client = None
 
     async def _get(
-        self, path: str, *, name: str, headers: "dict[str, str] | None" = None
+        self,
+        path: str,
+        *,
+        name: str,
+        headers: "dict[str, str] | None" = None,
+        base_url: "str | None" = None,
     ) -> Any:
         """GET + 响应包装解包：返回 ``data`` 字段；非 200/success=false 抛错。
 
-        ``headers``：按请求覆盖（玩家族两套鉴权头；公开端点缺省走实例级
-        开发者 token 头）。401/403 → :class:`LxnsAuthError`、404 →
-        :class:`LxnsNotFoundError`（适配层分派专项文案的依据）。
+        ``headers``：按请求覆盖（传 Bearer 头时不混入开发者 token）；
+        ``base_url``：个人 API 传 :attr:`USER_BASE_URL`（路径在
+        ``/api/v0/user/chunithm`` 而非 ``/api/v0/chunithm`` 下）。
+        401/403 → :class:`LxnsAuthError`、404 → :class:`LxnsNotFoundError`。
         """
-        merged_headers = {**self._headers(), **(headers or {})}
+        req_headers = headers if headers is not None else self._headers()
+        root = base_url or self.BASE_URL
         last_error: httpx.RequestError | None = None
         for attempt in range(1 + _RETRIES):
             if attempt:
                 await asyncio.sleep(_RETRY_BACKOFF * attempt)
             try:
                 resp = await self.client.get(
-                    f"{self.BASE_URL}{path}", headers=merged_headers or None
+                    f"{root}{path}", headers=req_headers or None
                 )
                 break
             except httpx.RequestError as e:
@@ -139,12 +147,20 @@ class ChunithmLxnsClient:
         body = resp.json()
         # 响应双形态兼容（2026-12-03 部署实勘）：chunithm 公开端点为**裸数据
         # 直出**（{"songs": [...]}，无包装——本机快照与服务器 curl 双确认）；
-        # success 包装形态（Rikka/KarenBot 口径，maimai 系端点）保留兼容——
-        # 带 success 键即按包装校验解包，防上游将来改回包装时静默拿到 None。
+        # success 包装形态（Rikka/KarenBot 口径，maimai 系端点及玩家族端点）
+        # 保留兼容——带 success 键即按包装校验解包，并把业务 code 映射为同构异常。
         if isinstance(body, dict) and "success" in body:
             if not body.get("success"):
-                raise LxnsError(
+                code = body.get("code")
+                msg = (
                     f"落雪 {name} 返回失败（{body.get('message') or 'success=false'}）"
+                )
+                if code in (401, 403):
+                    raise LxnsAuthError(msg, status_code=int(code))
+                if code == 404:
+                    raise LxnsNotFoundError(msg, status_code=404)
+                raise LxnsError(
+                    msg, status_code=int(code) if isinstance(code, int) else None
                 )
             return body.get("data")
         return body
@@ -231,9 +247,7 @@ class ChunithmLxnsClient:
 
     async def player(self, friend_code: int) -> ChuPlayer:
         """玩家信息（好友码开发者 API；受对方中二侧隐私开关控制）。"""
-        data = await self._get(
-            f"/player/{friend_code}", name="player（好友码）"
-        )
+        data = await self._get(f"/player/{friend_code}", name="player（好友码）")
         return await self._player_from(data, "player")
 
     async def player_by_qq(self, qq: str) -> ChuPlayer:
@@ -266,49 +280,58 @@ class ChunithmLxnsClient:
     async def user_player(self, access_token: str) -> ChuPlayer:
         """本人玩家信息（个人 API；含中二好友码——绑定自动链路的取值点）。"""
         data = await self._get(
-            "/user/chunithm/player",
+            "/player",
             name="player（个人）",
             headers=self._bearer(access_token),
+            base_url=self.USER_BASE_URL,
         )
         return await self._player_from(data, "player（个人）")
 
     async def user_bests(self, access_token: str) -> ChuBests:
         """本人 Rating 构成（个人 API）：Best 30 + Selection 10 + New 20。"""
         data = await self._get(
-            "/user/chunithm/player/bests",
+            "/player/bests",
             name="bests（个人）",
             headers=self._bearer(access_token),
+            base_url=self.USER_BASE_URL,
         )
         return await self._bests_from(data, "bests（个人）")
 
     async def user_scores(self, access_token: str) -> list[ChuScore]:
         """本人全量成绩（个人 API；开发者 API 拿不到完整游玩信息）。"""
         data = await self._get(
-            "/user/chunithm/player/scores",
+            "/player/scores",
             name="scores（个人）",
             headers=self._bearer(access_token),
+            base_url=self.USER_BASE_URL,
         )
-        return self._parse_scores(data, "scores（个人）")
+        return self._parse_score_list(data, "scores（个人）")
 
     async def user_trend(
         self, access_token: str, *, version: int | None = None
     ) -> list[ChuRatingTrend]:
         """本人 Rating 趋势（个人 API）。"""
-        path = "/user/chunithm/player/trend"
+        path = "/player/trend"
         if version is not None:
             path += f"?version={version}"
         data = await self._get(
-            path, name="trend（个人）", headers=self._bearer(access_token)
+            path,
+            name="trend（个人）",
+            headers=self._bearer(access_token),
+            base_url=self.USER_BASE_URL,
         )
-        return self._parse_scores(data, "trend（个人）")
+        return self._parse_trend_list(data, "trend（个人）")
 
-    def _parse_scores(self, data: Any, name: str) -> list:
-        """成绩/趋势条目列表解析（scores 与 trend 同为裸数组形态）。"""
+    @staticmethod
+    def _parse_score_list(data: Any, name: str) -> list[ChuScore]:
         try:
-            return [self._score_model(name).model_validate(item) for item in data]
+            return [ChuScore.model_validate(item) for item in data]
         except (TypeError, ValidationError) as e:
             raise LxnsError(f"落雪 {name} 返回了不合法的结构") from e
 
     @staticmethod
-    def _score_model(name: str) -> type:
-        return ChuRatingTrend if "trend" in name else ChuScore
+    def _parse_trend_list(data: Any, name: str) -> list[ChuRatingTrend]:
+        try:
+            return [ChuRatingTrend.model_validate(item) for item in data]
+        except (TypeError, ValidationError) as e:
+            raise LxnsError(f"落雪 {name} 返回了不合法的结构") from e

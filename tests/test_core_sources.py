@@ -14,6 +14,7 @@ _CAP_METHODS = {
     "PLATES": "get_plates",
     "PLAYER": "get_player",
     "MY_RANKING": "get_my_ranking",
+    "TREND": "get_trend",
 }
 
 
@@ -71,20 +72,72 @@ def test_registry_shape():
         ("maimai", SERVICE_DIVINGFISH),
         ("maimai", SERVICE_LXNS),
         ("maimai", SERVICE_NET),
+        # C2 中二双源落位（D5 二维注册）：键共享 service 维度，面独立
+        ("chunithm", SERVICE_LXNS),
+        ("chunithm", SERVICE_DIVINGFISH),
     }
     assert source_of(SERVICE_NET).view == "jp"
     assert source_of(SERVICE_LXNS).view == "cn"
     assert source_of(SERVICE_DIVINGFISH).view == "cn"
     # 未知键回落水鱼（与 binding_service.provider 同口径）
     assert source_of("??").key == SERVICE_DIVINGFISH
-    # 二维查表：中二面本期无源（None 交调用方收口）；未知 game 同样 None
-    assert source_for("chunithm", SERVICE_LXNS) is None
+    # 二维查表：中二双源可达、未知 game/service None（无跨游戏回落）
+    assert source_for("chunithm", SERVICE_LXNS) is not None
+    assert source_for("chunithm", SERVICE_DIVINGFISH) is not None
+    assert source_for("chunithm", SERVICE_NET) is None  # NET 仅舞萌
     assert source_for("??", SERVICE_DIVINGFISH) is None
     assert source_for("maimai", SERVICE_NET) is source_of(SERVICE_NET)
 
 
+def test_chu_sources_shape():
+    """中二双源面（C2）：game 维度正确、落雪独有 TREND、水鱼无 TREND。"""
+    from nonebot_plugin_awmc_helper.core.binding import SERVICE_LXNS, SERVICE_DIVINGFISH
+    from nonebot_plugin_awmc_helper.core.sources import (
+        Capability,
+        ChuSourceBase,
+        source_for,
+    )
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+
+    lx = source_for(GAME_CHUNITHM, SERVICE_LXNS)
+    assert lx is not None
+    assert isinstance(lx, ChuSourceBase)
+    assert lx.game == GAME_CHUNITHM
+    assert lx.capabilities == {
+        Capability.B50,
+        Capability.PLAYER,
+        Capability.SCORES_ALL,
+        Capability.TREND,
+    }
+
+    df = source_for(GAME_CHUNITHM, SERVICE_DIVINGFISH)
+    assert df is not None
+    assert isinstance(df, ChuSourceBase)
+    assert df.game == GAME_CHUNITHM
+    assert df.capabilities == {
+        Capability.B50,
+        Capability.PLAYER,
+        Capability.SCORES_ALL,
+    }
+
+
+def test_support_note_per_game():
+    """能力标注按游戏面过滤（C2 注册表跨游戏二维后的口径修正）：
+    舞萌面 MINFO 全支持 → None；中二面未接 MINFO → 标两源均不支持；
+    TREND 仅落雪中二支持 → 标「仅落雪数据源」。"""
+    from nonebot_plugin_awmc_helper.core.sources import Capability, support_note
+
+    assert support_note(Capability.MINFO) is None  # 舞萌面（默认参数，D13 零变化）
+    note = support_note(Capability.MINFO, "chunithm")
+    assert note is not None
+    assert "水鱼" in note
+    assert "落雪" in note
+    assert support_note(Capability.B50, "chunithm") is None
+    assert support_note(Capability.TREND, "chunithm") == "仅落雪数据源"
+
+
 def test_capability_matrix():
-    """能力矩阵：NET b50/minfo/全量/牌子；落雪缺 MY_RANKING；水鱼全量。"""
+    """能力矩阵：NET b50/minfo/全量/牌子；落雪缺 MY_RANKING；水鱼覆盖舞萌全能力。"""
     from nonebot_plugin_awmc_helper.core.sources import (
         Capability,
         source_of,
@@ -97,7 +150,14 @@ def test_capability_matrix():
         Capability.PLATES,
     }
     assert Capability.MY_RANKING not in source_of("lxns").capabilities
-    assert source_of("divingfish").capabilities == set(Capability)
+    assert source_of("divingfish").capabilities == {
+        Capability.B50,
+        Capability.MINFO,
+        Capability.SCORES_ALL,
+        Capability.PLATES,
+        Capability.PLAYER,
+        Capability.MY_RANKING,
+    }
 
 
 # ---------------------------------------------------------------- 门禁与派生文案
@@ -176,6 +236,245 @@ async def test_my_ranking_divingfish(db, songs, monkeypatch):
     entry, rank = hit
     assert entry.username == "tester"
     assert rank == 2
+
+
+# ---------------------------------------------------------------- 中二双源 respx（C2）
+
+
+async def test_chu_lxns_source_oauth_and_dev_fallback(db, monkeypatch):
+    """落雪中二适配器：
+    - OAuth Bearer 走个人 API 并自动学中二好友码落 profile(chunithm)；
+    - 个人 API 404（未同步中二数据）且无好友码 → 给出同步引导文案；
+    - 无 token 仅有好友码 → 走开发者 API；403 → 中二侧隐私文案；
+    - TREND 能力正常返回。
+    """
+    import respx
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.binding import SERVICE_LXNS, binding_service
+    from nonebot_plugin_awmc_helper.core.sources import (
+        ChuLxnsSource,
+        UserScoreError,
+        source_for,
+    )
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+    from nonebot_plugin_awmc_helper.core.games.chunithm.lxns import ChunithmLxnsClient
+
+    src = source_for(GAME_CHUNITHM, SERVICE_LXNS)
+    assert isinstance(src, ChuLxnsSource)
+    # 注入干净客户端（免污染全局单例的 smart transport）
+    test_client = ChunithmLxnsClient(developer_token="dev-tok")
+    monkeypatch.setattr(src, "_client", lambda: test_client)
+
+    player_json = {
+        "name": "ChuUser",
+        "rating": 16.45,
+        "friend_code": 9876543210123,
+        "level": 50,
+        "class_emblem": {"base": 3, "medal": 2},
+        "over_power": 50000.0,
+        "over_power_progress": 50.0,
+    }
+    bests_json = {
+        "bests": [
+            {
+                "id": 3,
+                "song_name": "B.B.K.K.B.K.K.",
+                "level": "14+",
+                "level_index": 3,
+                "score": 1009000,
+                "rating": 16.85,
+                "full_combo": "alljustice",
+                "rank": "sssp",
+            }
+        ],
+        "selections": [],
+        "new_bests": [
+            {
+                "id": 2816,
+                "song_name": "RE Aoharu",
+                "level": "13",
+                "level_index": 3,
+                "score": 1008000,
+                "rating": 15.10,
+                "full_combo": "fullcombo",
+                "rank": "sss",
+            }
+        ],
+    }
+
+    # 1) OAuth Bearer 走个人 API + 自动学中二好友码
+    binding = await binding_service.ensure("qq", "80001")
+    await binding_service.bind_lxns(binding, token="chu-jwt", friend_code=111111)
+    profile = await binding_service.profile_of(binding, GAME_CHUNITHM)
+    assert profile.lxns_friend_code is None
+
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player").respond(
+            json={"success": True, "code": 200, "data": player_json}
+        )
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/bests").respond(
+            json={"success": True, "code": 200, "data": bests_json}
+        )
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/trend").respond(
+            json={
+                "success": True,
+                "code": 200,
+                "data": [
+                    {
+                        "rating": 16.45,
+                        "bests_rating": 16.4,
+                        "selections_rating": 16.3,
+                        "new_bests_rating": 16.5,
+                    }
+                ],
+            }
+        )
+        res = await src.chu_b50(binding, profile)
+        trend = await src.get_trend(binding)
+
+    assert res.rating == 16.45
+    assert res.player is not None
+    assert res.player_name == "ChuUser"
+    assert len(res.bests.bests) == 1
+    assert len(res.bests.new_bests) == 1
+    assert len(trend) == 1
+    # 自动学到的中二好友码与舞萌好友码互不串
+    saved_chu = await store.get_profile("qq", "80001", GAME_CHUNITHM)
+    saved_mai = await store.get_profile("qq", "80001", "maimai")
+    assert saved_chu is not None
+    assert saved_chu.lxns_friend_code == 9876543210123
+    assert saved_mai is not None
+    assert saved_mai.lxns_friend_code == 111111
+
+    # 2) 个人 API 404（未同步中二数据）且无好友码 → 提示先同步
+    b_unsync = await binding_service.ensure("qq", "80002")
+    await binding_service.bind_lxns(b_unsync, token="chu-jwt-2", friend_code=None)
+    p_unsync = await binding_service.profile_of(b_unsync, GAME_CHUNITHM)
+    with respx.mock(assert_all_called=False) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player").respond(
+            status_code=404
+        )
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/bests").respond(
+            status_code=404
+        )
+        with pytest.raises(UserScoreError, match="尚未同步中二节奏数据"):
+            await src.chu_b50(b_unsync, p_unsync)
+
+    # 3) 仅好友码（@代查他人 / fallback）：走开发者 API，403 → 中二隐私提示
+    b_fc = await binding_service.ensure("qq", "80003")
+    p_fc = await binding_service.profile_of(b_fc, GAME_CHUNITHM)
+    await binding_service.bind_chunithm_friend_code(p_fc, 9876543210123)
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/chunithm/player/9876543210123").respond(
+            status_code=403
+        )
+        with pytest.raises(UserScoreError, match="隐私设置"):
+            await src.chu_player(b_fc, p_fc)
+
+
+async def test_chu_divingfish_source_public_and_records(db):
+    """水鱼中二适配器：
+    - 公开 query/player（用户名优先不带 qq / QQ 公开查 / b50 <用户名> 公开代查）；
+    - fc 简写（fc/aj/ajc）归一为 ChuFullComboType + 分数推导 rank；
+    - Import-Token 读 /player/records 全量成绩；
+    - TREND 走 SourceBase 默认拒答。
+    """
+    import respx
+
+    from nonebot_plugin_awmc_helper.core.binding import (
+        SERVICE_DIVINGFISH,
+        binding_service,
+    )
+    from nonebot_plugin_awmc_helper.core.sources import (
+        UserScoreError,
+        ChuDivingFishSource,
+        source_for,
+    )
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import (
+        ChuRankType,
+        ChuFullComboType,
+    )
+
+    src = source_for(GAME_CHUNITHM, SERVICE_DIVINGFISH)
+    assert isinstance(src, ChuDivingFishSource)
+
+    df_payload = {
+        "username": "df_tester",
+        "nickname": "水鱼中二玩家",
+        "rating": 15.88,
+        "records": {
+            "b30": [
+                {
+                    "cid": 100,
+                    "mid": 3,
+                    "title": "B.B.K.K.B.K.K.",
+                    "level": "14+",
+                    "level_index": 3,
+                    "level_label": "Master",
+                    "ds": 14.7,
+                    "score": 1009500,
+                    "ra": 16.85,
+                    "fc": "aj",
+                }
+            ],
+            "n20": [
+                {
+                    "cid": 200,
+                    "mid": 2816,
+                    "title": "RE Aoharu",
+                    "level": "13",
+                    "level_index": 3,
+                    "level_label": "Master",
+                    "ds": 13.0,
+                    "score": 1007600,
+                    "ra": 15.01,
+                    "fc": "fc",
+                }
+            ],
+        },
+    }
+
+    binding = await binding_service.ensure("qq", "80004")
+    await binding_service.bind_divingfish_username(binding, "df_tester")
+    await binding_service.bind_divingfish_token(binding, "imp-tok")
+    profile = await binding_service.profile_of(binding, GAME_CHUNITHM)
+
+    with respx.mock(assert_all_called=True) as m:
+        r_pub = m.post(
+            "https://www.diving-fish.com/api/chunithmprober/query/player"
+        ).respond(json=df_payload)
+        r_rec = m.get(
+            "https://www.diving-fish.com/api/chunithmprober/player/records"
+        ).respond(
+            json={
+                "username": "df_tester",
+                "nickname": "水鱼中二玩家",
+                "rating": 15.88,
+                "records": {"best": df_payload["records"]["b30"]},
+            }
+        )
+        res = await src.chu_b50(binding, profile)
+        pub = await src.get_b50_public("df_tester")
+        all_scores = await src.chu_scores_all(binding, profile)
+
+    # 有用户名时不带 qq（防聊天 QQ ≠ 水鱼 QQ 查错账号）
+    assert r_pub.calls[0].request.content == b'{"username":"df_tester"}'
+    assert r_rec.calls[0].request.headers["Import-Token"] == "imp-tok"
+    assert res.rating == 15.88
+    assert res.player is None
+    assert res.player_name == "水鱼中二玩家"
+    assert res.bests.bests[0].full_combo == ChuFullComboType.AJ
+    assert res.bests.bests[0].rank == ChuRankType.SSSP
+    assert res.bests.new_bests[0].full_combo == ChuFullComboType.FC
+    assert res.bests.new_bests[0].rank == ChuRankType.SSS
+    assert pub.qqid is None
+    assert len(all_scores) == 1
+
+    # 水鱼中二不支持 TREND → SourceBase 默认拒答
+    with pytest.raises(UserScoreError, match="暂不支持Rating 趋势"):
+        await src.get_trend(binding)
 
 
 def test_derived_texts():

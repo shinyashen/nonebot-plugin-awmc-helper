@@ -20,6 +20,106 @@ RECORDS_URL = "https://www.diving-fish.com/api/maimaidxprober/player/records"
 
 CHUNITHM_MUSIC_DATA_URL = "https://www.diving-fish.com/api/chunithmprober/music_data"
 
+CHUNITHM_QUERY_PLAYER_URL = (
+    "https://www.diving-fish.com/api/chunithmprober/query/player"
+)
+CHUNITHM_RECORDS_URL = "https://www.diving-fish.com/api/chunithmprober/player/records"
+
+
+async def query_chunithm_player(
+    *,
+    qq: int | None = None,
+    username: str | None = None,
+    access_token: str | None = None,
+) -> dict:
+    """水鱼中二 ``query/player`` 直连（C2 双源备选；中二无好友码维度）。
+
+    三形态（zh-api-document；Bearer 与公开键不混用——Bearer 请求不接受
+    qq/username 参数，查询对象由令牌决定）：
+
+    - ``access_token`` 给定 → Bearer 本人形态（OAuth，含 ``chunithm.records.read``）；
+    - 否则 ``username``/``qq`` → 公开形态（零凭据，b50 公开代查主路径）。
+
+    返回原始 dict：``{username, nickname, rating, records: {b30, n20}}``；
+    400 抛 :class:`DivingFishUserNotFoundError`（查无此人，含 QQ 未绑水鱼）；
+    403「用户协议」抛 :class:`DivingFishAgreementRequired`；其余非 200 抛
+    :class:`ExtError`；网络异常经 :func:`ext_request` 包装。
+    """
+    if access_token:
+        payload: dict = {}
+    else:
+        payload = {}
+        if qq is not None:
+            payload["qq"] = str(qq)
+        if username is not None:
+            payload["username"] = username
+        if not payload:
+            raise ValueError("query_chunithm_player 需要 qq/username/access_token 之一")
+    headers = {"Authorization": f"Bearer {access_token}"} if access_token else None
+    resp = await ext_request(
+        "POST",
+        CHUNITHM_QUERY_PLAYER_URL,
+        name="水鱼中二查询",
+        json=payload,
+        headers=headers,
+    )
+    message = ""
+    try:
+        data = resp.json()
+        message = str(data.get("message") or "")
+    except Exception:
+        data = None
+    if resp.status_code == 400:
+        raise DivingFishUserNotFoundError("水鱼查分器查无此人")
+    if resp.status_code == 403 and "用户协议" in message:
+        raise DivingFishAgreementRequired(message)
+    if resp.status_code != 200:
+        raise ExtError(f"水鱼中二查询失败（HTTP {resp.status_code}）")
+    if not isinstance(data, dict):
+        raise ExtError("水鱼中二查询返回了无效数据")
+    return data
+
+
+async def fetch_chunithm_records(
+    *,
+    access_token: str | None = None,
+    import_token: str | None = None,
+) -> dict:
+    """水鱼中二 ``GET /player/records``（全量成绩：OAuth Bearer 或 Import-Token）。
+
+    Bearer 需 ``chunithm.records.read`` scope；Import-Token 与舞萌账号级通用
+    （multigame-architecture §1.14）。返回 ``{username, nickname, rating,
+    records: {best: [...], r10: [...]}}``。
+    """
+    if access_token:
+        headers = {"Authorization": f"Bearer {access_token}"}
+    elif import_token:
+        headers = {"Import-Token": import_token}
+    else:
+        raise ValueError("fetch_chunithm_records 需要 access_token 或 import_token")
+    resp = await ext_request(
+        "GET",
+        CHUNITHM_RECORDS_URL,
+        name="水鱼中二全量成绩",
+        network_message="水鱼查分器网络异常，请稍后再试",
+        headers=headers,
+    )
+    message = ""
+    try:
+        data = resp.json()
+        message = str(data.get("message") or "")
+    except Exception:
+        data = None
+    if resp.status_code == 403 and "用户协议" in message:
+        raise DivingFishAgreementRequired(message)
+    if resp.status_code in (400, 401):
+        raise DivingFishUserNotFoundError(message or "水鱼凭据无效或已过期")
+    if resp.status_code != 200:
+        raise ExtError(f"水鱼中二全量成绩读取失败（HTTP {resp.status_code}）")
+    if not isinstance(data, dict):
+        raise ExtError("水鱼中二全量成绩返回了无效数据")
+    return data
+
 
 async def fetch_chunithm_music_data() -> list[dict]:
     """直连拉取水鱼中二曲库（CN 对账源，2026-12-03 接入）。
