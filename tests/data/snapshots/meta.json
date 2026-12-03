@@ -1,61 +1,64 @@
 {
- "captured_at": "2026-10-05",
- "policy": "测试数据一律取材真实快照；随版本推进失效的「当前态」场景允许构造，须在本目录留有取材原型或于 fixture 注明构造语义",
- "sources": {
-  "maimaiinfo": {
-   "commit": "638126f",
-   "date": "2026-10-04",
-   "files": "static/all_data.json + static/dschange.json",
-   "note": "dschange 顶层 __increments__ 上游已废，快照内该段继承自上一轮采集（b5a4eb0），仅覆盖解析器旧格式兼容路径"
+ "files": {
+  "captured_at": "2026-10-05",
+  "policy": "测试数据一律取材真实快照；随版本推进失效的「当前态」场景允许构造，须在本目录留有取材原型或于 fixture 注明构造语义",
+  "sources": {
+   "maimaiinfo": {
+    "commit": "638126f",
+    "date": "2026-10-04",
+    "files": "static/all_data.json + static/dschange.json",
+    "note": "dschange 顶层 __increments__ 上游已废，快照内该段继承自上一轮采集（b5a4eb0），仅覆盖解析器旧格式兼容路径"
+   },
+   "otoge-db": {
+    "commit": "7c024f4",
+    "date": "2026-09-29",
+    "files": "maimai/data/maimai_songs.json + music-ex-deleted.json + maimai/wiki-cache/533799.html.gz"
+   },
+   "lxns": {
+    "url": "https://maimai.lxns.net/api/v0/maimai/song/list",
+    "date": "2026-09-29"
+   },
+   "divingfish": {
+    "url": "https://www.diving-fish.com/api/maimaidxprober/music_data",
+    "date": "2026-09-29"
+   },
+   "yuzu": {
+    "url": "https://www.yuzuchan.moe/api/v2/aliases/maimaidx/{aliases,votes}",
+    "date": "2026-09-29"
+   },
+   "munet": {
+    "url": "https://apidashboard3.mumur.net:42081/api/v3/mai2/Mai2Music/{BrowseFilters,Search,GetById}",
+    "date": "2026-09-29"
+   },
+   "munet_inarau": {
+    "file": "munet_inarau.json",
+    "date": "2026-10-06",
+    "note": "居並ぶ穀物と溜息まじりの運送屋 MAGiCAL 标准谱面追加场景（get_by_id=MuNET GetById/1154 实时取回，SD+DX 混合条目、SD 段 2026-10-04 入库；otoge=本地克隆 5e47c5a music-ex.json 现役条目含 lev_* SD 全套；maimaiinfo=本地克隆 638126f all_data[11154] DX 原谱）"
+   },
+   "gamerch": {
+    "url": "https://gamerch.com/maimai/",
+    "date": "2026-10-01",
+    "files": "gamerch_designer_pages/（534017/1003533/534036 譜面製作者一覧 + 533799/534105/533989 歌曲页 + 1011740/796273 リスト页）",
+    "note": "谱师别名调研（local/reference/designer-alias-notes.md）；三页一覧为 designer_alias_graph 解析 fixture"
+   },
+   "yuzu_plate": {
+    "url": "https://www.yuzuchan.moe/api/v2/maimaidx/music/get_plate",
+    "date": "2026-10-11",
+    "note": "逐牌曲单全量 21 键（真…彩 + 舞/舞ReMASTER + 国服组合牌），未裁剪；国服牌子过筛（Q60）基准数据"
+   },
+   "chunithm_lxns": {
+    "url": "https://maimai.lxns.net/api/v0/chunithm/{song/list?notes=true,alias/list}",
+    "date": "2026-12-03",
+    "files": "chu_lxns_songs.json（10 条场景选条）+ chu_lxns_alias.json（807 曲全量）",
+    "note": "C0 中二数据层（docs/chunithm-songdb.md）；全量 payload 1,466 曲/5,790 谱面实测定案：曲级可选 rights(102)/map(67)/locked(76)，谱面级 WE 专属 origin_id/kanji/star（52 张全带）；WE=独立 8xxx 条目恒单张谱、origin_id 指宿主（定位对标舞萌宴谱）"
+   },
+   "chunithm_otoge": {
+    "commit": "线上 raw main（2026-12-03 实测现役 1,788，本地克隆 7c024f4 为 1,790，上游日更漂移）",
+    "date": "2026-12-03",
+    "files": "chunithm/data/{music-ex,music-ex-intl,music-ex-deleted}.json → chu_otoge_{live,intl,deleted}.json",
+    "note": "live 17 条场景选条（交集/Ult/Random 宿主+WE×6 多 WE/无宿主 WE×4 跳过场景/JP-only newflag/Mate 代/intl=0）+ 1 条「（构造）无宿主样例」（otoge WE 无宿主且 CN 亦无的独立建行路径，现网 4 例无宿主 WE 的 kanji 全部有落雪归挂、无真实原型）；intl 11 条（含 live 缺席 id 8098/8168/525 验证在位集独立性）；deleted 2 条（FLARE + WE 光）"
+   }
   },
-  "otoge-db": {
-   "commit": "7c024f4",
-   "date": "2026-09-29",
-   "files": "maimai/data/maimai_songs.json + music-ex-deleted.json + maimai/wiki-cache/533799.html.gz"
-  },
-  "lxns": {
-   "url": "https://maimai.lxns.net/api/v0/maimai/song/list",
-   "date": "2026-09-29"
-  },
-  "divingfish": {
-   "url": "https://www.diving-fish.com/api/maimaidxprober/music_data",
-   "date": "2026-09-29"
-  },
-  "yuzu": {
-   "url": "https://www.yuzuchan.moe/api/v2/aliases/maimaidx/{aliases,votes}",
-   "date": "2026-09-29"
-  },
-  "munet": {
-   "url": "https://apidashboard3.mumur.net:42081/api/v3/mai2/Mai2Music/{BrowseFilters,Search,GetById}",
-   "date": "2026-09-29"
-  },
-  "munet_inarau": {
-   "file": "munet_inarau.json",
-   "date": "2026-10-06",
-   "note": "居並ぶ穀物と溜息まじりの運送屋 MAGiCAL 标准谱面追加场景（get_by_id=MuNET GetById/1154 实时取回，SD+DX 混合条目、SD 段 2026-10-04 入库；otoge=本地克隆 5e47c5a music-ex.json 现役条目含 lev_* SD 全套；maimaiinfo=本地克隆 638126f all_data[11154] DX 原谱）"
-  },
-  "gamerch": {
-   "url": "https://gamerch.com/maimai/",
-   "date": "2026-10-01",
-   "files": "gamerch_designer_pages/（534017/1003533/534036 譜面製作者一覧 + 533799/534105/533989 歌曲页 + 1011740/796273 リスト页）",
-   "note": "谱师别名调研（local/reference/designer-alias-notes.md）；三页一覧为 designer_alias_graph 解析 fixture"
-  },
-  "yuzu_plate": {
-   "url": "https://www.yuzuchan.moe/api/v2/maimaidx/music/get_plate",
-   "date": "2026-10-11",
-   "note": "逐牌曲单全量 21 键（真…彩 + 舞/舞ReMASTER + 国服组合牌），未裁剪；国服牌子过筛（Q60）基准数据"
-  },
-  "chunithm_lxns": {
-   "url": "https://maimai.lxns.net/api/v0/chunithm/{song/list?notes=true,alias/list}",
-   "date": "2026-12-03",
-   "files": "chu_lxns_songs.json（10 条场景选条）+ chu_lxns_alias.json（807 曲全量）",
-   "note": "C0 中二数据层（docs/chunithm-songdb.md）；全量 payload 1,466 曲/5,790 谱面实测定案：曲级可选 rights(102)/map(67)/locked(76)，谱面级 WE 专属 origin_id/kanji/star（52 张全带）；WE=独立 8xxx 条目恒单张谱、origin_id 指宿主（定位对标舞萌宴谱）"
-  },
-  "chunithm_otoge": {
-   "commit": "线上 raw main（2026-12-03 实测现役 1,788，本地克隆 7c024f4 为 1,790，上游日更漂移）",
-   "date": "2026-12-03",
-   "files": "chunithm/data/{music-ex,music-ex-intl,music-ex-deleted}.json → chu_otoge_{live,intl,deleted}.json",
-   "note": "live 17 条场景选条（交集/Ult/Random 宿主+WE×6 多 WE/无宿主 WE×4 跳过场景/JP-only newflag/Mate 代/intl=0）+ 1 条「（构造）无宿主样例」（otoge WE 无宿主且 CN 亦无的独立建行路径，现网 4 例无宿主 WE 的 kanji 全部有落雪归挂、无真实原型）；intl 11 条（含 live 缺席 id 8098/8168/525 验证在位集独立性）；deleted 2 条（FLARE + WE 光）"
-  }
+  "chu_chuniconst_catalog.json": "chuni-const catalog 真实裁剪（index 5ce9554b2c30，2026-12-03 联网拉取）：场景条目 ALIVE(2490，EXP 官方未公布 → HDD 观察值 9.0)/RE Aoharu(2816)/B.B.K.K.B.K.K.(3)/タイガーランペイージ(27)；cells 稀疏化（缺失索引 None，解析守卫兼容）。上游 = unknnownnn003/chuni-const（SDHD HDD dump 观察值，日服无 CN）。刷新：重跑 local/scratch 抓取（manifest.index 随内容换名）。"
  }
 }

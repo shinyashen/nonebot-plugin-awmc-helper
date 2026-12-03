@@ -222,6 +222,31 @@ OTOGE_CHUNITHM_BASE = (
 )
 
 
+CHUNICONST_MANIFEST_URL = "https://raw.githubusercontent.com/unknnownnn003/chuni-const/main/site/data/manifest.json"
+CHUNICONST_RAW_BASE = (
+    "https://raw.githubusercontent.com/unknnownnn003/chuni-const/main/site/data"
+)
+
+
+async def fetch_chuniconst() -> "dict[int, dict[int, float]] | None":
+    """chuni-const HDD 观察值拉取（manifest 解析当前 catalog 文件名）；
+    失败返回 None（本轮跳过回填，JP 无定数谱面由渲染层标级下限兜底）。"""
+    from .ext import fetch_github_raw
+    from .games.chunithm import chuniconst
+
+    _fetch = fetch_github_raw(CHUNICONST_RAW_BASE, source="chuni-const")
+    try:
+        manifest = await _fetch("manifest.json")
+        index = (manifest or {}).get("index")
+        if not index:
+            raise ValueError(f"manifest 缺 index 键：{manifest}")
+        gz = await _fetch(index)
+        return chuniconst.parse_catalog(gz)
+    except Exception as e:
+        logger.warning(f"chunithm 管线：chuni-const 拉取失败（本轮跳过回填）：{e}")
+        return None
+
+
 async def fetch_otoge() -> "tuple[list[dict], list[dict], list[dict]] | None":
     """otoge-db 中二三文件拉取（现役/国际服在位/删除记录）；失败返回 None
     （JP 侧本轮缺档，融合层按「只重建 CN 行」处理）。"""
@@ -256,7 +281,8 @@ async def refresh(*, include_jp: bool = True) -> dict:
         return {"status": "cn_unavailable"}
     otoge_payload = await fetch_otoge() if include_jp else None
     otoge_data = parse_music_ex(*otoge_payload) if otoge_payload is not None else None
-    catalog = fusion.fuse(songs, otoge_data)
+    chuniconst = await fetch_chuniconst() if include_jp else None
+    catalog = fusion.fuse(songs, otoge_data, chuniconst)
     if not catalog:
         logger.warning("chunithm 管线：融合产物为空（异常 payload），本轮放弃")
         return {"status": "empty"}
@@ -280,6 +306,7 @@ async def refresh(*, include_jp: bool = True) -> dict:
         ),
         "aliases": sum(len(v) for v in aliases.values()),
         "jp_available": otoge_data is not None,
+        "chuniconst": bool(chuniconst),
         "fingerprint": CURRENT_CHU_FINGERPRINT,
         "elapsed": round(asyncio.get_event_loop().time() - started, 1),
     }

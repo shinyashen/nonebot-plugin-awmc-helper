@@ -23,7 +23,7 @@ from nonebot import logger
 
 from . import store
 from ..constants import normalize_text, strip_chart_prefix
-from .games.protocol import GAME_CHUNITHM, GameId, SongBrief
+from .games.protocol import GAME_MAIMAI, GAME_CHUNITHM, GameId, SongBrief
 from .games.chunithm.enums import ChuDifficulty, cn_version_name
 from .games.chunithm.fusion import ChuSongData
 
@@ -278,19 +278,64 @@ class ChunithmSongService:
     ) -> dict[str, set[int]]:
         """全量别名索引：native（chu_alias + 本地）+ inherited（跨游戏继承）。
 
-        逐曲查询继承（SQLite 本地毫秒级，指纹失效才重建）；WE-only 行不进
-        索引（别名挂宿主——C0 融合层已把别名对齐到宿主 id，此处仅防御）。
+        **批量读**（2026-12-03 真机反馈：逐曲调 work.aliases_of 在生产库
+        1715 曲上是数千次查询往返，首次查询秒级卡顿）——6 次全表读 +
+        纯内存循环，语义与 :func:`core.work.aliases_of` 逐曲口径逐条等价：
+        native = chu_alias 快照 + 本地别名（chunithm）；inherited = 同
+        music_work 其他游戏成员的别名经 ``strip_chart_prefix`` 剥一层谱面
+        类型前后缀（含宿主曲宴汉字动态集）→ 归一 → 黑名单 → 去重。WE-only
+        行不进索引（别名挂宿主——C0 融合层已把别名对齐到宿主 id，此处仅
+        防御）。
         """
-        from . import work
+        from . import store
+        from .provider import ALIAS_SOURCES
+        from ..constants import strip_chart_prefix
+
+        # native：中二远端快照 + 本地（一次全量）
+        native_by_song = await store.load_chu_aliases(["lxns"])
+        for la in await store.get_local_aliases(GAME_CHUNITHM):
+            native_by_song.setdefault(la.song_id, []).append(la.alias)
+        # 继承源：舞萌侧原生别名（合并库一次 + 舞萌本地一次）与挂接表
+        mai_native = await store.load_song_aliases(list(ALIAS_SOURCES))
+        for la in await store.get_local_aliases(GAME_MAIMAI):
+            mai_native.setdefault(la.song_id, []).append(la.alias)
+        peers_of: dict[tuple[str, int], list[tuple[str, int]]] = {}
+        members = await store.load_music_work_members()
+        by_work: dict[int, list[store.MusicWorkMember]] = {}
+        for m in members:
+            by_work.setdefault(m.work_id, []).append(m)
+        for group in by_work.values():
+            for m in group:
+                peers_of[(m.game, m.song_id)] = [
+                    (o.game, o.song_id) for o in group if o is not m
+                ]
+        excludes = await store.load_alias_excludes(GAME_CHUNITHM)
+        utage_kanji = await store.get_utage_kanji()
 
         index: dict[str, set[int]] = {}
-        for song_id in catalog:
-            row = catalog[song_id]
+        for song_id, row in catalog.items():
             if is_we_only(row):
                 continue
-            native, inherited = await work.aliases_of(GAME_CHUNITHM, song_id)
-            for alias in (*native, *inherited):
-                if alias and normalize_text(alias) != normalize_text(row.title):
+            seen = {normalize_text(a) for a in native_by_song.get(song_id, [])}
+            title_key = normalize_text(row.title)
+            aliases = list(native_by_song.get(song_id, []))
+            for peer_game, peer_id in peers_of.get((GAME_CHUNITHM, song_id), []):
+                peer_aliases = (
+                    mai_native.get(peer_id, [])
+                    if peer_game == GAME_MAIMAI
+                    else native_by_song.get(peer_id, [])
+                )
+                extra = utage_kanji.get(peer_id, set())
+                for alias in peer_aliases:
+                    stripped = strip_chart_prefix(alias, extra_prefixes=extra)
+                    text = stripped[0] if stripped else alias
+                    norm = normalize_text(text)
+                    if not norm or norm in seen or norm in excludes.get(song_id, set()):
+                        continue
+                    seen.add(norm)
+                    aliases.append(text)
+            for alias in aliases:
+                if alias and normalize_text(alias) != title_key:
                     index.setdefault(normalize_text(alias), set()).add(song_id)
         return index
 

@@ -150,3 +150,89 @@ def test_fingerprint_and_cn_view():
     assert by_id[3].difficulties[0].note_designer == "ロシェ＠ペンギン"
     # JP 独有难度谱不混入 CN 视图（2175 只有落雪 4 难度）
     assert not any(d.difficulty.value == 4 for d in by_id[2175].difficulties)
+
+
+# ---------------------------------------------------------------------------
+# chuni-const HDD 观察值补充源（2026-12-03 用户口径：无具体定数先查历史/
+# 观察真值，仍无才 fallback 标级下限）
+# ---------------------------------------------------------------------------
+
+
+def _load_chuniconst_snapshot():
+    """快照 → 解析表（parse_catalog 收 gz 或 dict；gzip 包装走 bytes 分支）。"""
+    import gzip
+    import json
+    from pathlib import Path
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm import chuniconst
+
+    raw = Path(__file__).parent / "data/snapshots/chu_chuniconst_catalog.json"
+    data = json.loads(raw.read_text())
+    return chuniconst.parse_catalog(gzip.compress(json.dumps(data).encode()))
+
+
+def test_chuniconst_parse_catalog():
+    """catalog 解析：官方未公布谱面出 HDD 观察值（ALIVE EXP 9.0），
+    已公布谱面与落雪一致（RE Aoharu EXP 10.2）。"""
+    table = _load_chuniconst_snapshot()
+    assert table[2490] == {0: 3.0, 1: 6.0, 2: 9.0, 3: 12.6}
+    assert table[2816][2] == 10.2
+    assert table[2816][3] == 13.2
+    assert table[2816].get(4) is None  # 无 ULTIMA 谱面无值
+
+
+def test_fuse_chuniconst_backfills_jp_only():
+    """回填作用域：仅 JP 侧无定数谱面（version_cn None）；CN 谱面（落雪）
+    与已公布值一律不覆盖。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm import otoge, fusion
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuSong
+
+    songs = [
+        ChuSong.model_validate(s) for s in chu_fixtures.make_chu_lxns_songs()["songs"]
+    ]
+    otoge = otoge.parse_music_ex(
+        chu_fixtures.make_otoge_live(),
+        chu_fixtures.make_otoge_intl(),
+        chu_fixtures.make_otoge_deleted(),
+    )
+    table = _load_chuniconst_snapshot()
+    catalog = fusion.fuse(songs, otoge, table)
+
+    alive = catalog[2490]
+    assert not alive.is_cn  # JP-only
+    by_diff = {c.difficulty: c for c in alive.charts if not c.is_we}
+    # EXP：otoge 无定数 → HDD 观察值 9.0（不再落渲染层标级下限）
+    assert by_diff[ChuDifficulty.EXPERT].level_value == 9.0
+    # MAS：otoge 已公布 12.6，值一致（不覆盖口径的幂等形态）
+    assert by_diff[ChuDifficulty.MASTER].level_value == 12.6
+
+    bbbkk = catalog[3]
+    assert bbbkk.is_cn  # CN 行
+    for c in bbbkk.charts:
+        # CN 谱面恒落雪口径（chuni-const 同值也不经回填路径——D12 区服独立）
+        assert c.version_cn is not None
+
+
+def test_fuse_chuniconst_missing_is_noop():
+    """chuni-const 缺档（None）：主数据不受影响（CN/JP 与 C0 形态一致）。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm import otoge, fusion
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuSong
+
+    songs = [
+        ChuSong.model_validate(s) for s in chu_fixtures.make_chu_lxns_songs()["songs"]
+    ]
+    data = otoge.parse_music_ex(
+        chu_fixtures.make_otoge_live(),
+        chu_fixtures.make_otoge_intl(),
+        chu_fixtures.make_otoge_deleted(),
+    )
+    catalog = fusion.fuse(songs, data, None)
+    alive = catalog[2490]
+    by_diff = {c.difficulty: c for c in alive.charts if not c.is_we}
+    assert by_diff[ChuDifficulty.EXPERT].level_value is None  # 渲染层标级下限兜底

@@ -1,29 +1,36 @@
-"""查歌族中二分派（C1）：中二态下的查歌/是什么歌/id 查询与文本渲染。
+"""查歌族中二分派（C1）：中二态下的查歌/是什么歌/id 查询与 mint 出图。
 
-呈现形态：中二侧 C1 无成绩与渲染（C2 起接成绩、C2 起接主题渲染），全部
-**文本回复**——单曲详情（各难度标级+定数）/ 列表 25 行分页；日服 fallback
-与「日服限定」标注对齐舞萌查歌五路径的措辞（core.songs 单源复用）。
+呈现形态：单曲命中出**谱面详情卡**（mint C4 定稿版式 1200×1300）、多曲
+命中出**曲目列表图**（mint C7 曲卡双列网格 24/页）；日服 fallback 与
+「日服限定」标注对齐舞萌查歌五路径的措辞（core.songs 单源复用），标注以
+文本段附于图后。曲绘经落雪 CDN 本地缓存预取（并发 8，缺失回占位图）。
 
 本模块无注册副作用（指令 matcher 与 handler 在 :mod:`.matchers`，此处只
 提供分派函数）；数据出口 = core.chunithm_songs（CN/JP 双视图 + 别名继承
-索引），WE 搜索域排除在该服务内收口。
+索引），WE 搜索域排除在该服务内收口；渲染版式 = core.render.chu（数据
+适配单源 core.render.chu.adapt）。
 """
+
+import asyncio
 
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from ...core.songs import SINGLE_JP_NOTE, list_jp_note
-from ...core.chunithm_songs import (
-    chart_line,
-    version_display,
-    category_display,
-    chu_song_service,
-)
+from ...core.songs import SINGLE_JP_NOTE
+from ...core.render.chu import adapt
+from ...core.render.chu import assets as chu_assets
+from ...core.render.tools import image_to_bytes
+from ...core.chunithm_songs import chu_song_service
+from ...core.render.chu.song_list import PER_PAGE, draw_song_list
 from ...core.games.chunithm.fusion import ChuSongData
+from ...core.render.chu.chart_info import render_chart_info
 
-PAGE_SIZE = 25
-"""中二查歌列表每页行数（对齐舞萌查歌列表口径）。"""
+PAGE_SIZE = PER_PAGE
+"""中二查歌列表每页曲卡数（C7 双列网格 12 行）。"""
 
 NOT_FOUND = "没有找到这样的乐曲。\n※ 中二侧别名可用「添加本地别名 <id> <别名>」补充。"
+
+_JACKET_CONCURRENCY = 8
+"""曲绘预取并发上限（落雪 CDN 频控约束，单页 24 张 8 并发秒级）。"""
 
 
 def reply_text(text: str) -> UniMessage:
@@ -31,69 +38,77 @@ def reply_text(text: str) -> UniMessage:
     return UniMessage.text(f" {text}")
 
 
-def _detail_lines(row: ChuSongData) -> str:
-    """单曲详情文本（ID/曲名/曲师/分类/版本/BPM + 各谱面行）。
+async def _prefetch_jackets(rows: "list[ChuSongData]") -> None:
+    """页内曲绘批量预取（best-effort：失败回占位图，不影响出图）。"""
+    sem = asyncio.Semaphore(_JACKET_CONCURRENCY)
 
-    谱面行按难度序（BAS→ULT→WE）；分类为「-」时不占行（JP-only 行可能
-    两侧分类皆缺）。"""
-    lines = [f"「{row.id}」{row.title}"]
-    lines.append(f"曲师：{row.artist}")
-    lines.append(f"分类：{category_display(row)}｜版本：{version_display(row)}")
-    if row.bpm:
-        lines.append(f"BPM：{row.bpm}")
-    lines.extend(chart_line(c) for c in sorted(row.charts, key=lambda c: c.difficulty))
-    return "\n".join(lines)
+    async def _one(song_id: int) -> None:
+        async with sem:
+            await chu_assets.ensure_jacket(song_id)
 
-
-def _list_lines(rows: "list[ChuSongData]", flags: list[bool]) -> str:
-    """列表行（id 标题 版本，逐条日服限定标注对齐舞萌）。"""
-    return "\n".join(
-        f"「{r.id}」 {r.title}（{version_display(r)}）{'（日服限定）' if f else ''}"
-        for r, f in zip(rows, flags)
-    )
+    await asyncio.gather(*(_one(r.id) for r in rows))
 
 
 async def _finish_detail(row: ChuSongData, jp: bool, *, header: str = "") -> None:
-    """单结果出详情文本；日服限定附标注（单结果从简，任务边界）。"""
-    text = _detail_lines(row)
-    if header:
-        text = f"{header}\n{text}"
-    if jp:
-        text += f"\n{SINGLE_JP_NOTE}"
-    await reply_text(text).finish(at_sender=True)
+    """单结果出详情卡；日服限定附标注文本段（单结果从简，任务边界）。"""
+    await chu_assets.ensure_jacket(row.id)
+    d = adapt.detail_dict(
+        row,
+        chu_assets.jacket_image(row.id),
+        chu_assets.version_logo_image(row),
+    )
+    png = image_to_bytes(render_chart_info(d))
+    msg = UniMessage.image(raw=png)
+    suffix = "".join(
+        part
+        for part in (
+            f"\n{header}" if header else "",
+            f"\n{SINGLE_JP_NOTE}" if jp else "",
+        )
+        if part
+    )
+    if suffix:
+        msg = msg.text(suffix)
+    await msg.finish(at_sender=True)
 
 
 async def _finish_list(
     rows: "list[ChuSongData]",
-    flags: "list[bool] | None",
     page: int,
     *,
+    jp_flags: "list[bool] | None" = None,
     header: str = "",
 ) -> None:
-    """多结果列表文本（25/页；flags 与本页行对齐后附列表级日服说明）。"""
-    page_rows, _total = _page_rows(rows, page)
-    shown = page_rows
-    if flags is None:
-        flags = [False] * len(shown)
-    else:
+    """多结果出列表图（24/页）；日服限定按本页 flags 附列表级说明。
+
+    flags 与**全量行**对齐（JP 判定发生在定位层），翻页切片后仅统计本页
+    命中（对齐舞萌 list_jp_note 的「列表中包含/均为」口径）。"""
+    start = (page - 1) * PAGE_SIZE
+    page_rows = rows[start : start + PAGE_SIZE]
+    if not page_rows:
+        page = max(1, -(-len(rows) // PAGE_SIZE))
         start = (page - 1) * PAGE_SIZE
-        flags = flags[start : start + PAGE_SIZE]
-    head = f"{header}\n" if header else ""
-    note = list_jp_note([bool(f) for f in flags])
-    text = head + _list_lines(shown, flags)
-    if note:
-        text += f"\n{note}"
-    if len(rows) > PAGE_SIZE:
-        text += (
-            f"\n第 {page} 页（共 {len(rows)} 首），"
-            f"可「中二查歌 <关键词> {page + 1}」翻页"
+        page_rows = rows[start : start + PAGE_SIZE]
+    await _prefetch_jackets(page_rows)
+    page_flags = [bool(f) for f in (jp_flags or [])[start : start + PAGE_SIZE]]
+    jp_note = ""
+    if page_flags and any(page_flags):
+        jp_note = (
+            "列表中曲目均为日服限定歌曲"
+            if all(page_flags)
+            else "列表中包含日服限定歌曲"
         )
-    await reply_text(text).finish(at_sender=True)
-
-
-def _page_rows(rows: "list[ChuSongData]", page: int) -> "tuple[list[ChuSongData], int]":
-    start = max(page - 1, 0) * PAGE_SIZE
-    return rows[start : start + PAGE_SIZE], max(1, -(-len(rows) // PAGE_SIZE))
+    dicts = [
+        adapt.list_dict(
+            r, chu_assets.jacket_image(r.id), chu_assets.version_logo_image(r)
+        )
+        for r in page_rows
+    ]
+    png = image_to_bytes(draw_song_list(dicts, page, jp_note=jp_note))
+    msg = UniMessage.image(raw=png)
+    if header:
+        msg = msg.text(f"\n{header}")
+    await msg.finish(at_sender=True)
 
 
 async def render_rows(
@@ -103,13 +118,13 @@ async def render_rows(
     jp_flags: "list[bool] | None" = None,
     header: str = "",
 ) -> None:
-    """1 首详情、多首列表（25/页）的统一出口；空列表交调用方兜底。"""
+    """1 首详情卡、多首列表图（24/页）的统一出口；空列表交调用方兜底。"""
     if not rows:
         return
     if len(rows) == 1:
         jp = bool(jp_flags and jp_flags[0])
         await _finish_detail(rows[0], jp, header=header)
-    await _finish_list(rows, jp_flags, page, header=header)
+    await _finish_list(rows, page, jp_flags=jp_flags, header=header)
 
 
 async def search(kind: str, query, page: int = 1) -> None:

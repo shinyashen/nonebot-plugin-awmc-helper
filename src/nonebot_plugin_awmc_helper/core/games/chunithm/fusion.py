@@ -130,13 +130,21 @@ def _chart_from_lxns(chart: ChuChart) -> ChuChartData:
     )
 
 
-def fuse(lxns: list[ChuSong] | None, otoge: OtogeData | None) -> dict[int, ChuSongData]:
+def fuse(
+    lxns: "list[ChuSong] | None",
+    otoge: "OtogeData | None",
+    chuniconst: "dict[int, dict[int, float]] | None" = None,
+) -> "dict[int, ChuSongData]":
     """融合入口：CN 主源（落雪）+ JP 基线（otoge）→ ``{song_id: ChuSongData}``。
 
     - ``lxns=None``：CN 主源缺档，整体返回 ``{}``（无法保证表完整性，调用方
       保留库内现状＝快照降级）；
     - ``otoge=None``：JP 侧本轮缺档，只重建 CN 行（JP 字段留空待下次补齐——
-      调用方不该在缺档时用本产物整表覆盖，见 ``core.chunithm_db`` 写库策略）。
+      调用方不该在缺档时用本产物整表覆盖，见 ``core.chunithm_db`` 写库策略）；
+    - ``chuniconst``：chuni-const HDD 观察值补充源（``{官方 id: {难度值:
+      定数}}``）——为 **JP 侧** 无定数谱面（otoge 历史曲 EXP 段、官方未公布
+      代）回填机台内部真值；CN 谱面恒以落雪为准不覆盖（D12 区服独立）。
+      缺档（拉取失败）仅跳过回填，CN/JP 主数据不受影响。
     """
     catalog: dict[int, ChuSongData] = {}
     if lxns is None:
@@ -171,7 +179,25 @@ def fuse(lxns: list[ChuSong] | None, otoge: OtogeData | None) -> dict[int, ChuSo
 
     if otoge is not None:
         _apply_otoge(catalog, otoge)
+    if chuniconst:
+        _apply_chuniconst(catalog, chuniconst)
     return catalog
+
+
+def _apply_chuniconst(
+    catalog: "dict[int, ChuSongData]", table: "dict[int, dict[int, float]]"
+) -> None:
+    """chuni-const HDD 观察值回填：仅 JP 侧谱面（``version_cn is None``）
+    的 ``level_value`` 缺位；已公布值一律不覆盖。"""
+    for row in catalog.values():
+        consts = table.get(row.id)
+        if not consts:
+            continue
+        for chart in row.charts:
+            if chart.version_cn is not None or chart.is_we:
+                continue
+            if chart.level_value is None and chart.difficulty.value in consts:
+                chart.level_value = consts[chart.difficulty.value]
 
 
 def _attach_lxns_we(catalog: dict[int, ChuSongData], song: ChuSong) -> None:
