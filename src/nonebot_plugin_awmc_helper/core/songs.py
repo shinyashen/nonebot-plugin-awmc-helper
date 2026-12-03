@@ -1349,6 +1349,13 @@ async def full_refresh() -> dict:
         logger.info(f"dan: 段位歌单随曲库管线刷新：{dan_result}")
     except Exception:
         logger.exception("dan: 段位歌单随曲库管线刷新失败（不影响曲库）")
+    # 跨游戏枢纽轻量重算挂接（D14：后台执行，失败不阻塞曲库管线）
+    try:
+        from . import work
+
+        work.schedule_rebuild()
+    except Exception:
+        logger.exception("music_work 重算触发失败（不影响曲库管线）")
     return result
 
 

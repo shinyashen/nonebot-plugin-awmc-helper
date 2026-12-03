@@ -904,9 +904,9 @@ async def add_local_alias(
                         select(MusicWorkMember.work_id).where(
                             col(MusicWorkMember.game) == game,
                             col(MusicWorkMember.song_id) == song_id,
-                        ),
-                        MusicWorkMember.game != game,
-                    )
+                        )
+                    ),
+                    MusicWorkMember.game != game,
                 )
             )
         ).all()
@@ -1207,6 +1207,56 @@ async def load_music_work_members(
         if game is not None:
             stmt = stmt.where(col(MusicWorkMember.game) == game)
         return list((await db.exec(stmt)).all())
+
+
+async def list_game_song_entries(game: str) -> list[tuple[int, str, str]]:
+    """读单游戏全部曲条目 (id, title, artist)（同曲匹配重算输入）。"""
+    model = SongRow if game == GAME_MAIMAI else ChuSongRow
+    async with session() as db:
+        rows = (await db.exec(select(model.id, model.title, model.artist))).all()
+    return [(int(r[0]), str(r[1]), str(r[2])) for r in rows]
+
+
+async def rebuild_work_tables(
+    auto_members: list[MusicWorkMember], work_canonicals: dict[int, tuple[str, str]]
+) -> int:
+    """单事务重建 auto 挂接（core.work 计算产物落库）。
+
+    删除全部 auto 行与失去成员的孤儿 work 行，插入新 auto 行与 work 行
+    （canonical 更新覆盖、已存在的 locked/manual 成员行不动）。返回删除的
+    孤儿 work 数。
+    """
+    async with session() as db:
+        members = list((await db.exec(select(MusicWorkMember))).all())
+        await db.exec(
+            delete(MusicWorkMember).where(col(MusicWorkMember.match_method) == "auto")
+        )
+        keep_works = {m.work_id for m in members if m.match_method != "auto"}
+        keep_works |= {m.work_id for m in auto_members}
+        works = list((await db.exec(select(MusicWork))).all())
+        for w in works:
+            if w.work_id not in keep_works:
+                await db.delete(w)
+        for member in auto_members:
+            db.add(member)
+        for work in works:
+            if work.work_id in work_canonicals:
+                title, artist = work_canonicals[work.work_id]
+                work.canonical_title = title
+                work.canonical_artist = artist
+                work.updated_at = datetime.now()
+        for work_id, (title, artist) in work_canonicals.items():
+            if all(w.work_id != work_id for w in works):
+                db.add(
+                    MusicWork(
+                        work_id=work_id,
+                        canonical_title=title,
+                        canonical_artist=artist,
+                    )
+                )
+        await db.commit()
+        orphaned = len(works) - len(keep_works)
+        return max(orphaned, 0)
 
 
 async def work_peers_of(game: str, song_id: int) -> list[MusicWorkMember]:
