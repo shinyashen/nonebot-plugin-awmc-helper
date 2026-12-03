@@ -1567,9 +1567,7 @@ async def test_chu_search_jp_fallback_single(app: App, chu_env):
 
     row = await chu_song_service.by_id(3024, "jp")
     assert row is not None
-    await _assert_chu_detail(
-        app, "search", "中二查歌 SOMA", row, suffix=f"\n{SINGLE_JP_NOTE}"
-    )
+    await _assert_chu_detail(app, "search", "中二查歌 SOMA", row, suffix=SINGLE_JP_NOTE)
 
 
 @pytest.mark.asyncio
@@ -1635,7 +1633,7 @@ async def test_chu_id_query(app: App, chu_env):
     jp_row = await chu_song_service.by_id(2490, "jp")
     assert jp_row is not None
     await _assert_chu_detail(
-        app, "query_chart", "chu id 2490", jp_row, suffix=f"\n{SINGLE_JP_NOTE}"
+        app, "query_chart", "chu id 2490", jp_row, suffix=SINGLE_JP_NOTE
     )
 
 

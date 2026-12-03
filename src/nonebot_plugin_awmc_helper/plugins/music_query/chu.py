@@ -59,16 +59,11 @@ async def _finish_detail(row: ChuSongData, jp: bool, *, header: str = "") -> Non
     )
     png = image_to_bytes(render_chart_info(d))
     msg = UniMessage.image(raw=png)
-    suffix = "".join(
-        part
-        for part in (
-            f"\n{header}" if header else "",
-            f"\n{SINGLE_JP_NOTE}" if jp else "",
-        )
-        if part
-    )
-    if suffix:
-        msg = msg.text(suffix)
+    # 图片段自身换行：文本段**不带前导 \n**（否则渲染出空行，舞萌 id 路径
+    # 同款用户实测口径）；多段标注间以单个换行分隔
+    notes = [part for part in (header, SINGLE_JP_NOTE if jp else "") if part]
+    if notes:
+        msg = msg.text("\n".join(notes))
     await msg.finish(at_sender=True)
 
 
