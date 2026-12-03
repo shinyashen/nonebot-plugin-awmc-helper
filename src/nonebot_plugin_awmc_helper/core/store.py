@@ -52,6 +52,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..constants import DX_ID_OFFSET, DEFAULT_THEME, SERVICE_DIVINGFISH
 
+# 游戏注册键（枢纽层与本地别名的 game 列口径；core.work 从本模块 re-export）
+GAME_MAIMAI = "maimai"
+GAME_CHUNITHM = "chunithm"
+
 # ---------------------------------------------------------------------------
 # 表定义
 # ---------------------------------------------------------------------------
@@ -110,12 +114,20 @@ class GroupSwitch(TableBase, table=True):
 
 
 class LocalAlias(TableBase, table=True):
-    """本地别名，唯一约束防重；查询时热并入曲库别名索引。"""
+    """本地别名（``game`` 列分游戏：舞萌/中二各一行），唯一约束三列防重。
+
+    多游戏区分（2026-12-03 C0 起）：song_id 空间跨游戏重叠（舞萌 id 39 与中二
+    id 39 是不同曲），唯一约束必须含 ``game``；存量行经
+    :func:`_rebuild_local_alias_for_game` 补 ``game='maimai'``。
+    """
 
     __tablename__ = "local_alias"  # type: ignore[reportGeneralTypeIssues]
-    __table_args__ = (UniqueConstraint("song_id", "alias", name="uq_local_alias"),)
+    __table_args__ = (
+        UniqueConstraint("game", "song_id", "alias", name="uq_local_alias"),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
+    game: str = Field(default=GAME_MAIMAI, index=True)
     song_id: int = Field(index=True)
     alias: str = Field(index=True)
     created_by: str = ""
@@ -367,6 +379,149 @@ class SongPending(TableBase, table=True):
     """归并重试计数（``flush_pending`` 每轮未归并 +1、``upsert_pending`` +1）：
     消费方为 MuNET 批次补充（``munet._PENDING_MAX_ATTEMPTS`` 阈值跳过超限
     候选，防每晚空转）；用户可见的 pending 查歌路径不受该计数限制。"""
+
+
+# ---------------------------------------------------------------------------
+# 中二节奏规范表族（core.games.chunithm.fusion 产物落库；区服独立建模 D12）
+# 结构设计见 docs/chunithm-songdb.md（对外公开版）
+# ---------------------------------------------------------------------------
+
+
+class ChuSongRow(TableBase, table=True):
+    """中二曲目主表：官方 id（落雪/otoge-db 同 id 空间），CN∪JP 并集。
+
+    CN/JP 版本双轨（D12）：``version_cn`` = 落雪数字批次码（None = 国服未收录）、
+    ``version_jp`` = otoge 初登场代名（None = 日服已删/缺档）；分类/日期按区服
+    分列，不做舞萌式 carry-forward 推导。
+    """
+
+    __tablename__ = "chu_song"  # type: ignore[reportGeneralTypeIssues]
+
+    id: int = Field(primary_key=True)
+    title: str = Field(index=True)
+    artist: str = ""
+    bpm: str = ""  # 各源 int/str 混存 → 统一 TEXT（同舞萌 song.bpm）
+    genre_cn: str | None = None  # 落雪中文分类（CN 口径）
+    genre_jp: str | None = None  # otoge catname 日文原值（JP 口径）
+    image: str | None = None  # otoge 官方曲绘哈希名
+    version_cn: int | None = None
+    version_jp: str | None = None
+    date_cn: int | None = None  # 国服上线日 YYYYMMDD
+    date_jp: int | None = None  # 日服初收录日 YYYYMMDD
+    is_new: bool = False  # otoge newflag（日服当前版本新曲）
+    intl: bool = False  # 国际服在位
+    locked: bool = False  # 落雪 locked（B50 不可入）
+    rights: str | None = None
+    map: str | None = None
+
+
+class ChuChartRow(TableBase, table=True):
+    """中二谱面：PK 含 ``we_kanji`` 以区分同宿主多张 WE 谱（otoge 实测同曲多 WE）。
+
+    ``origin_id`` 为 WE 归原曲展示的原曲 id（落雪 ``origin_id`` / otoge 宿主
+    匹配同值）；物量存 JSON（``ChuNotes`` dump，None = 未收录）——中二无舞萌式
+    分项 SQL 过滤需求，一次性物化全读。
+    """
+
+    __tablename__ = "chu_chart"  # type: ignore[reportGeneralTypeIssues]
+
+    song_id: int = Field(primary_key=True)
+    difficulty: int = Field(primary_key=True)  # 0-5（5 = WE）
+    we_kanji: str = Field(primary_key=True, default="")
+    level: str = ""  # 标级串（WE "0"）
+    level_value: float | None = None  # 定数（bas/adv 官方不公布恒 None；WE None）
+    note_designer: str | None = None
+    version_cn: int | None = None  # None = JP 来源行（国服未收录）
+    release_date_cn: int | None = None  # 国服上线日 YYYYMMDD
+    notes: str | None = None  # JSON [total,tap,hold,slide,air,flick] dump
+    star: int | None = None  # WE 星级
+    origin_id: int | None = None  # WE 归原曲
+
+
+class ChuAliasRow(TableBase, table=True):
+    """中二远端别名快照（source=lxns 拉取后整源替换；对标舞萌 song_alias）。
+
+    本地中二别名不在此表——落 ``local_alias``（game 列区分游戏，跨游戏共享
+    写入见 :func:`add_local_alias`）。
+    """
+
+    __tablename__ = "chu_alias"  # type: ignore[reportGeneralTypeIssues]
+
+    source: str = Field(primary_key=True)
+    song_id: int = Field(primary_key=True)
+    alias: str = Field(primary_key=True)
+
+
+# ---------------------------------------------------------------------------
+# 跨游戏枢纽层（架构定案 D7/D8：音乐作品 → 各游戏曲目挂接 + 别名继承黑名单）
+# ---------------------------------------------------------------------------
+
+
+class MusicWork(TableBase, table=True):
+    """抽象音乐作品：跨游戏同曲归并的枢纽实体。
+
+    ``canonical_*`` 为挂接成员的展示基准（人工挂接成员优先，否则首个成员）；
+    行由 :func:`rebuild_music_work` 维护，不设人工编辑面。
+    """
+
+    __tablename__ = "music_work"  # type: ignore[reportGeneralTypeIssues]
+
+    work_id: int | None = Field(default=None, primary_key=True)
+    canonical_title: str = ""
+    canonical_artist: str = ""
+    updated_at: NaiveDatetime = Field(default_factory=datetime.now)
+
+
+class MusicWorkMember(TableBase, table=True):
+    """作品成员挂接：``(game, song_id)`` ↔ ``work_id``。
+
+    ``locked=True``（人工挂接/覆写）永不随重算撤销；``auto`` 行每次重算全量
+    重建（双条件不再满足即拆除，宁缺勿滥）。"""
+
+    __tablename__ = "music_work_member"  # type: ignore[reportGeneralTypeIssues]
+
+    work_id: int = Field(primary_key=True, index=True)
+    game: str = Field(primary_key=True)  # maimai / chunithm
+    song_id: int = Field(primary_key=True)
+    match_method: str = "auto"  # auto / manual（games.chunithm.work 常量）
+    locked: bool = False
+
+
+class WorkAliasExclude(TableBase, table=True):
+    """跨游戏别名继承黑名单（game, song_id, alias_norm）：命中即不继承。
+
+    舞萌宴谱梗等游戏专属别名不跨游戏的收口（D7）；``alias_norm`` 为
+    ``normalize_text`` 归一键，``alias`` 存原文供展示。
+    """
+
+    __tablename__ = "work_alias_exclude"  # type: ignore[reportGeneralTypeIssues]
+
+    game: str = Field(primary_key=True)
+    song_id: int = Field(primary_key=True)
+    alias_norm: str = Field(primary_key=True)
+    alias: str = ""
+    created_by: str = ""
+    created_at: NaiveDatetime = Field(default_factory=datetime.now)
+
+
+class CrossGameLink(TableBase, table=True):
+    """跨游戏联动/移植关系（D8：结构一期打底，查询与数据源二期）。
+
+    典型数据源 = 华立服务号「舞萌丨中二」每期联动情报手工 YAML（沿用
+    songdb 补充源模式）；``unlocked_by_default`` 标注联动解锁随大版本常态
+    解禁（不标会把老早能直接打的曲推给玩家）。本期无写入方，空表。
+    """
+
+    __tablename__ = "cross_game_link"  # type: ignore[reportGeneralTypeIssues]
+
+    target_game: str = Field(primary_key=True)
+    target_song_id: int = Field(primary_key=True)
+    source_game: str = Field(primary_key=True)
+    source_song_id: int = Field(primary_key=True)
+    relation_type: str = Field(primary_key=True)  # 联动解锁 / 移植…
+    region: str | None = None  # cn / jp（联动情报按区服区分，D8）
+    condition_text: str | None = None
+    unlocked_by_default: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -715,19 +870,69 @@ async def set_group_switch(group_id: str, feature: str, enabled: bool) -> None:
         await db.commit()
 
 
-async def add_local_alias(song_id: int, alias: str, created_by: str) -> bool:
-    """添加本地别名，重复返回 False。"""
-    return await _add_if_absent(
+async def add_local_alias(
+    song_id: int,
+    alias: str,
+    created_by: str,
+    *,
+    game: str = GAME_MAIMAI,
+    propagate: bool = True,
+) -> bool:
+    """添加本地别名（单游戏写入），重复返回 False。
+
+    **跨游戏共享写入**（D7 拍板项，2026-12-03）：``propagate=True``（默认）时
+    经 ``music_work_member`` 查该曲已挂接的其他游戏同曲成员，一并写入对方
+    游戏行——「添加本地别名」对已挂接同曲默认双游戏生效。共享写入只单向
+    传递（对方写入不再二次传播，防环）；对方曲库未加载（无 member）时仅写
+    本游戏行，挂接建立后新加的别名自然可共享（存量别名不回溯补写——挂接
+    重算不触发别名迁移，读时继承已覆盖交集曲展示）。
+    """
+    added = await _add_if_absent(
         LocalAlias,
+        col(LocalAlias.game) == game,
         LocalAlias.song_id == song_id,
         LocalAlias.alias == alias,
-        row=LocalAlias(song_id=song_id, alias=alias, created_by=created_by),
+        row=LocalAlias(game=game, song_id=song_id, alias=alias, created_by=created_by),
     )
-
-
-async def get_local_aliases() -> list[LocalAlias]:
+    if not (added and propagate):
+        return added
     async with session() as db:
-        return list((await db.exec(select(LocalAlias))).all())
+        others = (
+            await db.exec(
+                select(MusicWorkMember).where(
+                    col(MusicWorkMember.work_id).in_(
+                        select(MusicWorkMember.work_id).where(
+                            col(MusicWorkMember.game) == game,
+                            col(MusicWorkMember.song_id) == song_id,
+                        ),
+                        MusicWorkMember.game != game,
+                    )
+                )
+            )
+        ).all()
+    for member in others:
+        await _add_if_absent(
+            LocalAlias,
+            col(LocalAlias.game) == member.game,
+            LocalAlias.song_id == member.song_id,
+            LocalAlias.alias == alias,
+            row=LocalAlias(
+                game=member.game,
+                song_id=member.song_id,
+                alias=alias,
+                created_by=created_by,
+            ),
+        )
+    return added
+
+
+async def get_local_aliases(game: str = GAME_MAIMAI) -> list[LocalAlias]:
+    """读取单游戏的本地别名（舞萌语境的既有调用方经默认参数自动收窄）。"""
+    async with session() as db:
+        rows = (
+            await db.exec(select(LocalAlias).where(col(LocalAlias.game) == game))
+        ).all()
+        return list(rows)
 
 
 async def get_utage_kanji() -> dict[int, set[str]]:
@@ -927,6 +1132,149 @@ async def kv_get(key: str) -> Any | None:
     async with session() as db:
         row = (await db.exec(select(KvCache).where(KvCache.key == key))).first()
         return json.loads(row.payload) if row else None
+
+
+# ---------------------------------------------------------------------------
+# 中二节奏 DAO（融合管线写库与 C1 查询消费；表行转换在 core.chunithm_db）
+# ---------------------------------------------------------------------------
+
+
+async def replace_chu_catalog(
+    songs: list["ChuSongRow"], charts: list["ChuChartRow"]
+) -> None:
+    """单事务整表替换中二规范表（融合产物重建轮调用，对标 songdb State.save）。
+
+    仅在 CN 主源（落雪）拉取成功时调用——主源缺席不整表覆盖，库内现状即
+    快照降级。
+    """
+    async with session() as db:
+        await db.exec(delete(ChuChartRow))
+        await db.exec(delete(ChuSongRow))
+        for row in songs:
+            db.add(row)
+        for row in charts:
+            db.add(row)
+        await db.commit()
+
+
+async def load_chu_catalog() -> tuple[list["ChuSongRow"], list["ChuChartRow"]]:
+    """读全量中二规范表（视图物化/指纹冷启动恢复用）。"""
+    async with session() as db:
+        songs = list((await db.exec(select(ChuSongRow))).all())
+        charts = list((await db.exec(select(ChuChartRow))).all())
+    return songs, charts
+
+
+async def save_chu_aliases(source: str, items: dict[int, list[str]]) -> None:
+    """整源替换中二远端别名快照（单事务，同 :func:`save_song_aliases` 口径）。"""
+    async with session() as db:
+        await db.exec(delete(ChuAliasRow).where(col(ChuAliasRow.source) == source))
+        seen: set[tuple[int, str]] = set()
+        for song_id, aliases in items.items():
+            for alias in aliases:
+                if (song_id, alias) in seen:
+                    continue
+                seen.add((song_id, alias))
+                db.add(ChuAliasRow(source=source, song_id=song_id, alias=alias))
+        await db.commit()
+
+
+async def load_chu_aliases(sources: list[str]) -> dict[int, list[str]]:
+    """读取若干源的中二别名快照（song_id → 别名列表）。"""
+    async with session() as db:
+        rows = (
+            await db.exec(
+                select(ChuAliasRow).where(col(ChuAliasRow.source).in_(sources))
+            )
+        ).all()
+    merged: dict[int, list[str]] = {}
+    for row in rows:
+        merged.setdefault(row.song_id, []).append(row.alias)
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# 跨游戏枢纽 DAO（music_work 重算与别名继承消费；写入编排见 core.work）
+# ---------------------------------------------------------------------------
+
+
+async def load_music_work_members(
+    game: str | None = None,
+) -> list[MusicWorkMember]:
+    """读成员挂接（``game=None`` 全量；带 game 过滤单游戏成员）。"""
+    async with session() as db:
+        stmt = select(MusicWorkMember)
+        if game is not None:
+            stmt = stmt.where(col(MusicWorkMember.game) == game)
+        return list((await db.exec(stmt)).all())
+
+
+async def work_peers_of(game: str, song_id: int) -> list[MusicWorkMember]:
+    """该曲所在作品的其他游戏成员（本地别名共享写入与读时继承用）。"""
+    async with session() as db:
+        return list(
+            (
+                await db.exec(
+                    select(MusicWorkMember).where(
+                        col(MusicWorkMember.work_id).in_(
+                            select(MusicWorkMember.work_id).where(
+                                col(MusicWorkMember.game) == game,
+                                col(MusicWorkMember.song_id) == song_id,
+                            )
+                        ),
+                        MusicWorkMember.game != game,
+                    )
+                )
+            ).all()
+        )
+
+
+async def load_alias_excludes(game: str) -> dict[int, set[str]]:
+    """读别名继承黑名单（game → {song_id: {alias_norm}}）。"""
+    async with session() as db:
+        rows = (
+            await db.exec(
+                select(WorkAliasExclude).where(col(WorkAliasExclude.game) == game)
+            )
+        ).all()
+    result: dict[int, set[str]] = {}
+    for row in rows:
+        result.setdefault(row.song_id, set()).add(row.alias_norm)
+    return result
+
+
+async def add_alias_exclude(
+    game: str, song_id: int, alias: str, created_by: str = ""
+) -> bool:
+    """加入继承黑名单（alias_norm 归一入键），重复返回 False。"""
+    from ..constants import normalize_text
+
+    norm = normalize_text(alias)
+    return await _add_if_absent(
+        WorkAliasExclude,
+        WorkAliasExclude.game == game,
+        WorkAliasExclude.song_id == song_id,
+        WorkAliasExclude.alias_norm == norm,
+        row=WorkAliasExclude(
+            game=game,
+            song_id=song_id,
+            alias_norm=norm,
+            alias=alias,
+            created_by=created_by,
+        ),
+    )
+
+
+async def remove_alias_exclude(game: str, song_id: int, alias: str) -> bool:
+    """移除黑名单（按归一键匹配）。"""
+    from ..constants import normalize_text
+
+    return await _delete_row(
+        WorkAliasExclude,
+        WorkAliasExclude.game == game,
+        WorkAliasExclude.song_id == song_id,
+        WorkAliasExclude.alias_norm == normalize_text(alias),
+    )
 
 
 async def kv_set(key: str, payload: Any) -> None:
