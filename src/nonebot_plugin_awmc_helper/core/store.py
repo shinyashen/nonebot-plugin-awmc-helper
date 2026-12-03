@@ -642,37 +642,20 @@ async def init_plugin_db(engine: AsyncEngine, metadata: MetaData) -> None:
 
 
 async def init_db() -> None:
-    """建表（幂等）+ 旧库补列 + 档案拆表回填。
+    """建表（幂等）+ 旧库补列。
 
     模型新增**简单列**（str/bool/int/float/时间，带常量默认或可空）由
-    :func:`_migrate_columns` 的自动迁移覆盖，无需手工登记 DDL；回填/类型
-    变更等复杂迁移走同函数的 ``_MIGRATE_COLUMNS`` 特例通道。
+    :func:`_migrate_columns` 的自动迁移覆盖，无需手工登记 DDL；类型变更等
+    复杂迁移走同函数的 ``_MIGRATE_COLUMNS`` 特例通道。
+
+    ⚠️ 拆表类迁移（如 D6 user_game_profile 回填）**不走运行时自动迁移**，
+    一律一次性脚本（2026-12-04 用户拍板，对齐 local_alias game 列迁移先例）
+    ——见 ``local/scratch/migrate_user_game_profile.py``，部署机停服手动执行
+    一次。运行时对「绑定行有、档案行无」的状态自洽：读路径回落绑定列原值、
+    写路径经 BindingService 懒建档，缺脚本不致错，脚本仅做一次性对齐。
     """
     await init_plugin_db(get_engine(), SQLModel.metadata)
     await _migrate_columns()
-    await _backfill_game_profiles()
-
-
-async def _backfill_game_profiles() -> None:
-    """存量 user_binding → profile(maimai) 回填（D6 拆表迁移，幂等）。
-
-    ``INSERT OR IGNORE`` 按主键 ``(platform, user_id, game)`` 去重：首次
-    升级为每个绑定行建舞萌档案（五字段原值照抄），此后重复 init_db 不动
-    已有档案行（档案自此与绑定行各自演进，读路径以档案为权威）。新库
-    user_binding 为空时本语句零行写入，纯空转。
-    """
-    async with get_engine().begin() as conn:
-        await conn.execute(
-            text(
-                "INSERT OR IGNORE INTO user_game_profile "
-                "(platform, user_id, game, service, theme, lxns_friend_code, "
-                " net_sega_id, net_password, bound_at) "
-                "SELECT platform, user_id, 'maimai', service, theme, "
-                "       lxns_friend_code, net_sega_id, net_password, "
-                "       CURRENT_TIMESTAMP "
-                "FROM user_binding"
-            )
-        )
 
 
 # SQLite 方言实例（列类型 → DDL 片段编译用；无状态，模块级复用）

@@ -253,8 +253,10 @@ async def test_init_plugin_db_race_retry():
 
 
 @pytest.mark.asyncio
-async def test_game_profile_backfill_from_legacy(tmp_path: Path):
-    """D6 拆表迁移：存量 user_binding 行 → profile(maimai) 回填，幂等。"""
+async def test_binding_row_without_profile_falls_back(tmp_path: Path):
+    """D6 拆表：绑定行有、档案行无（一次性迁移脚本未跑/未触写路径）时
+    运行时自洽——读路径回落绑定列原值，写路径懒建档（回填脚本本身不入库、
+    不在测试引用面，local/scratch/migrate_user_game_profile.py）。"""
     from nonebot_plugin_awmc_helper.core import store
 
     legacy = tmp_path / "split.db"
@@ -279,19 +281,26 @@ async def test_game_profile_backfill_from_legacy(tmp_path: Path):
     store.set_db_file(legacy)
     try:
         await store.init_db()
+        # 无档案行：读路径不镜像，绑定列原值即生效值
+        assert await store.get_profile("qq", "10001", "maimai") is None
+        binding = await store.get_binding("qq", "10001")
+        assert binding is not None
+        assert (binding.service, binding.theme, binding.lxns_friend_code) == (
+            "lxns",
+            "circle",
+            123456,
+        )
+        # 写路径懒建档（BindingService._save 双写）：首次保存即对齐
+        binding.net_password = "pw2"
+        await store.save_binding(binding)
+        await store.save_profile_from_binding("qq", "10001", "maimai", binding)
         profile = await store.get_profile("qq", "10001", "maimai")
-        assert profile is not None, "存量绑定行未回填舞萌档案"
-        assert (profile.service, profile.theme) == ("lxns", "circle")
-        assert (profile.lxns_friend_code, profile.net_sega_id) == (123456, "sega")
-        assert profile.net_password == "pw"
-
-        # 幂等：档案演进后重跑 init_db 不回抄绑定行旧值
-        profile.service = "net"
-        await store.save_profile(profile)
-        await store.init_db()
-        again = await store.get_profile("qq", "10001", "maimai")
-        assert again is not None
-        assert again.service == "net"
+        assert profile is not None
+        assert (profile.service, profile.theme, profile.net_password) == (
+            "lxns",
+            "circle",
+            "pw2",
+        )
     finally:
         store.set_db_file(None)
 
