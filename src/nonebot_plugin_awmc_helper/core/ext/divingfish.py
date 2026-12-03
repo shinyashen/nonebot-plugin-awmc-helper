@@ -106,8 +106,13 @@ async def rating_ranking() -> list[RankUser]:
 DF_AUTH_BASE = "https://auth.diving-fish.com"
 REVOKE_URL = DF_AUTH_BASE + "/apps"
 # scope 一次带齐 read+write（divingfish-oauth-sunset.md 定案④：写为
-# 导分统一凭据，2026-09-28 已获批）
-OAUTH_SCOPE = "prober.records.read prober.records.write"
+# 导分统一凭据，2026-09-28 已获批）+ chunithm 读（2026-12-03 中二接入，
+# 见 chunithm-data-source-notes.md §4.2）。⚠️ 部署时序约束：应用批准集里
+# 写 scope 必须已重新获批（2026-12-03 控制台加勾 chunithm 读时把 write
+# 批准重置丢失，重新提交审核中）——否则 device_authorization 对含 write
+# 的组合 400 invalid_scope，「绑定水鱼」全断；审核通过前部署本值与现状
+# 同样不可用（不会更坏），审核通过后部署即一步到位
+OAUTH_SCOPE = "prober.records.read prober.records.write chunithm.records.read"
 
 # 确认码字母表：去掉元音（避免随机拼出脏词）与形近字符（0/1/L），用户要在
 # 聊天窗口转发，认错一个字符就白跑一趟（同 Hoshino 上游）

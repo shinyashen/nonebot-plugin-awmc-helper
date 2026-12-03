@@ -411,7 +411,9 @@ async def test_df_oauth_device_flow(app: App, db, monkeypatch):
         assert device_calls, "设备码发起请求未发出"
         form = urllib.parse.parse_qs(device_calls[0].request.content.decode())
         assert form["handoff"] == ["code"]
-        assert form["scope"] == ["prober.records.read prober.records.write"]
+        assert form["scope"] == [
+            "prober.records.read prober.records.write chunithm.records.read"
+        ]
         expect_ref = hashlib.sha256(b"cid:12345678").hexdigest()
         assert form["subject_ref"] == [expect_ref]
         assert form["binding_label"] == ["QQ 12****78"]
@@ -423,7 +425,9 @@ async def test_df_oauth_device_flow(app: App, db, monkeypatch):
                 "access_token": fake_jwt("987654321"),
                 "token_type": "Bearer",
                 "expires_in": 900,
-                "scope": "prober.records.read prober.records.write",
+                "scope": (
+                    "prober.records.read prober.records.write chunithm.records.read"
+                ),
                 "sub": "987654321",
             },
         )
