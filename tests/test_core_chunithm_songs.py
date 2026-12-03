@@ -81,15 +81,18 @@ async def test_views_cn_and_jp(db):
     catalog = await chu_song_service.ensure_loaded()
     # 真实锚：B.B.K.K.B.K.K.（3，交集）/ ALIVE（2490，JP-only）/ SOMA TONE
     # （3024，Mate 代 JP-only）
-    assert catalog[3].is_cn and catalog[3].is_jp
-    assert not catalog[2490].is_cn and catalog[2490].is_jp
+    assert catalog[3].is_cn
+    assert catalog[3].is_jp
+    assert not catalog[2490].is_cn
+    assert catalog[2490].is_jp
 
     cn_rows = await chu_song_service._view("cn")
     jp_rows = await chu_song_service._view("jp")
     assert all(r.is_cn for r in cn_rows)
     assert all(r.is_jp for r in jp_rows)
     assert 3 in {r.id for r in cn_rows}
-    assert 2490 in {r.id for r in jp_rows} and 2490 not in {r.id for r in cn_rows}
+    assert 2490 in {r.id for r in jp_rows}
+    assert 2490 not in {r.id for r in cn_rows}
 
 
 @pytest.mark.asyncio
@@ -111,7 +114,8 @@ async def test_we_only_row_excluded_from_search(db):
     hit = await chu_song_service.resolve_id(8090)
     assert hit is not None
     got, jp = hit
-    assert got.id == 8090 and jp is True
+    assert got.id == 8090
+    assert jp is True
 
 
 @pytest.mark.asyncio
@@ -123,11 +127,13 @@ async def test_resolve_id_cn_first_jp_fallback(db):
     hit = await chu_song_service.resolve_id(3)
     assert hit is not None
     row, jp = hit
-    assert row.id == 3 and jp is False
+    assert row.id == 3
+    assert jp is False
     hit = await chu_song_service.resolve_id(2490)
     assert hit is not None
     row, jp = hit
-    assert row.id == 2490 and jp is True
+    assert row.id == 2490
+    assert jp is True
     assert await chu_song_service.resolve_id(99999999) is None
 
 
@@ -140,7 +146,8 @@ async def test_search_title_exact_first(db):
     # ALIVE 为 JP-only：CN 视图未命中、JP 视图精确命中置顶（真实快照原型）
     assert await chu_song_service.search_title("ALIVE", "cn") == []
     rows = await chu_song_service.search_title("ALIVE", "jp")
-    assert rows and rows[0].title.lower() == "alive"
+    assert rows
+    assert rows[0].title.lower() == "alive"
 
 
 @pytest.mark.asyncio
@@ -179,7 +186,8 @@ async def test_alias_strip_prefix_fallback(db):
     await _load_library()
     rows, strip_info = await chu_song_service.by_alias_detail("dx bbkkbkk")
     assert [r.id for r in rows] == [3]
-    assert strip_info is not None and strip_info[1] == "dx"
+    assert strip_info is not None
+    assert strip_info[1] == "dx"
 
 
 @pytest.mark.asyncio
