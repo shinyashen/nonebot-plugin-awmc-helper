@@ -22,7 +22,7 @@ import asyncio
 from nonebot import logger
 
 from . import store
-from .constants import normalize_text, strip_chart_prefix
+from ..constants import normalize_text, strip_chart_prefix
 from .games.chunithm.work import MATCH_AUTO, WorkCandidate, match_pairs
 
 GAME_MAIMAI = store.GAME_MAIMAI
@@ -107,6 +107,11 @@ async def rebuild_music_work() -> dict:
             next_id += 1
         for cand in (a, b):
             key = (cand.game, cand.song_id)
+            if manual_of.get(key) is not None:
+                # manual/locked 成员已在库（rebuild_work_tables 不删不重建），
+                # 只记 work 归属供后续 pair 分配，不重复建 auto 行（同 PK 脏写）
+                pending[key] = work_id
+                continue
             if key not in pending:
                 pending[key] = work_id
                 auto_members.append(

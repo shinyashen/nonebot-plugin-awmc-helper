@@ -44,6 +44,18 @@
    "url": "https://www.yuzuchan.moe/api/v2/maimaidx/music/get_plate",
    "date": "2026-10-11",
    "note": "逐牌曲单全量 21 键（真…彩 + 舞/舞ReMASTER + 国服组合牌），未裁剪；国服牌子过筛（Q60）基准数据"
+  },
+  "chunithm_lxns": {
+   "url": "https://maimai.lxns.net/api/v0/chunithm/{song/list?notes=true,alias/list}",
+   "date": "2026-12-03",
+   "files": "chu_lxns_songs.json（10 条场景选条）+ chu_lxns_alias.json（807 曲全量）",
+   "note": "C0 中二数据层（docs/chunithm-songdb.md）；全量 payload 1,466 曲/5,790 谱面实测定案：曲级可选 rights(102)/map(67)/locked(76)，谱面级 WE 专属 origin_id/kanji/star（52 张全带）；WE=独立 8xxx 条目恒单张谱、origin_id 指宿主（定位对标舞萌宴谱）"
+  },
+  "chunithm_otoge": {
+   "commit": "线上 raw main（2026-12-03 实测现役 1,788，本地克隆 7c024f4 为 1,790，上游日更漂移）",
+   "date": "2026-12-03",
+   "files": "chunithm/data/{music-ex,music-ex-intl,music-ex-deleted}.json → chu_otoge_{live,intl,deleted}.json",
+   "note": "live 17 条场景选条（交集/Ult/Random 宿主+WE×6 多 WE/无宿主 WE×4 跳过场景/JP-only newflag/Mate 代/intl=0）+ 1 条「（构造）无宿主样例」（otoge WE 无宿主且 CN 亦无的独立建行路径，现网 4 例无宿主 WE 的 kanji 全部有落雪归挂、无真实原型）；intl 11 条（含 live 缺席 id 8098/8168/525 验证在位集独立性）；deleted 2 条（FLARE + WE 光）"
   }
  }
 }

@@ -1,0 +1,198 @@
+"""中二数据层管线测试（core.chunithm_db：拉取/写库/指纹/容错/视图）。
+
+respx mock 落雪与 GitHub raw；数据库走 tmp_path 隔离；指纹进程变量在
+fixture 内重置。
+"""
+
+from pathlib import Path
+
+import respx
+import pytest
+
+BASE_LXNS = "https://maimai.lxns.net/api/v0/chunithm"
+BASE_OTOGE = "https://raw.githubusercontent.com/zvuc/otoge-db/main/chunithm/data"
+
+
+@pytest.fixture
+async def db(tmp_path: Path, monkeypatch):
+    from nonebot_plugin_awmc_helper.core import store, chunithm_db
+
+    store.set_db_file(tmp_path / "awmc.db")
+    await store.init_db()
+    chunithm_db.CURRENT_CHU_FINGERPRINT = None
+    yield
+    store.set_db_file(None)
+    chunithm_db.CURRENT_CHU_FINGERPRINT = None
+
+
+def _mock_lxns(m):
+    """落雪端点 mock（快照驱动）。"""
+    import chu_fixtures
+
+    m.get(f"{BASE_LXNS}/song/list?notes=true").respond(
+        json={"success": True, "code": 0, "data": chu_fixtures.make_chu_lxns_songs()}
+    )
+    m.get(f"{BASE_LXNS}/alias/list").respond(
+        json={"success": True, "code": 0, "data": chu_fixtures.make_chu_lxns_aliases()}
+    )
+
+
+def _mock_otoge(m):
+    """otoge-db 三文件 mock。"""
+    import chu_fixtures
+
+    for name, data in (
+        ("music-ex.json", chu_fixtures.make_otoge_live()),
+        ("music-ex-intl.json", chu_fixtures.make_otoge_intl()),
+        ("music-ex-deleted.json", chu_fixtures.make_otoge_deleted()),
+    ):
+        m.get(f"{BASE_OTOGE}/{name}").respond(json=data)
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_refresh_full_pipeline(db):
+    """全链：双源在场 → 整表替换 + 别名快照 + 指纹 + 视图可用。"""
+    from nonebot_plugin_awmc_helper.core import store, chunithm_db
+
+    with respx.mock(assert_all_called=False) as m:
+        _mock_lxns(m)
+        _mock_otoge(m)
+        result = await chunithm_db.refresh()
+    assert result["status"] == "ok"
+    assert result["jp_available"]
+    assert result["cn_songs"] == 13
+    assert result["we_charts"] == 13  # 落雪 6 + Random×6 + 独立 1
+    assert result["aliases"] > 0
+    # 库落表：曲/谱/别名行齐
+    song_rows, chart_rows = await store.load_chu_catalog()
+    assert len(song_rows) == result["songs"]
+    assert len(chart_rows) == result["charts"]
+    aliases = await store.load_chu_aliases(["lxns"])
+    assert 3 in aliases  # B.B.K.K.B.K.K. 别名入库
+    # 指纹：进程变量 + kv 一致
+    assert chunithm_db.CURRENT_CHU_FINGERPRINT == result["fingerprint"]
+    assert (await store.kv_get(chunithm_db.FP_KV_KEY)) == result["fingerprint"]
+    # 视图：CN 口径物化
+    view = await chunithm_db.chu_songs()
+    assert len(view) == 13
+    bkk = next(s for s in view if s.id == 3)
+    assert bkk.locked is False
+    locked_row = next(s for s in view if s.id == 2605)
+    assert locked_row.locked  # 落雪 locked 透传
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_refresh_lxns_failure_keeps_snapshot(db):
+    """落雪缺档 → 整轮放弃，库内现状（快照降级）不变、指纹不变。"""
+    from nonebot_plugin_awmc_helper.core import chunithm_db
+
+    with respx.mock(assert_all_called=False) as m:
+        _mock_lxns(m)
+        _mock_otoge(m)
+        await chunithm_db.refresh()
+    fp = chunithm_db.CURRENT_CHU_FINGERPRINT
+    with respx.mock(assert_all_called=False) as m:
+        m.get(f"{BASE_LXNS}/song/list?notes=true").respond(status_code=503)
+        result = await chunithm_db.refresh()
+    assert result["status"] == "cn_unavailable"
+    assert chunithm_db.CURRENT_CHU_FINGERPRINT == fp  # 快照降级：库与指纹不动
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_refresh_otoge_failure_merges_cn_only(db):
+    """otoge 缺档 → 键级合并 CN 行：JP 列与 JP-only 行保留旧值。"""
+    from nonebot_plugin_awmc_helper.core import store, chunithm_db
+
+    with respx.mock(assert_all_called=False) as m:
+        _mock_lxns(m)
+        _mock_otoge(m)
+        await chunithm_db.refresh()
+    with respx.mock(assert_all_called=False) as m:
+        _mock_lxns(m)
+        m.get(f"{BASE_OTOGE}/music-ex.json").respond(status_code=500)
+        result = await chunithm_db.refresh()
+    assert result["status"] == "ok"
+    assert not result["jp_available"]
+    song_rows, chart_rows = await store.load_chu_catalog()
+    by_id = {r.id: r for r in song_rows}
+    # JP-only 行保留（ALIVE 2490）
+    assert 2490 in by_id
+    assert by_id[2490].version_jp == "LUMINOUS"
+    # 交集曲 JP 列保留旧值
+    assert by_id[3].version_jp == "無印"
+    assert by_id[3].image is not None
+    # CN 列照常刷新（locked 仍在）
+    assert by_id[2605].locked
+    # otoge 先发谱行保留（2175 Ultima JP 行）
+    assert any(
+        c.difficulty == 4 and c.version_cn is None
+        for c in chart_rows
+        if c.song_id == 2175
+    )
+    # 落雪 WE 归挂行保留（we_id=8020）
+    assert any(c.we_id == 8020 for c in chart_rows)
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_refresh_empty_payload_aborts(db):
+    """融合产物为空（异常 payload）→ 本轮放弃。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core import chunithm_db
+
+    with respx.mock(assert_all_called=False) as m:
+        m.get(f"{BASE_LXNS}/song/list?notes=true").respond(
+            json={"success": True, "code": 0, "data": {"songs": []}}
+        )
+        m.get(f"{BASE_LXNS}/alias/list").respond(
+            json={
+                "success": True,
+                "code": 0,
+                "data": chu_fixtures.make_chu_lxns_aliases(),
+            }
+        )
+        result = await chunithm_db.refresh()
+    assert result["status"] == "empty"
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_restore_fingerprint_from_kv(db):
+    """冷启动指纹恢复：kv 回填进程变量（幂等，不覆盖已有值）。"""
+    from nonebot_plugin_awmc_helper.core import store, chunithm_db
+
+    await store.kv_set(chunithm_db.FP_KV_KEY, "abc123")
+    chunithm_db.CURRENT_CHU_FINGERPRINT = None
+    await chunithm_db.restore_fingerprint()
+    assert chunithm_db.CURRENT_CHU_FINGERPRINT == "abc123"
+    chunithm_db.CURRENT_CHU_FINGERPRINT = "already"
+    await chunithm_db.restore_fingerprint()
+    assert chunithm_db.CURRENT_CHU_FINGERPRINT == "already"  # 幂等
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_rows_catalog_roundtrip(db):
+    """行 ⇄ 融合态往返：物量 JSON、we_id/kanji/star、双轨字段无损。"""
+    from nonebot_plugin_awmc_helper.core import store, chunithm_db
+    from nonebot_plugin_awmc_helper.core.games.chunithm import fusion
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+
+    with respx.mock(assert_all_called=False) as m:
+        _mock_lxns(m)
+        _mock_otoge(m)
+        result = await chunithm_db.refresh()
+    song_rows, chart_rows = await store.load_chu_catalog()
+    catalog = chunithm_db._rows_to_catalog(song_rows, chart_rows)
+    assert fusion.fingerprint(catalog) == result["fingerprint"]  # 往返指纹一致
+    bkk = catalog[3]
+    we = next(c for c in bkk.charts if c.difficulty == ChuDifficulty.WORLDS_END)
+    assert we.we_id == 8020
+    assert we.we_kanji == "戻"
+    assert we.star == 4
+    assert we.notes is not None
+    assert we.notes.tap == 599

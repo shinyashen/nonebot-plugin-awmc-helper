@@ -1,0 +1,186 @@
+# 中二节奏数据层设计（CHUNITHM · C 系列）
+
+> 状态：C0（数据层底座）实施中，本文随里程碑滚动更新。
+> 定位：中二节奏（CHUNITHM）数据层的设计事实源——包形态、数据源、表结构、
+> 融合规则、跨游戏枢纽、测试纪律。多游戏总体架构（D1–D17 定案）与实现期
+> 决策过程见项目内部文档（不入库）；本文只写已定案的设计事实。
+> 舞萌侧对标的规范表设计（多源融合思路）同样见内部文档，本文不重复。
+
+## 1. 包形态与依赖边界（C0）
+
+中二数据层建仓内子包 `core/games/chunithm/`，**禁 import nonebot / sqlmodel /
+maimai_py**（只依赖 httpx/pydantic/标准库），成熟后零成本平移拆独立 PyPI 包。
+NoneBot 侧胶水（拉取调度、store 读写封装、枢纽重算编排）在 core 侧模块：
+
+| 模块 | 层 | 职责 |
+|---|---|---|
+| `core/games/chunithm/enums.py` | 纯库 | 难度/clear/fc/fullchain/rank 枚举 + rating 10 色档阈值 + 版本表 |
+| `core/games/chunithm/models.py` | 纯库 | 落雪 payload 1:1 模型（ChuSong/ChuChart/ChuScore/ChuPlayer/ChuBests/ChuTrophy 等，对照 Rikka `_schema.py`） |
+| `core/games/chunithm/lxns.py` | 纯库 | 落雪 CHUNITHM 直连客户端（`song/list?notes=true`、`alias/list`、trophy/character/plate/icon list，公开端点免鉴权） |
+| `core/games/chunithm/otoge.py` | 纯库 | otoge-db `music-ex` 三文件解析（JP 基线） |
+| `core/games/chunithm/fusion.py` | 纯库 | 融合管线（落雪 CN ∪ otoge JP → 表行中间结构）+ WE 归原曲 + CN 视图物化 + 指纹 |
+| `core/games/chunithm/work.py` | 纯库 | 跨游戏同曲匹配纯算法 |
+| `core/chunithm_db.py` | 胶水 | 拉取 → 融合 → 写库 → 指纹；每日 4:35 独立任务；CN 运行时视图入口 |
+| `core/work.py` | 胶水 | `music_work` 重算编排 + 别名读时继承 + 黑名单消费 |
+
+客户端注入约定：包内客户端接受外部 `httpx.AsyncClient`（core 胶水注入智能
+代理 client；`maimai.lxns.net` 属国内直连域，行为等价裸建），测试经 respx 拦截。
+
+## 2. 数据源（C0 选型结论）
+
+| 源 | 角色 | 说明 |
+|---|---|---|
+| 落雪 LXNS CHUNITHM API | **CN 主源**（规范表基线 + CN 运行时视图来源） | `song/list?notes=true`：曲库+定数+物量+谱师+WE 一站覆盖（免鉴权）；`alias/list` 别名 807 曲；地位对标舞萌侧「落雪 CN 视图」 |
+| otoge-db `chunithm/data/` | **JP 基线**（JP/INTL/删除曲入库） | `music-ex.json` 现役 + `-intl.json` 国际服在位 + `-deleted.json` 删除记录；`version` = 曲初登场代名；地位对标舞萌侧 otoge-db 日服源 |
+| 水鱼 chunithmprober | 不入曲库 | 结构脏（历史 WE 索引错位、ds=0 哨兵、版本口径混用）；仅 C2 起作查分备选源 |
+
+- **落雪 CN 实测口径（2026-12-03）**：1,466 曲 / 5,790 谱面全物量零缺失；
+  WE 谱 52 张全部为独立 8xxx 条目（恒单张谱、全带 `origin_id`）；锁曲 76；
+  分类中文七类；BPM int。
+- **otoge-db 实测口径**：现役 1,790 条目（含 WE 独立条目 79）、id 为字符串
+  数字但与落雪**同官方 id 空间**（交集 1,458）；国际服在位 1,674；删除记录
+  161（当前删除 = 记录 ∖ 现役）。
+
+## 3. 区服双轨版本（D12 定案）
+
+中二 CN/JP **区服独立建模，不做舞萌式 carry-forward 推导**：
+
+- **CN 版本码**：落雪数字码，500 步进两段（旧框 10000–15500、新框 20000–24000），
+  语义 = 国服批次码；
+- **JP 版本代名**：otoge `version` 字符串 = 曲**初登场代**（22 代，2026-12
+  时点止于 Mate；各代初收录日时间带严格单调，已全量验证）；
+- 两轨独立推进，**映射表仅作显示用**（`CN_VERSION_NAMES` 按码取该批次主流
+  日服代名）：逐曲对拍实测存在批次混入（每批 1–2 曲），不做数据换算；
+  国服当前 X-VERSE（24000），落后日服约 2 代，日服 X-VERSE-X/Mate 尚未进国服。
+
+定数无历史推导：中二历史定数源零散（chuni-const 22 代矩阵为 dump 观察值），
+C0 只存当前态（落雪 `level_value` / otoge `lev_*_i`）；bas/adv 官方不公布
+定数（恒 NULL）；WE 无定数（源值 0 语义 = 无）。
+
+## 4. WE 谱（定位 = 中二的宴谱）
+
+WE 的数据定位与舞萌宴谱一一对应，行为语义（C1+）按舞萌宴谱先例对齐：
+
+| 舞萌宴谱 | 中二 WE 谱 |
+|---|---|
+| 独立 id 段（6 位 diff_id） | 独立条目 id 段（8xxx） |
+| 归宿主展示（折基曲） | `origin_id` 直接指宿主（落雪）/ norm_title 宿主匹配（otoge） |
+| kanji 标记 | kanji + star（星级） |
+| 不计 B50 | 不计 rating |
+| 查歌搜索域不含宴谱 | 搜索域不含 WE（C1 查歌族落地时对齐） |
+| 别名挂宿主（根 id 折叠） | 别名挂宿主（chu_alias song_id 即宿主 id） |
+
+融合规则（C0 已实现）：
+
+- **落雪侧**：WE 条目（8xxx、恒单张谱、`origin_id` 齐全）不建独立行，谱面
+  归挂 `origin_id` 原曲；原曲未收录国服（4/52）→ 以 WE 条目元数据补建原曲行；
+- **otoge 侧**：WE 独立条目经宿主匹配（norm_title 相等的非 WE 条目）归挂；
+  同宿主同 kanji 已有落雪行 → 跳过（CN 主源数据为准）；无宿主且 CN 亦无 →
+  独立建 JP 行（song_id = WE 条目自身 id）；
+- 谱面 PK 含 `we_kanji`：区分同宿主多张 WE（otoge 实测 random×6 等同曲多 WE）。
+
+## 5. 表结构（store.py，统一 SQLite 硬规则）
+
+表定义一律进 `core/store.py`；包内只用纯模型（表行中间结构 `ChuSongData` /
+`ChuChartData`，字段 = 表列语义）。
+
+### 5.1 中二规范表族
+
+| 表 | PK | 说明 |
+|---|---|---|
+| `chu_song` | `id`（官方 id，落雪/otoge 同空间） | CN∪JP 并集；`version_cn`=落雪码（NULL = 国服未收录）、`version_jp`=otoge 代名；分类/日期按区服分列（`genre_cn` 中文 / `genre_jp` catname、`date_cn`/`date_jp` YYYYMMDD）；`locked`=落雪 B50 不可入；`is_new`/`intl` 来自 otoge |
+| `chu_chart` | `song_id + difficulty(0–5) + we_kanji` | `we_kanji` 参与主键区分同宿主多张 WE；`level_value` 定数（bas/adv/WE 恒 NULL）；`version_cn` NULL = JP 来源行；物量 JSON（None = 未收录）；`origin_id` = WE 归原曲 |
+| `chu_alias` | `source + song_id + alias` | 远端别名快照（source=lxns 整源替换），对标舞萌 `song_alias` |
+
+**缺失/降级语义**（对标舞萌「只让列从空变满」）：
+
+- otoge 缺档 → 键级合并 CN 行（JP 列与 JP-only 行保留旧值，不回填不清空）；
+- 落雪缺档 → 整轮放弃写库（库内现状即快照降级，指纹不变）；
+- JP 已删曲（otoge 现役缺席）→ `version_jp` 保留旧值不做置 NULL 判定
+  （中二删除判定为 C1+ 议题，本期 otoge 数据缺席仅表现为字段不更新）。
+
+### 5.2 跨游戏枢纽表族
+
+| 表 | PK | 说明 |
+|---|---|---|
+| `music_work` | `work_id`（自增） | 抽象音乐作品；`canonical_title/artist` 人工成员优先，否则排序首个成员 |
+| `music_work_member` | `work_id + game + song_id` | 挂接 (maimai, 根 id) ↔ (chunithm, 官方 id)；`match_method` auto/manual；`locked` 人工覆写永不撤销 |
+| `work_alias_exclude` | `game + song_id + alias_norm` | 别名继承黑名单（`alias` 存原文展示） |
+| `cross_game_link` | 五元组 | 联动/移植关系，**结构一期打底、数据与查询二期**（本期空表） |
+
+### 5.3 本地别名分游戏
+
+`local_alias` 加 `game` 列（唯一约束 `(game, song_id, alias)` 三列化——
+song_id 空间跨游戏重叠；旧库一次性迁移脚本不入库，部署机手动执行）。
+`add_local_alias` **跨游戏共享写入**（D7 拍板项）：对 `music_work` 已挂接的
+同曲默认双游戏生效（写入侧内联 member 查询，单向传递防环；挂接建立后新加
+别名自然共享，存量别名不回溯——读时继承已覆盖交集曲展示）。
+
+## 6. 同曲挂接（music_work，宁可漏合绝不误合）
+
+自动挂接要求 **双条件**（D7）：`norm_title` 相等（NFKC+去空白+小写）**且**
+曲师归一有交集——曲师归一剥全部「」出处段（中二署名常带出处，如
+`ClariS「リコリス・リコイル」`）后按 `/、feat.、vs` 等分隔切署名单元集合，
+交集非空才算。同名不同曲（ALIVE、东方同名同人曲）靠人工覆写 `locked=True`
+兜底；禁止仅凭标题归并。
+
+重算（`core.work.rebuild_music_work`，全量幂等）：
+
+- `manual`/`locked` 成员与所在作品永不撤销；
+- auto 行每次全量重建（双条件不再满足的对自然拆除）；
+- 两侧分别在**不同**人工作品中的对跳过（人工裁定优先）；
+- 触发点 = 舞萌全量刷新末尾 + 中二刷新末尾，`schedule_rebuild` 后台轻量
+  执行、防重入、失败只记日志（D14 独立容错，不阻塞任一侧刷新）。
+
+## 7. 别名读时继承（D7）
+
+- 物理快照各游戏独立（舞萌 `song_alias`+`local_alias(game=maimai)` / 中二
+  `chu_alias`+`local_alias(game=chunithm)`），**禁止物理混写**；
+- 读时融合 `core.work.aliases_of(game, song_id)` → `(native, inherited)`：
+  消歧优先级 **当前游戏原生 > 跨游戏继承**；继承经 `strip_chart_prefix`
+  剥一层谱面类型前后缀（舞萌宴汉字动态集，剥自对方曲的谱面形态）+
+  `normalize_text` 归一去重 + `work_alias_exclude` 黑名单过滤；
+- 「有什么别名」展示按 native/inherited 分开标注（C1 接入查歌族时落地）；
+- 中二别名仅落雪 807 曲单源，经 `work_id` 继承舞萌别名即刻补齐交集曲覆盖。
+
+## 8. 指纹与运行时视图
+
+- **指纹**：`fusion.fingerprint(catalog)`（曲+谱全字段 JSON 序列化 MD5），
+  写库后**从库重读**构造（库内真实状态为唯一口径），进程变量 +
+  kv（`chu_songdb_fp`）双持久，冷启动回填；
+- **CN 运行时视图**：`chunithm_db.chu_songs()` 从库物化落雪口径 `ChuSong`
+  列表（`version_cn` 非空的曲与谱面；JP-only 不物化，C1 日服 fallback 另立
+  JP 视图物化）；
+- 源挂 → 库不动 → 指纹不变 → 视图稳定（快照降级语义天然成立，对标舞萌
+  「空数据=失败→快照降级」）。
+
+## 9. 调度与容错（D14）
+
+- 每日 4:35 独立 scheduler job（错开舞萌 4:05 全量管线）；
+- 中二链路全 try：落雪失败整轮放弃、otoge 失败仅 CN 合并、任一异常只记
+  日志——**中二源挂不阻塞舞萌管线**（独立 job 天然隔离 + 舞萌侧挂接点
+  `work.schedule_rebuild` 同为后台轻量任务）；
+- 冷启动：规范表为空（首启/新库）后台全量刷新（`awmc_startup_tasks` 门禁
+  与舞萌共用）；指纹自 kv 恢复。
+
+## 10. 测试纪律（D16）
+
+| 层 | 文件 | 依赖 |
+|---|---|---|
+| 纯库层 | `tests/test_chu_<模块>.py` | **纯 pytest + respx，禁 nonebot/nonebug/fake.py**（未来拆包测试整体平移） |
+| 跨游戏枢纽 | `tests/test_core_work.py` | 可用插件栈 fixture |
+| 胶水管线 | `tests/test_core_chunithm_db.py` | 同上（写库/指纹/容错） |
+| 中二造数 | `tests/chu_fixtures.py` | 真实快照裁剪（同 `songdb_fixtures.py` 口径）；**中二样例绝不进 `mocks.py`**（与传分仓逐字节同步契约） |
+
+快照入 `tests/data/snapshots/chu_*.json` + `meta.json` 溯源；「真实快照原型、
+（构造）补位注明理由、版本推进连断言重算」规则照旧。
+
+## 11. 边界与后续里程碑
+
+- **C0 不做**：水鱼曲库对账（结构脏）；JP 查询 fallback 视图物化（C1 随
+  查歌族）；中二删除判定（JP 已删曲 `version_jp` 置 NULL 的 closed-world
+  规则）；收藏品列表入库（C5 称号族）；小时级轮询（每日刷新够用，落雪
+  曲库更新频率远低于舞萌国服双源）。
+- **C1**：共享协议 `GameId`/`SongBrief`/`GameAdapter` + 舞萌薄适配器、查歌族
+  中二分派 + 日服 fallback + WE 搜索域排除、别名族复用。
+- **C2**：落雪/水鱼双查分源接入、绑定链、b50 成绩卡。

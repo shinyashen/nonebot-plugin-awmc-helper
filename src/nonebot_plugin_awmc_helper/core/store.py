@@ -416,8 +416,11 @@ class ChuSongRow(TableBase, table=True):
 
 
 class ChuChartRow(TableBase, table=True):
-    """中二谱面：PK 含 ``we_kanji`` 以区分同宿主多张 WE 谱（otoge 实测同曲多 WE）。
+    """中二谱面：PK 含 ``we_id``（WE 条目官方 id）区分同宿主多张 WE 谱。
 
+    落雪/otoge 的 WE 条目同官方 id 空间（同 kanji 条目 44/52 id 重叠实测），
+    ``we_id`` 同时承担跨源对齐（同 id 即同一张谱）；otoge 实测 Random ×6 张
+    同 kanji 同 star、仅条目 id 各异——``we_kanji`` 表达不了，作展示列。
     ``origin_id`` 为 WE 归原曲展示的原曲 id（落雪 ``origin_id`` / otoge 宿主
     匹配同值）；物量存 JSON（``ChuNotes`` dump，None = 未收录）——中二无舞萌式
     分项 SQL 过滤需求，一次性物化全读。
@@ -427,13 +430,14 @@ class ChuChartRow(TableBase, table=True):
 
     song_id: int = Field(primary_key=True)
     difficulty: int = Field(primary_key=True)  # 0-5（5 = WE）
-    we_kanji: str = Field(primary_key=True, default="")
+    we_id: int = Field(primary_key=True, default=0)  # WE 条目官方 id（非 WE 0）
+    we_kanji: str = ""  # WE 汉字（展示列，不参与主键）
     level: str = ""  # 标级串（WE "0"）
     level_value: float | None = None  # 定数（bas/adv 官方不公布恒 None；WE None）
     note_designer: str | None = None
     version_cn: int | None = None  # None = JP 来源行（国服未收录）
     release_date_cn: int | None = None  # 国服上线日 YYYYMMDD
-    notes: str | None = None  # JSON [total,tap,hold,slide,air,flick] dump
+    notes: str | None = None  # ChuNotes dump JSON（None = 未收录）
     star: int | None = None  # WE 星级
     origin_id: int | None = None  # WE 归原曲
 

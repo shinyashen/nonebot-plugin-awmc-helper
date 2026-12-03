@@ -144,9 +144,10 @@ def _parse_charts(item: dict) -> list[OtogeChart]:
                 notes=notes,
             )
         )
-    # WE 谱（仅 WE 独立条目携带 lev_we_*）
-    we_level = str(item.get("lev_we") or "")
-    if we_level:
+    # WE 谱（WE 独立条目携带 we_kanji）：判据 = we_kanji 非空而非 lev_we
+    # 非空——Random 类 WE 无固定标级（lev_we 缺失），物量字段仍在
+    # （2026-12-03 实测 8244-8249），标级空串如实保留
+    if item.get("we_kanji"):
         parts = {
             "total": _int_or_none(item.get("lev_we_notes")),
             **{
@@ -163,7 +164,7 @@ def _parse_charts(item: dict) -> list[OtogeChart]:
         charts.append(
             OtogeChart(
                 difficulty=ChuDifficulty.WORLDS_END,
-                level=we_level,
+                level=str(item.get("lev_we") or ""),
                 level_value=None,  # WE 无定数（lev_we_i 不存在）
                 designer=(item.get("lev_we_designer") or None) or None,
                 notes=notes,

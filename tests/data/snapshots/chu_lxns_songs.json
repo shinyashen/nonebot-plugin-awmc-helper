@@ -1,0 +1,838 @@
+{
+ "songs": [
+  {
+   "id": 3,
+   "title": "B.B.K.K.B.K.K.",
+   "artist": "nora2r",
+   "genre": "其他游戏",
+   "bpm": 170,
+   "version": 10000,
+   "release_date": "2022-09-08",
+   "difficulties": [
+    {
+     "difficulty": 0,
+     "level": "4",
+     "level_value": 4,
+     "note_designer": "ロシェ＠ペンギン",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 333,
+      "tap": 219,
+      "hold": 24,
+      "slide": 48,
+      "air": 42,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 1,
+     "level": "6",
+     "level_value": 6,
+     "note_designer": "Jack",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 541,
+      "tap": 302,
+      "hold": 115,
+      "slide": 96,
+      "air": 28,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 2,
+     "level": "10",
+     "level_value": 10,
+     "note_designer": "Techno Kitchen",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 1051,
+      "tap": 599,
+      "hold": 172,
+      "slide": 268,
+      "air": 12,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 3,
+     "level": "12+",
+     "level_value": 12.5,
+     "note_designer": "ロシェ＠ペンギン",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 960,
+      "tap": 521,
+      "hold": 101,
+      "slide": 135,
+      "air": 57,
+      "flick": 146
+     }
+    },
+    {
+     "difficulty": 4,
+     "level": "13+",
+     "level_value": 13.7,
+     "note_designer": "Redarrow",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 1626,
+      "tap": 893,
+      "hold": 118,
+      "slide": 392,
+      "air": 124,
+      "flick": 99
+     }
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "title": "Reach For The Stars",
+   "artist": "ソニック カラーズ",
+   "genre": "其他游戏",
+   "bpm": 203,
+   "version": 10000,
+   "release_date": "2022-09-08",
+   "difficulties": [
+    {
+     "difficulty": 0,
+     "level": "3",
+     "level_value": 3,
+     "note_designer": "ロシェ＠ペンギン",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 356,
+      "tap": 137,
+      "hold": 67,
+      "slide": 120,
+      "air": 32,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 1,
+     "level": "6",
+     "level_value": 6,
+     "note_designer": "ロシェ＠ペンギン",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 631,
+      "tap": 190,
+      "hold": 159,
+      "slide": 164,
+      "air": 118,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 2,
+     "level": "9+",
+     "level_value": 9.5,
+     "note_designer": "Techno Kitchen",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 1069,
+      "tap": 383,
+      "hold": 331,
+      "slide": 279,
+      "air": 76,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 3,
+     "level": "13",
+     "level_value": 13.1,
+     "note_designer": "チャン@DP皆伝",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 1431,
+      "tap": 635,
+      "hold": 334,
+      "slide": 264,
+      "air": 157,
+      "flick": 41
+     }
+    },
+    {
+     "difficulty": 4,
+     "level": "13+",
+     "level_value": 13.7,
+     "note_designer": "SUILOUYA　COLORS",
+     "version": 10000,
+     "release_date": "2024-01-25",
+     "notes": {
+      "total": 1640,
+      "tap": 724,
+      "hold": 31,
+      "slide": 135,
+      "air": 716,
+      "flick": 34
+     }
+    }
+   ]
+  },
+  {
+   "id": 27,
+   "title": "タイガーランペイジ",
+   "artist": "sasakure.UK",
+   "genre": "niconico",
+   "bpm": 150,
+   "version": 10000,
+   "release_date": "2022-09-08",
+   "difficulties": [
+    {
+     "difficulty": 0,
+     "level": "3",
+     "level_value": 3,
+     "note_designer": "ロシェ＠ペンギン",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 408,
+      "tap": 140,
+      "hold": 121,
+      "slide": 109,
+      "air": 38,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 1,
+     "level": "6",
+     "level_value": 6,
+     "note_designer": "rioN",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 776,
+      "tap": 346,
+      "hold": 280,
+      "slide": 115,
+      "air": 35,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 2,
+     "level": "9+",
+     "level_value": 9.5,
+     "note_designer": "Jack",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 1355,
+      "tap": 451,
+      "hold": 210,
+      "slide": 429,
+      "air": 265,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 3,
+     "level": "13+",
+     "level_value": 13.7,
+     "note_designer": "ロシェ＠ペンギン",
+     "version": 10000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 1365,
+      "tap": 700,
+      "hold": 98,
+      "slide": 312,
+      "air": 117,
+      "flick": 138
+     }
+    },
+    {
+     "difficulty": 4,
+     "level": "15",
+     "level_value": 15,
+     "note_designer": "Panther Rampage",
+     "version": 10000,
+     "release_date": "2026-04-23",
+     "notes": {
+      "total": 2613,
+      "tap": 1046,
+      "hold": 367,
+      "slide": 424,
+      "air": 633,
+      "flick": 143
+     }
+    }
+   ]
+  },
+  {
+   "id": 304,
+   "title": "In The Blue Sky '01",
+   "artist": "電脳戦機バーチャロンフォース",
+   "genre": "其他游戏",
+   "bpm": 166,
+   "version": 11000,
+   "release_date": "2022-09-08",
+   "rights": "©SEGA　CHARACTERS ©AUTOMUSS CHARACTER DESIGN:KATOKI HAJIME",
+   "difficulties": [
+    {
+     "difficulty": 0,
+     "level": "3",
+     "level_value": 3,
+     "note_designer": "ロシェ＠ペンギン",
+     "version": 11000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 384,
+      "tap": 166,
+      "hold": 82,
+      "slide": 72,
+      "air": 64,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 1,
+     "level": "5",
+     "level_value": 5,
+     "note_designer": "ぴちネコ",
+     "version": 11000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 726,
+      "tap": 363,
+      "hold": 60,
+      "slide": 210,
+      "air": 93,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 2,
+     "level": "8",
+     "level_value": 8,
+     "note_designer": "Moon Strix",
+     "version": 11000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 1026,
+      "tap": 490,
+      "hold": 49,
+      "slide": 235,
+      "air": 252,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 3,
+     "level": "11+",
+     "level_value": 11.6,
+     "note_designer": "ロシェ＠ペンギン",
+     "version": 11000,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 1587,
+      "tap": 711,
+      "hold": 92,
+      "slide": 352,
+      "air": 346,
+      "flick": 86
+     }
+    }
+   ]
+  },
+  {
+   "id": 982,
+   "title": "The Metaverse -First story of the SeelischTact-",
+   "artist": "光吉猛修 VS 目黒将司",
+   "genre": "原创",
+   "bpm": 190,
+   "map": "LUMINOUS ep. Ascension",
+   "version": 14500,
+   "release_date": "2022-09-08",
+   "difficulties": [
+    {
+     "difficulty": 0,
+     "level": "5",
+     "level_value": 5,
+     "note_designer": "écologie",
+     "version": 14500,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 794,
+      "tap": 266,
+      "hold": 229,
+      "slide": 229,
+      "air": 70,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 1,
+     "level": "10",
+     "level_value": 10,
+     "note_designer": "ぴちネコ",
+     "version": 14500,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 1600,
+      "tap": 751,
+      "hold": 202,
+      "slide": 551,
+      "air": 96,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 2,
+     "level": "14",
+     "level_value": 14.2,
+     "note_designer": "Moon Strix",
+     "version": 14500,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 2466,
+      "tap": 1238,
+      "hold": 283,
+      "slide": 630,
+      "air": 315,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 3,
+     "level": "15+",
+     "level_value": 15.7,
+     "note_designer": "CatastroPhe VS Damnation",
+     "version": 14500,
+     "release_date": "2022-09-08",
+     "notes": {
+      "total": 3500,
+      "tap": 1687,
+      "hold": 434,
+      "slide": 514,
+      "air": 682,
+      "flick": 183
+     }
+    }
+   ]
+  },
+  {
+   "id": 2175,
+   "title": "シル・ヴ・プレジデント",
+   "artist": "P丸様。",
+   "genre": "流行 & 动漫",
+   "bpm": 176,
+   "version": 20500,
+   "release_date": "2023-09-21",
+   "difficulties": [
+    {
+     "difficulty": 0,
+     "level": "3",
+     "level_value": 3,
+     "note_designer": "アミノハバキリ",
+     "version": 20500,
+     "release_date": "2023-09-21",
+     "notes": {
+      "total": 462,
+      "tap": 212,
+      "hold": 71,
+      "slide": 126,
+      "air": 53,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 1,
+     "level": "6",
+     "level_value": 6,
+     "note_designer": "rioN",
+     "version": 20500,
+     "release_date": "2023-09-21",
+     "notes": {
+      "total": 731,
+      "tap": 357,
+      "hold": 166,
+      "slide": 106,
+      "air": 102,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 2,
+     "level": "9+",
+     "level_value": 9.5,
+     "note_designer": "Techno Kitchen",
+     "version": 20500,
+     "release_date": "2023-09-21",
+     "notes": {
+      "total": 1216,
+      "tap": 554,
+      "hold": 119,
+      "slide": 322,
+      "air": 221,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 3,
+     "level": "12+",
+     "level_value": 12.6,
+     "note_designer": "大奉行になったらね",
+     "version": 20500,
+     "release_date": "2023-09-21",
+     "notes": {
+      "total": 1743,
+      "tap": 857,
+      "hold": 116,
+      "slide": 281,
+      "air": 368,
+      "flick": 121
+     }
+    }
+   ]
+  },
+  {
+   "id": 2605,
+   "title": "優勝Princess♡",
+   "artist": "高瀬一矢 feat.R.I.N.A",
+   "genre": "原创",
+   "bpm": 140,
+   "map": "LUMINOUS ep. V",
+   "version": 22500,
+   "release_date": "2025-12-04",
+   "locked": true,
+   "difficulties": [
+    {
+     "difficulty": 0,
+     "level": "2",
+     "level_value": 2,
+     "note_designer": "みぞれヤナギ",
+     "version": 22500,
+     "release_date": "2025-12-04",
+     "notes": {
+      "total": 434,
+      "tap": 188,
+      "hold": 94,
+      "slide": 102,
+      "air": 50,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 1,
+     "level": "5",
+     "level_value": 5,
+     "note_designer": "そらいろカリン",
+     "version": 22500,
+     "release_date": "2025-12-04",
+     "notes": {
+      "total": 703,
+      "tap": 300,
+      "hold": 144,
+      "slide": 206,
+      "air": 53,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 2,
+     "level": "9",
+     "level_value": 9,
+     "note_designer": "ミストルティン",
+     "version": 22500,
+     "release_date": "2025-12-04",
+     "notes": {
+      "total": 1103,
+      "tap": 551,
+      "hold": 85,
+      "slide": 321,
+      "air": 146,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 3,
+     "level": "13",
+     "level_value": 13.3,
+     "note_designer": "アミノハバキリ",
+     "version": 22500,
+     "release_date": "2025-12-04",
+     "notes": {
+      "total": 1360,
+      "tap": 768,
+      "hold": 43,
+      "slide": 300,
+      "air": 217,
+      "flick": 32
+     }
+    }
+   ]
+  },
+  {
+   "id": 2816,
+   "title": "RE Aoharu",
+   "artist": "Nor「ブルーアーカイブ -Blue Archive-」",
+   "genre": "其他游戏",
+   "bpm": 180,
+   "map": "ブルーアーカイブ -Blue Archive-",
+   "version": 24000,
+   "release_date": "2026-09-10",
+   "locked": true,
+   "difficulties": [
+    {
+     "difficulty": 0,
+     "level": "2",
+     "level_value": 2,
+     "note_designer": "みぞれヤナギ",
+     "version": 24000,
+     "release_date": "2026-09-10",
+     "notes": {
+      "total": 484,
+      "tap": 138,
+      "hold": 126,
+      "slide": 178,
+      "air": 42,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 1,
+     "level": "6",
+     "level_value": 6,
+     "note_designer": "そらいろカリン",
+     "version": 24000,
+     "release_date": "2026-09-10",
+     "notes": {
+      "total": 776,
+      "tap": 284,
+      "hold": 175,
+      "slide": 241,
+      "air": 76,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 2,
+     "level": "10",
+     "level_value": 10.2,
+     "note_designer": "ロシェ＠ペンギン",
+     "version": 24000,
+     "release_date": "2026-09-10",
+     "notes": {
+      "total": 1038,
+      "tap": 536,
+      "hold": 0,
+      "slide": 483,
+      "air": 19,
+      "flick": 0
+     }
+    },
+    {
+     "difficulty": 3,
+     "level": "13",
+     "level_value": 13.2,
+     "note_designer": "Where All Miracles Begin",
+     "version": 24000,
+     "release_date": "2026-09-10",
+     "notes": {
+      "total": 1677,
+      "tap": 694,
+      "hold": 96,
+      "slide": 513,
+      "air": 329,
+      "flick": 45
+     }
+    }
+   ]
+  },
+  {
+   "id": 8000,
+   "title": "幾四音-Ixion-",
+   "artist": "M.S.S Project",
+   "genre": "原创",
+   "bpm": 210,
+   "version": 10500,
+   "release_date": "2022-09-08",
+   "difficulties": [
+    {
+     "difficulty": 5,
+     "level": "0",
+     "level_value": 0,
+     "note_designer": "From The Broken World's End／EXPERT",
+     "version": 10500,
+     "release_date": "2022-09-08",
+     "origin_id": 163,
+     "kanji": "止",
+     "star": 1,
+     "notes": {
+      "total": 1244,
+      "tap": 606,
+      "hold": 319,
+      "slide": 209,
+      "air": 110,
+      "flick": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": 8020,
+   "title": "B.B.K.K.B.K.K.",
+   "artist": "nora2r",
+   "genre": "其他游戏",
+   "bpm": 170,
+   "version": 10500,
+   "release_date": "2022-09-08",
+   "difficulties": [
+    {
+     "difficulty": 5,
+     "level": "0",
+     "level_value": 0,
+     "note_designer": ".K.K.B.K.K.B.B",
+     "version": 10500,
+     "release_date": "2022-09-08",
+     "origin_id": 3,
+     "kanji": "戻",
+     "star": 4,
+     "notes": {
+      "total": 1051,
+      "tap": 599,
+      "hold": 172,
+      "slide": 268,
+      "air": 12,
+      "flick": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": 8024,
+   "title": "Garakuta Doll Play (sasakure.UK clutter remix)",
+   "artist": "sasakure.UK",
+   "genre": "原创",
+   "bpm": 256,
+   "version": 10500,
+   "release_date": "2022-09-08",
+   "difficulties": [
+    {
+     "difficulty": 5,
+     "level": "0",
+     "level_value": 0,
+     "note_designer": "チュウニ譜面ボーイズ",
+     "version": 10500,
+     "release_date": "2022-09-08",
+     "origin_id": 242,
+     "kanji": "改",
+     "star": 4,
+     "notes": {
+      "total": 2525,
+      "tap": 1396,
+      "hold": 94,
+      "slide": 386,
+      "air": 477,
+      "flick": 172
+     }
+    }
+   ]
+  },
+  {
+   "id": 8123,
+   "title": "GEMINI -M-",
+   "artist": "Tatsh",
+   "genre": "音击舞萌",
+   "bpm": 180,
+   "version": 12500,
+   "release_date": "2022-09-08",
+   "difficulties": [
+    {
+     "difficulty": 5,
+     "level": "0",
+     "level_value": 0,
+     "note_designer": "(■‐■)ゞ☆",
+     "version": 12500,
+     "release_date": "2022-09-08",
+     "origin_id": 608,
+     "kanji": "舞",
+     "star": 4,
+     "notes": {
+      "total": 1984,
+      "tap": 1115,
+      "hold": 212,
+      "slide": 450,
+      "air": 129,
+      "flick": 78
+     }
+    }
+   ]
+  },
+  {
+   "id": 8129,
+   "title": "Starlight Disco",
+   "artist": "loos feat. Meramipop",
+   "genre": "音击舞萌",
+   "bpm": 128,
+   "version": 12500,
+   "release_date": "2022-09-08",
+   "difficulties": [
+    {
+     "difficulty": 5,
+     "level": "0",
+     "level_value": 0,
+     "note_designer": "Starlight Disco Festa",
+     "version": 12500,
+     "release_date": "2022-09-08",
+     "origin_id": 408,
+     "kanji": "舞",
+     "star": 3,
+     "notes": {
+      "total": 1324,
+      "tap": 741,
+      "hold": 39,
+      "slide": 229,
+      "air": 231,
+      "flick": 84
+     }
+    }
+   ]
+  },
+  {
+   "id": 8159,
+   "title": "コーチンズカップ・クラシック",
+   "artist": "POPHOLIC「龍が如く５　夢、叶えし者」",
+   "genre": "其他游戏",
+   "bpm": 162,
+   "version": 13500,
+   "release_date": "2022-09-08",
+   "difficulties": [
+    {
+     "difficulty": 5,
+     "level": "0",
+     "level_value": 0,
+     "note_designer": "厨二級・亜馬森杯",
+     "version": 13500,
+     "release_date": "2022-09-08",
+     "origin_id": 805,
+     "kanji": "！",
+     "star": 4,
+     "notes": {
+      "total": 1456,
+      "tap": 640,
+      "hold": 788,
+      "slide": 12,
+      "air": 16,
+      "flick": 0
+     }
+    }
+   ]
+  }
+ ]
+}

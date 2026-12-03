@@ -50,7 +50,9 @@ def chu_client() -> ChunithmLxnsClient:
     域，SmartProxyTransport 未命中国外名单自动直连，行为等价裸建）。"""
     global _client
     if _client is None:
-        _client = ChunithmLxnsClient(create_smart_client())
+        from .ext import EXT_CLIENT_TIMEOUT
+
+        _client = ChunithmLxnsClient(create_smart_client(timeout=EXT_CLIENT_TIMEOUT))
     return _client
 
 
@@ -75,6 +77,7 @@ def _rows_to_catalog(
             fusion.ChuChartData(
                 song_id=row.song_id,
                 difficulty=ChuDifficulty(row.difficulty),
+                we_id=row.we_id,
                 we_kanji=row.we_kanji,
                 level=row.level,
                 level_value=row.level_value,
@@ -142,6 +145,7 @@ def _catalog_to_rows(
                 store.ChuChartRow(
                     song_id=c.song_id,
                     difficulty=c.difficulty.value,
+                    we_id=c.we_id,
                     we_kanji=c.we_kanji,
                     level=c.level,
                     level_value=c.level_value,
@@ -167,10 +171,10 @@ async def _merge_chu_cn(
     """otoge 缺档时的 CN 行键级合并：CN 列覆盖、JP 列与 JP-only 行保留旧值。
 
     曲行按 id merge（覆盖 CN 列；genre_jp/image/version_jp/date_jp/is_new/
-    intl 六个 JP 列不动）；谱行按 (song_id, difficulty, we_kanji) merge——
+    intl 六个 JP 列不动）；谱行按 (song_id, difficulty, we_id) merge——
     本轮产出的键整行替换，旧表仅存于上一轮 otoge 的先发谱行保留不动。
     """
-    chart_keys = {(c.song_id, c.difficulty, c.we_kanji) for c in charts}
+    chart_keys = {(c.song_id, c.difficulty, c.we_id) for c in charts}
     new_song_ids = {s.id for s in songs}
     async with store.session() as db:
         existing = {
@@ -201,7 +205,7 @@ async def _merge_chu_cn(
             ).all()
         )
         for row in stale_charts:
-            if (row.song_id, row.difficulty, row.we_kanji) not in chart_keys:
+            if (row.song_id, row.difficulty, row.we_id) not in chart_keys:
                 continue  # otoge 先发谱行（本轮缺档未重算）保留
             await db.delete(row)
         for row in charts:

@@ -31,12 +31,16 @@ from .models import ChuSong, ChuChart, ChuNotes
 class ChuChartData:
     """``chu_chart`` 表行中间结构（谱面级）。
 
-    PK = ``(song_id, difficulty, we_kanji)``：``we_kanji`` 参与主键以区分同宿主
-    多张 WE 谱（otoge 实测 random×6 等同曲多 WE），非 WE 谱恒空串。
+    PK = ``(song_id, difficulty, we_id)``：``we_id`` = WE 条目官方 id（落雪与
+    otoge 同 id 空间，2026-12-03 实测同 kanji WE 条目 44/52 id 重叠），参与
+    主键以区分同宿主多张 WE 谱（otoge 实测 Random ×6 张同 kanji 同 star、
+    仅条目 id 各异）；非 WE 谱恒 0。``we_kanji``/``star`` 为展示列不参与主键。
     """
 
     song_id: int
     difficulty: ChuDifficulty
+    we_id: int = 0
+    """WE 条目官方 id（非 WE 谱 0）。"""
     we_kanji: str = ""
     level: str = ""
     level_value: float | None = None
@@ -50,6 +54,10 @@ class ChuChartData:
     """WE 星级。"""
     origin_id: int | None = None
     """WE 归原曲展示的原曲 id（落雪 ``origin_id``；otoge 侧经宿主匹配同值）。"""
+
+    @property
+    def is_we(self) -> bool:
+        return self.difficulty == ChuDifficulty.WORLDS_END
 
 
 @dataclass
@@ -195,14 +203,14 @@ def _attach_lxns_we(catalog: dict[int, ChuSongData], song: ChuSong) -> None:
                 date_cn=_date_int(song.release_date),
             )
             catalog[target_id] = row
-        kanji = chart.kanji or ""
         if any(
-            c.difficulty == ChuDifficulty.WORLDS_END and c.we_kanji == kanji
+            c.difficulty == ChuDifficulty.WORLDS_END and c.we_id == song.id
             for c in row.charts
         ):
-            continue
+            continue  # 同一 WE 条目（同官方 id）已挂（防御性，落雪单源内不重复）
         data = _chart_from_lxns(chart)
         data.song_id = target_id
+        data.we_id = song.id
         row.charts.append(data)
 
 
@@ -268,28 +276,27 @@ def _apply_otoge(catalog: dict[int, ChuSongData], otoge: OtogeData) -> None:
 def _apply_otoge_we(
     catalog: dict[int, ChuSongData], otoge: OtogeData, entry: OtogeEntry
 ) -> None:
-    """otoge WE 独立条目 → 宿主匹配归原曲；无宿主独立成行。"""
+    """otoge WE 独立条目 → 宿主匹配归原曲；无宿主且 CN 亦无 → 独立成行。
+
+    同一张 WE 谱以 **WE 条目官方 id**（``we_id``）对齐（落雪/otoge 同 id 空间）：
+    落雪已建同 ``we_id`` 行 → 跳过（CN 主源数据为准）；落雪没有的 WE（历史
+    留存/国服未轮换）→ 按 JP 数据建行。
+    """
+
+    def _has_we_id(row: ChuSongData) -> bool:
+        return any(
+            c.difficulty == ChuDifficulty.WORLDS_END and c.we_id == entry.id
+            for c in row.charts
+        )
+
     kanji = entry.we_kanji or ""
     host_id = otoge.host_of(entry.title)
-    if host_id is not None:
-        row = catalog.get(host_id)
-        if row is not None and any(
-            c.difficulty == ChuDifficulty.WORLDS_END and c.we_kanji == kanji
-            for c in row.charts
-        ):
-            return  # 同宿主同 kanji 已有（落雪 CN 主源数据为准）
-    elif any(
-        c.difficulty == ChuDifficulty.WORLDS_END and c.we_kanji == kanji
-        for r in catalog.values()
-        for c in r.charts
-    ):
-        # 宿主匹配失败但落雪已将该 kanji 的 WE 归挂（落雪 origin_id 直接指原曲，
-        # 宿主索引缺失不代表谱面缺失）→ 以 CN 数据为准，不重复建行
+    if host_id is None and any(_has_we_id(r) for r in catalog.values()):
+        # 宿主匹配失败但落雪已将该 WE 条目（同官方 id）归挂 → 不重复建行
         return
     if host_id is None:
-        # 宿主缺失且 CN 侧亦无此谱（宿主已删/从未以非 WE 形态在役，实测 4 例）：
-        # 独立建 JP 行，song_id = WE 条目自身 id（身份键 otoge id+kanji+star
-        # 仍可定位）
+        # 宿主缺失且 CN 侧亦无此谱（宿主已删/从未以非 WE 形态在役）：独立建
+        # JP 行，song_id = WE 条目自身 id（身份键 otoge id+kanji+star 仍可定位）
         row = ChuSongData(
             id=entry.id,
             title=entry.title,
@@ -305,6 +312,7 @@ def _apply_otoge_we(
             ChuChartData(
                 song_id=row.id,
                 difficulty=chart.difficulty,
+                we_id=entry.id,
                 we_kanji=kanji,
                 level=chart.level,
                 level_value=chart.level_value,
@@ -345,6 +353,8 @@ def _apply_otoge_we(
                 )
             )
         catalog[host_id] = row
+    if _has_we_id(row):
+        return  # 同 WE 条目已由落雪（或前序 otoge 条目）建行
     we_chart = next(
         (c for c in entry.charts if c.difficulty == ChuDifficulty.WORLDS_END), None
     )
@@ -354,6 +364,7 @@ def _apply_otoge_we(
         ChuChartData(
             song_id=host_id,
             difficulty=ChuDifficulty.WORLDS_END,
+            we_id=entry.id,
             we_kanji=kanji,
             level=we_chart.level,
             level_value=we_chart.level_value,
