@@ -3,12 +3,14 @@
 from collections.abc import Callable, Awaitable
 
 from nonebot import on_regex, on_command, on_fullmatch
+from nonebot.rule import Rule
 from nonebot.params import RegexGroup
-from nonebot.adapters import Bot
+from nonebot.adapters import Bot, Event
 from nonebot.permission import SUPERUSER
 from nonebot_plugin_uninfo import Session, UniSession
 from nonebot_plugin_alconna.uniseg import UniMessage
 
+from . import chu as chu_table
 from .sheet import (
     plate_shape,
     cond_table_reply,
@@ -41,7 +43,22 @@ from ...core.binding import SessionQueryBinding, at_tolerant
 from ...core.sources import Capability
 from ...core.render.tools import text_image_bytes
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
-from ...core.games.registry import MAI_GATE
+from ...core.games.registry import (
+    MAI_GATE,
+    resolve_session_game,
+)
+
+
+async def _not_chu_game_prefixed(event: Event) -> bool:
+    """「chu/chunithm + 空白」开头让给中二定数表 matcher（多游戏 C1）。
+
+    「中二」不排除——舞萌侧「中二定数表」「中二 13定数表」是既有 combo
+    类别语义（D13 零破坏）；中二游戏前缀用 chu/chunithm 穿透（词表边界
+    规则：与舞萌既有语义冲突的形态不识别，core.games.registry）。
+    """
+    text = event.get_plaintext().lstrip().lower()
+    return not (text.startswith("chu ") or text.startswith("chunithm "))
+
 
 # 表格条件化统一入口（条件化收编，karenbot-combo-notes.md §12.2：定数表/
 # 完成表尾缀并入，触发文本逐字不变；类别词/页码为尾缀附带参数）
@@ -49,6 +66,13 @@ progress_cmd = on_regex(
     at_tolerant(
         r"^(.+?)(已完成|未完成|未游玩|未开始)?(进度|完成表|定数表)\s?([0-9]+)?$"
     ),
+    block=True,
+    rule=Rule(_not_chu_game_prefixed),
+)
+# 中二定数表穿透入口（D3 显式前缀单次执行）：仅「chu/chunithm + 空白」
+# 形态（无既有舞萌语义冲突）；标级条件可选，handler 内解析
+chunithm_ds_table_cmd = on_regex(
+    r"^(?:chunithm|chu)\s+[·・]?\s*(?:(1[0-5]\+?)[\s·・]*)?定数表\s?([0-9]+)?$",
     block=True,
 )
 
@@ -65,6 +89,17 @@ update_rating = on_command(
 update_plate = on_command(
     "更新完成表", permission=SUPERUSER, block=True, priority=0, rule=MAI_GATE
 )
+
+
+@chunithm_ds_table_cmd.handle()
+@handle_errors()
+async def _(session: Session = UniSession(), groups: tuple = RegexGroup()):
+    """中二定数表穿透：显式 chu/chunithm 前缀按中二执行（D3），双态一致。"""
+    level, page_raw = groups
+    page = parse_page(page_raw)
+    if level is None:
+        await UniMessage.text(chu_table.USAGE).finish(at_sender=True)
+    await chu_table.chunithm_ds_table(level, page)
 
 
 @progress_cmd.handle()
@@ -86,6 +121,12 @@ async def _(
 
     cond_text, category, suffix, page_raw = groups
     page = parse_page(page_raw)
+    # 复用指令按当前游戏分派（D3/D5）：中二态仅定数表分支可用（文本版
+    # 曲库表，C3 接成绩染色），完成表/进度/牌子为成绩域 C2/C3 前静默
+    if await resolve_session_game(session, None) == GAME_CHUNITHM:
+        if suffix == "定数表":
+            await chu_table.chunithm_ds_table(cond_text, page)
+        return
     await ensure_designer_rules()
 
     # 牌形状回认：进度（无类别）与完成表；定数表无牌子语义不回认
@@ -289,6 +330,18 @@ help_registry.declare(
             hidden=True,
             brief="预渲染全部定数表底图",
             detail="预渲染全部定数表底图；改版/升级后执行，日常查询实时渲染无需手动更新。",
+        ),
+        CommandSpec(
+            matcher=chunithm_ds_table_cmd,
+            games=frozenset({GAME_CHUNITHM}),
+            name="chu <标级>定数表",
+            brief="中二标级定数表（文本版，仅曲库不依赖成绩）",
+            detail=(
+                "格式：chu <标级>定数表 [页]（如 chu 14定数表 / chu 13+定数表 2）\n"
+                "中二曲库 EXPERT/MASTER/ULTIMA 谱面按标级过滤、定数降序；\n"
+                "中二态下直接发送「<标级>定数表」同效；成绩染色随 C3 接入。"
+            ),
+            example="chu 14定数表 / chu 13+定数表 2",
         ),
         CommandSpec(
             matcher=update_plate,

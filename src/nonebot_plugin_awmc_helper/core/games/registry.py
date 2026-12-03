@@ -50,7 +50,19 @@ def registered_games() -> "list[GameId]":
     return list(_ADAPTERS)
 
 
-register_adapter(MaimaiAdapter())
+def _register_builtin_adapters() -> None:
+    """注册内置两游戏适配器（模块导入期一次性）。
+
+    中二适配器（core.chunithm_songs.ChunithmAdapter）延迟导入——其模块链
+    （chunithm_db 等）较重，且中二视图按指纹懒加载，注册时不触发任何 I/O。
+    """
+    register_adapter(MaimaiAdapter())
+    from ..chunithm_songs import ChunithmAdapter
+
+    register_adapter(ChunithmAdapter())
+
+
+_register_builtin_adapters()
 
 # ---------------------------------------------------------------------------
 # 游戏级开关（D9）

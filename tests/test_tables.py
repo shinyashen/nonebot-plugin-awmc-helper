@@ -1708,3 +1708,166 @@ async def test_combo_ds_table_inapplicable(app: App, db, songs):
         )
         ctx.should_call_send(event, expected, result=None, bot=bot)
         ctx.should_finished()
+
+
+# ---------------------------------------------------------------------------
+# 中二定数表（C1）：中二态 active_game 分支 + chu 前缀穿透 + 舞萌语义守护
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def chu_env(tmp_path):
+    """中二态环境：独立库 + 快照 catalog 注入 + active_game=chunithm 绑定行。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core import binding as binding_mod
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    store.set_db_file(tmp_path / "awmc.db")
+    await store.init_db()
+    await chu_song_service.inject(chu_fixtures.make_chu_catalog())
+    binding = await binding_mod.binding_service.ensure("OneBot V11", "12345678")
+    await binding_mod.binding_service.set_active_game(binding, "chunithm")
+    yield
+    chu_song_service._catalog = None
+    chu_song_service._fingerprint = None
+    chu_song_service._alias_index = {}
+    chu_song_service._ready.clear()
+    store.set_db_file(None)
+
+
+async def _assert_text_reply(app, matcher, text: str, body: str):
+    """中二定数表的纯文本回复断言（at + 单段文本）。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    event = fake_group_message_event_v11(message=text)
+    async with app.test_matcher(matcher) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
+        )
+        ctx.should_call_send(
+            event,
+            Message([MessageSegment.at(12345678), MessageSegment.text(f" {body}")]),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_chu_ds_table_active_game(app: App, chu_env):
+    """中二态「13定数表」→ 中二曲库文本表（真实锚：Reach For The Stars
+    MAS 13 / 13.1），无舞萌 combo 语义。"""
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "13定数表",
+        "中二 标级 13 定数表（3 谱面，按定数降序）\n"
+        "13.3｜2605｜優勝Princess♡｜MASTER\n"
+        "13.2｜2816｜RE Aoharu｜MASTER\n"
+        "13.1｜6｜Reach For The Stars｜MASTER",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_ds_table_prefix_penetrates(app: App, chu_env):
+    """舞萌态「chu 13定数表」显式前缀穿透（D3）：同款中二文本表。"""
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+
+    binding = await binding_service.get("OneBot V11", "12345678")
+    if binding is not None:
+        await binding_service.set_active_game(binding, "maimai")
+    await _assert_text_reply(
+        app,
+        plugin.chunithm_ds_table_cmd,
+        "chu 13定数表",
+        "中二 标级 13 定数表（3 谱面，按定数降序）\n"
+        "13.3｜2605｜優勝Princess♡｜MASTER\n"
+        "13.2｜2816｜RE Aoharu｜MASTER\n"
+        "13.1｜6｜Reach For The Stars｜MASTER",
+    )
+
+
+async def _assert_silent_with_session(app, matcher, text: str):
+    """handler 静默 return（无发送无 finish）+ UniSession 构建的 API 声明。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    event = fake_group_message_event_v11(message=text)
+    async with app.test_matcher(matcher) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
+        )
+        ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_chu_ds_table_non_level_condition_silent(app: App, chu_env):
+    """中二态非标级条件（「紫谱定数表」）静默；「中二定数表」裸形态同样静默
+    （舞萌侧 combo 类别语义不被夺走，D13）。"""
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+
+    await _assert_silent_with_session(app, plugin.progress_cmd, "紫谱定数表")
+    await _assert_silent_with_session(app, plugin.progress_cmd, "中二定数表")
+
+
+def test_progress_cmd_rule_keeps_maimai_genre_forms():
+    """前缀排除 rule 只让「chu/chunithm + 空白」；「中二」类别形态放行
+    （既有 combo 语义，D13）。"""
+    import asyncio
+
+    from fake import fake_group_message_event_v11
+
+    from nonebot_plugin_awmc_helper.plugins.tables.matchers import (
+        _not_chu_game_prefixed,
+    )
+
+    assert asyncio.run(
+        _not_chu_game_prefixed(fake_group_message_event_v11(message="中二定数表"))
+    )
+    assert asyncio.run(
+        _not_chu_game_prefixed(fake_group_message_event_v11(message="中二 13定数表"))
+    )
+    assert not asyncio.run(
+        _not_chu_game_prefixed(fake_group_message_event_v11(message="chu 13定数表"))
+    )
+    assert not asyncio.run(
+        _not_chu_game_prefixed(fake_group_message_event_v11(message="Chunithm 定数表"))
+    )

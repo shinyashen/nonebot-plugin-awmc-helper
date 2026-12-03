@@ -1,0 +1,346 @@
+"""中二查歌族服务（C1）：CN/JP 双视图 + 别名索引（指纹失效驱动）。
+
+对标舞萌 ``core.songs.SongService`` 的组织，但领域模型是表行中间结构
+:class:`~core.games.chunithm.fusion.ChuSongData`（CN/JP 双轨字段并存，
+D12 区服独立建模）——CN 视图 = ``is_cn`` 行、JP 视图 = ``is_jp`` 行，
+两视图都直接消费 :func:`core.games.chunithm.fusion` 的并集产物，不做
+第二层物化（``to_cn_view`` 的落雪 API 形态留给 C2 查分链路）。
+
+- **指纹失效**：缓存随 ``chunithm_db.CURRENT_CHU_FINGERPRINT`` 重建
+  （规范表整表替换后自动失效）；本地别名变更走 :meth:`reload_aliases`
+  热更新（对齐舞萌 ``song_service.reload_alias_index``）；
+- **搜索域排 WE**（对齐舞萌排宴谱先例，multigame-architecture §3.2）：
+  「WE-only 独立行」（宿主已删/从未以非 WE 形态在役）不进标题/曲师/BPM/
+  定数/谱师/别名搜索域，仅 id 直查可达（宿主行的 WE 谱面随宿主展示）；
+- **别名读时继承**：定位与展示共用 :func:`core.work.aliases_of` 的
+  ``(native, inherited)``——索引 = native + inherited 全量（中二别名仅
+  落雪单源，经 music_work 继承舞萌别名补交集曲覆盖，D7）。
+"""
+
+import asyncio
+
+from nonebot import logger
+
+from . import store
+from ..constants import normalize_text, strip_chart_prefix
+from .games.protocol import GAME_CHUNITHM, GameId, SongBrief
+from .games.chunithm.enums import ChuDifficulty, cn_version_name
+from .games.chunithm.fusion import ChuSongData
+
+CHU_DIFF_DISPLAY: dict[ChuDifficulty, str] = {
+    ChuDifficulty.BASIC: "BASIC",
+    ChuDifficulty.ADVANCED: "ADVANCED",
+    ChuDifficulty.EXPERT: "EXPERT",
+    ChuDifficulty.MASTER: "MASTER",
+    ChuDifficulty.ULTIMA: "ULTIMA",
+    ChuDifficulty.WORLDS_END: "WE",
+}
+"""中二难度 → 展示名（查歌详情/列表文本单源；WE 谱另行附 kanji+star）。"""
+
+
+def is_we_only(row: ChuSongData) -> bool:
+    """是否 WE-only 独立行（全部谱面均为 WE；对齐舞萌「纯宴曲」判定）。"""
+    return bool(row.charts) and all(c.is_we for c in row.charts)
+
+
+def chart_line(chart) -> str:
+    """谱面 → 单行展示（``MASTER 14+（14.6）`` / ``WE 狂☆5``）。
+
+    bas/adv 官方不公布定数（恒 None）、WE 无定数——只显示标级；WE 以
+    kanji+star 标识（Random 类无固定标级，level 空如实不显示）。
+    """
+    name = CHU_DIFF_DISPLAY[chart.difficulty]
+    if chart.difficulty == ChuDifficulty.WORLDS_END:
+        star = f"☆{chart.star}" if chart.star is not None else ""
+        return f"{name} {chart.we_kanji}{star}".strip()
+    if chart.level_value is not None:
+        return f"{name} {chart.level}（{chart.level_value:.1f}）"
+    return f"{name} {chart.level}".strip() if chart.level else name
+
+
+def version_display(row: ChuSongData) -> str:
+    """行 → 版本显示串（CN 批次名 / JP 代名；两轨独立显示，不做换算）。"""
+    if row.is_cn and (name := cn_version_name(row.version_cn)) is not None:
+        return name
+    if row.is_jp:
+        return row.version_jp or ""
+    return str(row.version_cn or "")
+
+
+def category_display(row: ChuSongData) -> str:
+    """行 → 分类显示（CN 中文译名优先，JP-only 显示日文 catname）。"""
+    return row.genre_cn or row.genre_jp or "-"
+
+
+def brief_of_row(row: ChuSongData) -> SongBrief:
+    """行 → 跨游戏查歌条目（GameAdapter 出口）。"""
+    return SongBrief(
+        game=GAME_CHUNITHM,
+        song_id=row.id,
+        title=row.title,
+        artist=row.artist,
+        category=category_display(row),
+        version=version_display(row),
+        cover_key=f"chunithm/{row.image}" if row.image else None,
+    )
+
+
+class ChunithmSongService:
+    """中二查歌族服务单例（见模块级 ``chu_song_service``）。"""
+
+    def __init__(self) -> None:
+        self._ready = asyncio.Event()
+        # 并集 catalog（指纹失效重建；None = 尚未加载）
+        self._catalog: dict[int, ChuSongData] | None = None
+        self._fingerprint: str | None = None
+        # 别名索引：归一化别名 → 曲 id 集（native + inherited 合并）
+        self._alias_index: dict[str, set[int]] = {}
+
+    # -- 生命周期 ----------------------------------------------------------
+
+    async def ensure_loaded(self) -> dict[int, ChuSongData]:
+        """等待曲库就绪并返回并集 catalog（指纹失效时重建）。"""
+        fp = self._current_fingerprint()
+        if self._catalog is not None and self._fingerprint == fp:
+            return self._catalog
+        await self._load()
+        return self._catalog or {}
+
+    def _current_fingerprint(self) -> str | None:
+        from . import chunithm_db
+
+        return chunithm_db.CURRENT_CHU_FINGERPRINT
+
+    async def _load(self) -> None:
+        """库读 → catalog + 别名索引（空库置空视图，不阻塞查询路径）。"""
+        from . import chunithm_db
+
+        song_rows, chart_rows = await store.load_chu_catalog()
+        catalog = chunithm_db._rows_to_catalog(song_rows, chart_rows)
+        index = await self._build_alias_index(catalog)
+        self._catalog = catalog
+        self._alias_index = index
+        self._fingerprint = self._current_fingerprint()
+        if not self._ready.is_set():
+            logger.info(f"中二查歌视图就绪：{len(catalog)} 曲")
+        self._ready.set()
+
+    async def reload_aliases(self) -> None:
+        """本地别名变更后热更新（只重建索引，不动 catalog）。"""
+        await self.ensure_loaded()
+        if self._catalog is not None:
+            self._alias_index = await self._build_alias_index(self._catalog)
+
+    async def inject(self, catalog: dict[int, ChuSongData]) -> None:
+        """直接注入 catalog 并置就绪（测试注入；指纹置 None 防库读覆盖，
+        索引随之重建）。"""
+        self._catalog = catalog
+        self._fingerprint = None
+        self._alias_index = await self._build_alias_index(catalog)
+        self._ready.set()
+
+    # -- 视图与搜索域 ------------------------------------------------------
+
+    async def _view(self, view: str) -> "list[ChuSongData]":
+        """视图曲目集（搜索域）：CN = is_cn；JP = is_jp（完整日服视图）。
+
+        WE-only 独立行排除出搜索域（对齐舞萌「纯宴曲不入查歌族搜索域」），
+        仅 id 直查可达。
+        """
+        catalog = await self.ensure_loaded()
+        return [
+            row
+            for row in catalog.values()
+            if (row.is_cn if view == "cn" else row.is_jp) and not is_we_only(row)
+        ]
+
+    # -- 查询 ----------------------------------------------------------
+
+    async def by_id(self, song_id: int, view: str = "cn") -> "ChuSongData | None":
+        """按 id 取行（限定视图）；不存在返回 None。"""
+        catalog = await self.ensure_loaded()
+        row = catalog.get(song_id)
+        if row is None:
+            return None
+        return row if (row.is_cn if view == "cn" else row.is_jp) else None
+
+    async def resolve_id(self, song_id: int) -> "tuple[ChuSongData, bool] | None":
+        """数字 id → (行, 仅日服)：CN 优先、JP 兜底并打标（日服 fallback）。
+
+        对齐舞萌 ``resolve_raw_chart`` 的「CN miss → JP + 标注」口径；中二
+        id 无 DX 偏移/宴 6 位段——普通曲目直接查。"""
+        catalog = await self.ensure_loaded()
+        row = catalog.get(song_id)
+        if row is None:
+            return None
+        if row.is_cn:
+            return row, False
+        if row.is_jp:
+            return row, True
+        return None
+
+    async def search_title(self, keyword: str, view: str = "cn") -> "list[ChuSongData]":
+        """标题子串匹配（大小写不敏感、精确命中置顶、id 升序）。"""
+        kw = keyword.lower()
+        rows = [r for r in await self._view(view) if kw in r.title.lower()]
+        exact = [r for r in rows if r.title.lower() == kw]
+        fuzzy = [r for r in rows if r.title.lower() != kw]
+        return sorted(exact, key=lambda r: r.id) + sorted(fuzzy, key=lambda r: r.id)
+
+    async def search_artist(self, artist: str, view: str = "cn") -> "list[ChuSongData]":
+        """曲师查歌（大小写不敏感精确匹配）。"""
+        kw = artist.lower()
+        return [r for r in await self._view(view) if r.artist.lower() == kw]
+
+    async def search_bpm(
+        self, minimum: float, maximum: float, view: str = "cn"
+    ) -> "list[ChuSongData]":
+        """BPM 查歌（闭区间；bpm 空/非数值行跳过）。"""
+        hits = []
+        for row in await self._view(view):
+            try:
+                bpm = float(row.bpm)
+            except (TypeError, ValueError):
+                continue
+            if minimum <= bpm <= maximum:
+                hits.append(row)
+        return hits
+
+    async def search_level_value(
+        self, min_ds: float, max_ds: float, view: str = "cn"
+    ) -> "list[ChuSongData]":
+        """定数查歌（闭区间）：非 WE 谱面任一定数落入即命中（WE 无定数）。"""
+        return [
+            row
+            for row in await self._view(view)
+            if any(
+                c.level_value is not None
+                and not c.is_we
+                and min_ds <= c.level_value <= max_ds
+                for c in row.charts
+            )
+        ]
+
+    async def search_designer(
+        self, designer: str, view: str = "cn"
+    ) -> "list[ChuSongData]":
+        """谱师查歌（包含式，大小写不敏感；落雪全难度带谱师）。"""
+        kw = designer.lower()
+        return [
+            row
+            for row in await self._view(view)
+            if any(
+                kw in (c.note_designer or "").lower() for c in row.charts if not c.is_we
+            )
+        ]
+
+    async def by_alias_detail(
+        self, alias: str, view: str = "cn"
+    ) -> "tuple[list[ChuSongData], tuple[str, str, str] | None]":
+        """按别名定位（``view`` 视图内命中）：别名索引 → 行列表。
+
+        索引含 native + inherited 全量；精确未命中剥一层谱面前后缀重查
+        （继承别名入库时已剥，此处兜底用户手写前缀形态；剥离信息透传供
+        展示层提示）。CN 视图未命中时由调用方转 JP 兜底。
+        """
+        await self.ensure_loaded()
+        ids, stripped = self._alias_lookup(alias)
+        rows = [
+            row
+            for sid in sorted(ids)
+            if (row := (self._catalog or {}).get(sid)) is not None
+            and (row.is_cn if view == "cn" else row.is_jp)
+            and not is_we_only(row)
+        ]
+        return rows, (stripped if ids else None)
+
+    def _alias_lookup(
+        self, alias: str
+    ) -> "tuple[set[int], tuple[str, str, str] | None]":
+        """「精确查 → 未命中剥一层重查」骨架（与舞萌 ``_alias_lookup`` 同构）。"""
+        ids = self._alias_index.get(normalize_text(alias), set())
+        stripped = None if ids else strip_chart_prefix(alias)
+        if stripped:
+            ids = self._alias_index.get(normalize_text(stripped[0]), set())
+        return ids, stripped
+
+    # -- 别名 ------------------------------------------------------------
+
+    async def aliases_of(self, song_id: int) -> "tuple[list[str], list[str]]":
+        """曲目别名 ``(native, inherited)``（core.work 读时继承单源）。"""
+        from . import work
+
+        native, inherited = await work.aliases_of(GAME_CHUNITHM, song_id)
+        return native, inherited
+
+    async def _build_alias_index(
+        self, catalog: dict[int, ChuSongData]
+    ) -> dict[str, set[int]]:
+        """全量别名索引：native（chu_alias + 本地）+ inherited（跨游戏继承）。
+
+        逐曲查询继承（SQLite 本地毫秒级，指纹失效才重建）；WE-only 行不进
+        索引（别名挂宿主——C0 融合层已把别名对齐到宿主 id，此处仅防御）。
+        """
+        from . import work
+
+        index: dict[str, set[int]] = {}
+        for song_id in catalog:
+            row = catalog[song_id]
+            if is_we_only(row):
+                continue
+            native, inherited = await work.aliases_of(GAME_CHUNITHM, song_id)
+            for alias in (*native, *inherited):
+                if alias and normalize_text(alias) != normalize_text(row.title):
+                    index.setdefault(normalize_text(alias), set()).add(song_id)
+        return index
+
+
+chu_song_service = ChunithmSongService()
+"""中二查歌族服务单例，查歌族/别名族中二分派共享。"""
+
+
+class ChunithmAdapter:
+    """中二节奏适配器：:class:`~core.games.protocol.GameAdapter` 协议实现。
+
+    查询域 CN 视图（国服为主、日服兜底的既定口径）；JP fallback 是
+    ``resolve_id``/查歌链的调用方职责，协议面保持与舞萌对称的最小交集。
+    """
+
+    game: GameId = GAME_CHUNITHM
+    zh_name = "中二节奏"
+
+    async def brief_of(self, song_id: int) -> "SongBrief | None":
+        row = await chu_song_service.by_id(song_id, "cn")
+        if row is None:
+            row = await chu_song_service.by_id(song_id, "jp")
+        return brief_of_row(row) if row is not None else None
+
+    async def briefs_by_title(self, keyword: str) -> "list[SongBrief]":
+        rows = await chu_song_service.search_title(keyword)
+        return [brief_of_row(r) for r in rows]
+
+    async def briefs_by_artist(self, artist: str) -> "list[SongBrief]":
+        rows = await chu_song_service.search_artist(artist)
+        return [brief_of_row(r) for r in rows]
+
+    async def briefs_by_bpm(self, minimum: float, maximum: float) -> "list[SongBrief]":
+        rows = await chu_song_service.search_bpm(minimum, maximum)
+        return [brief_of_row(r) for r in rows]
+
+    async def briefs_by_level_value(
+        self, min_ds: float, max_ds: float
+    ) -> "list[SongBrief]":
+        rows = await chu_song_service.search_level_value(min_ds, max_ds)
+        return [brief_of_row(r) for r in rows]
+
+    async def briefs_for_name(self, name: str) -> "list[SongBrief]":
+        if name.isdigit():
+            hit = await chu_song_service.resolve_id(int(name))
+            return [brief_of_row(hit[0])] if hit else []
+        rows, _ = await chu_song_service.by_alias_detail(name)
+        if not rows:
+            rows, _ = await chu_song_service.by_alias_detail(name, "jp")
+        return [brief_of_row(r) for r in rows]
+
+    async def aliases_of(self, song_id: int) -> "tuple[list[str], list[str]]":
+        return await chu_song_service.aliases_of(song_id)

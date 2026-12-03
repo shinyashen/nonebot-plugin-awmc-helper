@@ -1446,3 +1446,157 @@ async def test_lookup_reply_sd_prefix_renders_jp_card(app: App, db, monkeypatch)
         )
         ctx.should_call_send(event, expected, result=None, bot=bot)
         ctx.should_finished()
+
+
+# ---------------------------------------------------------------------------
+# 中二分派（C1 多游戏框架）：复用指令按当前游戏分派 + 前缀穿透（D3/D5）
+# 数据 = 真实快照本地解析（chu_fixtures.make_chu_catalog，无网络）
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def chu_env(tmp_path):
+    """中二态环境：独立库 + 快照 catalog 注入 + active_game=chunithm 绑定行。
+
+    中二查歌服务缓存按用例隔离（xdist 防串库，对齐 conftest 派生缓存口径）。
+    """
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core import binding as binding_mod
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    store.set_db_file(tmp_path / "awmc.db")
+    await store.init_db()
+    # 别名快照入库（inject 只建 catalog 不写库；索引构建读 chu_alias 表）
+    raw = chu_fixtures.make_chu_lxns_aliases()["aliases"]
+    await store.save_chu_aliases(
+        "lxns", {item["song_id"]: item["aliases"] for item in raw}
+    )
+    await chu_song_service.inject(chu_fixtures.make_chu_catalog())
+    binding = await binding_mod.binding_service.ensure("OneBot V11", "12345678")
+    await binding_mod.binding_service.set_active_game(binding, "chunithm")
+    yield
+    chu_song_service._catalog = None
+    chu_song_service._fingerprint = None
+    chu_song_service._alias_index = {}
+    chu_song_service._ready.clear()
+    store.set_db_file(None)
+
+
+@pytest.mark.asyncio
+async def test_chu_search_title_detail(app: App, chu_env):
+    """中二态「中二查歌 <标题>」→ 曲目详情文本（ID/曲师/分类/版本/BPM/谱面行）。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.plugins.music_query.chu import _detail_lines
+
+    row = await chu_song_service.by_id(3)
+    assert row is not None
+    await _assert_reply(app, "search", "中二查歌 B.B.K.K.", _detail_lines(row))
+
+
+@pytest.mark.asyncio
+async def test_chu_search_jp_fallback_single(app: App, chu_env):
+    """CN 视图 miss → JP 视图兜底 +「日服限定」标注（SOMA TONE，Mate 代真实锚）。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.plugins.music_query.chu import (
+        SINGLE_JP_NOTE,
+        _detail_lines,
+    )
+
+    row = await chu_song_service.by_id(3024, "jp")
+    assert row is not None
+    await _assert_reply(
+        app,
+        "search",
+        "中二查歌 SOMA",
+        f"{_detail_lines(row)}\n{SINGLE_JP_NOTE}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_search_we_only_excluded(app: App, chu_env):
+    """WE-only 独立行（8090 Title 招）不进搜索域：CN/JP 双视图均未找到。"""
+    from nonebot_plugin_awmc_helper.plugins.music_query.chu import NOT_FOUND
+
+    await _assert_reply(app, "search", "中二查歌 Title 招", NOT_FOUND)
+
+
+@pytest.mark.asyncio
+async def test_chu_prefix_penetrates_from_maimai(app: App, songs, chu_env):
+    """舞萌态「chu 查歌」显式前缀穿透（D3）：chu_env 提供的中二库被命中。"""
+    # songs fixture 的舞萌库与 chu_env 的中二库共库（同一 tmp_path 链中
+    # chu_env 在后建库会重置——这里显式重注舞萌样例，保证双游戏库并存）
+    from mocks import sample_songs, seed_service
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    await seed_service(song_service, sample_songs())
+    binding = await binding_service.get("OneBot V11", "12345678")
+    if binding is not None:
+        await binding_service.set_active_game(binding, "maimai")
+
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.plugins.music_query.chu import _detail_lines
+
+    row = await chu_song_service.by_id(27)
+    assert row is not None
+    await _assert_reply(app, "search", "chu 查歌 タイガー", _detail_lines(row))
+
+
+@pytest.mark.asyncio
+async def test_mai_prefix_penetrates_from_chu(app: App, songs, chu_env):
+    """中二态「mai 查歌」显式前缀穿透（D3）：按舞萌执行出舞萌数据。"""
+    from mocks import sample_songs, seed_service
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    await seed_service(song_service, sample_songs())
+    from nonebot_plugin_awmc_helper.core.store import UserBinding
+    from nonebot_plugin_awmc_helper.core.chart_card import chart_card_bytes
+
+    song = await song_service.by_id(8)
+    assert song is not None
+    binding = UserBinding(platform="OneBot V11", user_id="12345678")
+    # 单曲命中 → 舞萌路径出卡（与「查歌 True」完全同构，仅前缀显式游戏）
+    await _assert_image_reply(
+        app,
+        "search",
+        "mai 查歌 True",
+        lambda: chart_card_bytes(song, binding),
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_id_query(app: App, chu_env):
+    """「中二 id 3」→ CN 详情；「chu id 2490」→ JP-only 标注详情。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.plugins.music_query.chu import (
+        SINGLE_JP_NOTE,
+        _detail_lines,
+    )
+
+    row = await chu_song_service.by_id(3)
+    assert row is not None
+    await _assert_reply(app, "query_chart", "中二 id 3", _detail_lines(row))
+
+    jp_row = await chu_song_service.by_id(2490, "jp")
+    assert jp_row is not None
+    await _assert_reply(
+        app,
+        "query_chart",
+        "chu id 2490",
+        f"{_detail_lines(jp_row)}\n{SINGLE_JP_NOTE}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_what_song_alias(app: App, chu_env):
+    """中二态「bbkkbkk是什么歌」：别名索引定位（快照别名 bbkkbkk → id 3）。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.plugins.music_query.chu import _detail_lines
+
+    row = await chu_song_service.by_id(3)
+    assert row is not None
+    await _assert_reply(app, "search_alias_song", "bbkkbkk是什么歌", _detail_lines(row))

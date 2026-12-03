@@ -1,0 +1,253 @@
+"""中二查歌族服务测试（core.chunithm_songs：双视图/WE 排除/别名索引/fallback）。
+
+数据 = 真实快照端到端（respx mock 落雪/otoge → refresh 写库 → 服务从库读），
+与 test_core_chunithm_db 同源快照；锚定曲与场景见 chu_fixtures docstring。
+"""
+
+from pathlib import Path
+
+import respx
+import pytest
+
+BASE_LXNS = "https://maimai.lxns.net/api/v0/chunithm"
+BASE_OTOGE = "https://raw.githubusercontent.com/zvuc/otoge-db/main/chunithm/data"
+
+
+@pytest.fixture
+async def db(tmp_path: Path, monkeypatch):
+    from nonebot_plugin_awmc_helper.core import store, chunithm_db
+
+    store.set_db_file(tmp_path / "awmc.db")
+    await store.init_db()
+    chunithm_db.CURRENT_CHU_FINGERPRINT = None
+    yield
+    store.set_db_file(None)
+    chunithm_db.CURRENT_CHU_FINGERPRINT = None
+
+
+@pytest.fixture(autouse=True)
+def _reset_service(db):
+    """服务缓存按用例隔离（catalog/索引随库重建；xdist 防串库）。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    chu_song_service._catalog = None
+    chu_song_service._fingerprint = None
+    chu_song_service._alias_index = {}
+    chu_song_service._ready.clear()
+    yield
+    chu_song_service._catalog = None
+    chu_song_service._fingerprint = None
+    chu_song_service._alias_index = {}
+    chu_song_service._ready.clear()
+
+
+async def _load_library() -> None:
+    """快照端到端：双源 mock → refresh 写库 → 服务就绪。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core import chunithm_db
+
+    with respx.mock(assert_all_called=False) as m:
+        m.get(f"{BASE_LXNS}/song/list?notes=true").respond(
+            json={
+                "success": True,
+                "code": 0,
+                "data": chu_fixtures.make_chu_lxns_songs(),
+            }
+        )
+        m.get(f"{BASE_LXNS}/alias/list").respond(
+            json={
+                "success": True,
+                "code": 0,
+                "data": chu_fixtures.make_chu_lxns_aliases(),
+            }
+        )
+        for name, data in (
+            ("music-ex.json", chu_fixtures.make_otoge_live()),
+            ("music-ex-intl.json", chu_fixtures.make_otoge_intl()),
+            ("music-ex-deleted.json", chu_fixtures.make_otoge_deleted()),
+        ):
+            m.get(f"{BASE_OTOGE}/{name}").respond(json=data)
+        result = await chunithm_db.refresh()
+    assert result["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_views_cn_and_jp(db):
+    """CN 视图 = 落雪口径（is_cn）；JP 视图含 JP-only 曲（完整日服视图）。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await _load_library()
+    catalog = await chu_song_service.ensure_loaded()
+    # 真实锚：B.B.K.K.B.K.K.（3，交集）/ ALIVE（2490，JP-only）/ SOMA TONE
+    # （3024，Mate 代 JP-only）
+    assert catalog[3].is_cn and catalog[3].is_jp
+    assert not catalog[2490].is_cn and catalog[2490].is_jp
+
+    cn_rows = await chu_song_service._view("cn")
+    jp_rows = await chu_song_service._view("jp")
+    assert all(r.is_cn for r in cn_rows)
+    assert all(r.is_jp for r in jp_rows)
+    assert 3 in {r.id for r in cn_rows}
+    assert 2490 in {r.id for r in jp_rows} and 2490 not in {r.id for r in cn_rows}
+
+
+@pytest.mark.asyncio
+async def test_we_only_row_excluded_from_search(db):
+    """WE-only 独立行（8090 Title 招）不进搜索域，id 直查可达（对齐舞萌排宴）。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import (
+        is_we_only,
+        chu_song_service,
+    )
+
+    await _load_library()
+    row = await chu_song_service.by_id(8090, "jp")
+    assert row is not None
+    assert is_we_only(row)
+    # 搜索域排除（标题/定数/曲师均不命中 WE-only 行）
+    assert 8090 not in {r.id for r in await chu_song_service.search_title("Title")}
+    assert 8090 not in {r.id for r in await chu_song_service.search_title("招", "jp")}
+    # id 直查可达（JP fallback 打标）
+    hit = await chu_song_service.resolve_id(8090)
+    assert hit is not None
+    got, jp = hit
+    assert got.id == 8090 and jp is True
+
+
+@pytest.mark.asyncio
+async def test_resolve_id_cn_first_jp_fallback(db):
+    """resolve_id：CN 命中不打标；JP-only 打「日服限定」标。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await _load_library()
+    hit = await chu_song_service.resolve_id(3)
+    assert hit is not None
+    row, jp = hit
+    assert row.id == 3 and jp is False
+    hit = await chu_song_service.resolve_id(2490)
+    assert hit is not None
+    row, jp = hit
+    assert row.id == 2490 and jp is True
+    assert await chu_song_service.resolve_id(99999999) is None
+
+
+@pytest.mark.asyncio
+async def test_search_title_exact_first(db):
+    """标题子串匹配精确命中置顶（对齐舞萌 by_title_fuzzy 语义）。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await _load_library()
+    # ALIVE 为 JP-only：CN 视图未命中、JP 视图精确命中置顶（真实快照原型）
+    assert await chu_song_service.search_title("ALIVE", "cn") == []
+    rows = await chu_song_service.search_title("ALIVE", "jp")
+    assert rows and rows[0].title.lower() == "alive"
+
+
+@pytest.mark.asyncio
+async def test_search_level_value_skips_we_and_null(db):
+    """定数搜索：bas/adv（定数 NULL）与 WE 不参与；宿主谱面命中即整曲命中。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await _load_library()
+    catalog = await chu_song_service.ensure_loaded()
+    bbbkk = catalog[3]
+    # 快照曲必有 EXP/MAS 定数（真实 payload 全谱面带物量与定数）
+    ds_values = [
+        c.level_value for c in bbbkk.charts if c.level_value is not None and not c.is_we
+    ]
+    assert ds_values
+    lo, hi = min(ds_values), max(ds_values)
+    rows = await chu_song_service.search_level_value(lo, hi)
+    assert 3 in {r.id for r in rows}
+
+
+@pytest.mark.asyncio
+async def test_alias_index_native_lookup(db):
+    """别名索引：落雪快照别名（bbkkbkk → B.B.K.K.B.K.K.）可定位 CN 视图。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await _load_library()
+    rows, _ = await chu_song_service.by_alias_detail("bbkkbkk")
+    assert [r.id for r in rows] == [3]
+
+
+@pytest.mark.asyncio
+async def test_alias_strip_prefix_fallback(db):
+    """手写谱面前缀（未收录形态）剥一层重查兜底。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await _load_library()
+    rows, strip_info = await chu_song_service.by_alias_detail("dx bbkkbkk")
+    assert [r.id for r in rows] == [3]
+    assert strip_info is not None and strip_info[1] == "dx"
+
+
+@pytest.mark.asyncio
+async def test_local_alias_hot_reload(db):
+    """本地别名写入 → reload_aliases 热更新索引（对齐舞萌 reload_alias_index）。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await _load_library()
+    await chu_song_service.ensure_loaded()  # 预热：索引在写入前已建
+    assert await store.add_local_alias(3, "测试本地别名", "u1", game="chunithm")
+    rows, _ = await chu_song_service.by_alias_detail("测试本地别名")
+    assert rows == []  # 未热更新前不命中
+    await chu_song_service.reload_aliases()
+    rows, _ = await chu_song_service.by_alias_detail("测试本地别名")
+    assert [r.id for r in rows] == [3]
+
+
+@pytest.mark.asyncio
+async def test_aliases_of_native_and_inherited(db):
+    """aliases_of 返回 (native, inherited)：native 含快照+本地，inherited 走
+    挂接继承（无挂接时空组）。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await _load_library()
+    native, inherited = await chu_song_service.aliases_of(3)
+    assert "bbkkbkk" in native
+    assert inherited == []
+    # 挂接继承：舞萌规范表写同 norm_title 曲（构造原型，同曲师）→ 重算挂接
+    # （song_alias 读时继承测试在 test_core_work，此处只验证服务出口）
+    from nonebot_plugin_awmc_helper.core import work
+
+    async with store.session() as db:
+        db.add(store.SongRow(id=8, title="B.B.K.K.B.K.K.", artist="nora2r"))
+        await db.commit()
+    await work.rebuild_music_work()
+    await chu_song_service.reload_aliases()
+    native, inherited = await chu_song_service.aliases_of(3)
+    assert inherited == []  # 舞萌行无别名快照：继承组为空但挂接已成立
+    peers = await store.work_peers_of("chunithm", 3)
+    assert [(p.game, p.song_id) for p in peers] == [("maimai", 8)]
+
+
+@pytest.mark.asyncio
+async def test_adapter_briefs(db):
+    """ChunithmAdapter 协议面：brief 字段与查歌列表（注册表内可达）。"""
+    from nonebot_plugin_awmc_helper.core.games.registry import (
+        GAME_CHUNITHM,
+        adapter_of,
+    )
+
+    await _load_library()
+    adapter = adapter_of(GAME_CHUNITHM)
+    assert adapter is not None
+    brief = await adapter.brief_of(3)
+    assert brief is not None
+    assert brief.game == GAME_CHUNITHM
+    assert brief.song_id == 3
+    assert brief.title == "B.B.K.K.B.K.K."
+    assert brief.version  # CN 批次名（显示串非数字码）
+    assert {
+        b.song_id
+        for b in await adapter.briefs_by_title(
+            "ALIVE",
+        )
+    } == set()
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    jp_rows = await chu_song_service.search_title("ALIVE", "jp")
+    assert {r.id for r in jp_rows} == {2490}

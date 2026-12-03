@@ -734,3 +734,96 @@ async def test_local_alias_jp_only_song(app: App, songs, monkeypatch):
     # aliases_of 是 CN 视图域（JP-only 曲 None 属既有口径），持久化断言查表
     local = [la for la in await store.get_local_aliases() if la.song_id == 1396]
     assert [la.alias for la in local] == ["领土战争"]
+
+
+# ---------------------------------------------------------------------------
+# 中二复用（C1）：有什么别名 native/inherited 分组 + 添加本地别名 game=chunithm
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def chu_env(tmp_path):
+    """中二态环境：独立库 + 快照 catalog 注入 + active_game=chunithm 绑定行。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core import binding as binding_mod
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    store.set_db_file(tmp_path / "awmc.db")
+    await store.init_db()
+    raw = chu_fixtures.make_chu_lxns_aliases()["aliases"]
+    await store.save_chu_aliases(
+        "lxns", {item["song_id"]: item["aliases"] for item in raw}
+    )
+    await chu_song_service.inject(chu_fixtures.make_chu_catalog())
+    binding = await binding_mod.binding_service.ensure("OneBot V11", "12345678")
+    await binding_mod.binding_service.set_active_game(binding, "chunithm")
+    yield
+    chu_song_service._catalog = None
+    chu_song_service._fingerprint = None
+    chu_song_service._alias_index = {}
+    chu_song_service._ready.clear()
+    store.set_db_file(None)
+
+
+@pytest.mark.asyncio
+async def test_chu_alias_lookup_native(app: App, chu_env):
+    """中二态「bbkkbkk有什么别名」：native 分组展示（快照别名 → id 3）。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.plugins import alias
+
+    expected = Message(
+        [
+            MessageSegment.at(12345678),
+            MessageSegment.text(
+                " 该曲目有以下别名：\nID：3\n◆ 本游戏别名：\n- bbkkbkk\n- bk"
+            ),
+        ]
+    )
+    event = fake_group_message_event_v11(message="bbkkbkk有什么别名")
+    async with app.test_matcher(alias.alias_song) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
+        )
+        ctx.should_call_send(event, expected, result=None, bot=bot)
+        ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_chu_local_alias_writes_game(app: App, chu_env):
+    """中二态「添加本地别名」：写入 game=chunithm 行（跨游戏共享写入由
+    store.add_local_alias 内联，无挂接时仅本游戏行）。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.plugins import alias
+
+    await _assert_reply(
+        app,
+        alias.alias_local_apply,
+        "添加本地别名 3 测试别名",
+        "已成功为ID「3」添加别名「测试别名」到本地别名库"
+        "（已挂接的跨游戏同曲将同步生效）",
+        with_session=True,
+    )
+    rows = await store.get_local_aliases("chunithm")
+    assert [(la.song_id, la.alias) for la in rows] == [(3, "测试别名")]
+    # 舞萌侧无此行（无挂接不传播）
+    assert await store.get_local_aliases("maimai") == []

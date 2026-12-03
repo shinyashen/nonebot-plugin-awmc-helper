@@ -435,6 +435,20 @@ def to_cn_view(catalog: dict[int, ChuSongData]) -> list[ChuSong]:
     return songs
 
 
+def to_jp_view(catalog: dict[int, ChuSongData]) -> list[ChuSongData]:
+    """JP 运行时视图（C1 日服 fallback）：``version_jp`` 非空的曲，id 升序。
+
+    返回**表行中间结构**而非落雪 API 形态：JP 侧版本是 otoge 代名字符串、
+    分类是日文 catname，``ChuSong.version: int``（落雪 CN 批次码）塞不下
+    ——查歌消费面（``core.chunithm_songs``）直接在本结构上过滤与展示，
+    与 :func:`to_cn_view` 的 API 形态视图（C2 查分消费）各走各的出口。
+    WE 谱面行随宿主保留（详情展示）；「WE-only 独立行」（宿主已删/从未
+    以非 WE 形态在役的 JP 行，对齐舞萌「纯宴曲」）由消费方按需排除出
+    搜索域（:func:`ChuSongData.charts` 全 WE 即 WE-only）。
+    """
+    return [row for row in sorted(catalog.values(), key=lambda r: r.id) if row.is_jp]
+
+
 def fingerprint(catalog: dict[int, ChuSongData]) -> str:
     """规范表内容指纹（重建失效键；dataclass 全量递归序列化，ChuNotes 经
     ``default`` 兜底——pydantic 模型不参与 ``asdict`` 递归）。"""

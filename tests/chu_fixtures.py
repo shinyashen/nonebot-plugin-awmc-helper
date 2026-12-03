@@ -101,3 +101,25 @@ def make_otoge_deleted() -> list[dict]:
     下架）+ 8262 なにやってもうまくいかない（WE「光」）。「当前删除」=
     记录 ∖ 现役。"""
     return _fresh("chu_otoge_deleted.json")
+
+
+def make_chu_catalog() -> "dict[int, Any]":
+    """快照 → 并集 catalog（``fusion.fuse`` 本地纯解析，无网络）。
+
+    指令层 e2e（中二分派测试注入 ``chu_song_service``）与服务层测试共用；
+    与 test_core_chunithm_db 的 respx 全链覆盖不同层。落雪侧 CN + otoge
+    侧 JP 全量参与（含 WE 归原曲与 8090 独立行）。
+    """
+    from nonebot_plugin_awmc_helper.core.games.chunithm import (
+        otoge as chu_otoge,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm import (
+        fusion,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuSong
+
+    songs = [ChuSong.model_validate(s) for s in make_chu_lxns_songs()["songs"]]
+    otoge_data = chu_otoge.parse_music_ex(
+        make_otoge_live(), make_otoge_intl(), make_otoge_deleted()
+    )
+    return fusion.fuse(songs, otoge_data)

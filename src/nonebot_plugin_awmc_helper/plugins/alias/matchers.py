@@ -7,6 +7,7 @@ from nonebot.permission import SUPERUSER
 from nonebot_plugin_uninfo import Session, UniSession
 from nonebot_plugin_alconna.uniseg import UniMessage
 
+from . import chu as chu_alias
 from .push import PUSH_FEATURE
 from ...core import store
 from ...config import plugin_config
@@ -25,7 +26,8 @@ from ...core.utils import (
 from ...core.forward import is_ob11, try_send_forward_session
 from ...core.render.tools import text_image_bytes
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
-from ...core.games.registry import MAI_GATE
+from ...core.games.protocol import GAME_CHUNITHM as _CHU
+from ...core.games.registry import MAI_GATE, resolve_session_game
 
 NOT_FOUND_ALIAS = " 未找到此歌曲\n可以使用「添加别名」指令给该乐曲添加别名"
 
@@ -127,6 +129,14 @@ async def _yuzu_server_has(song_id: int, alias_name: str) -> bool | None:
 @handle_errors("查询别名失败，请稍后再试")
 async def _(bot: Bot, session: Session = UniSession(), groups: tuple = RegexGroup()):
     qid, name = groups
+    # 复用指令按当前游戏分派（D3/D5）：中二 native/inherited 分开标注
+    if await resolve_session_game(session, None) == _CHU:
+        if qid:
+            await chu_alias.send_song_aliases(int(qid))
+            return
+        assert name is not None
+        await chu_alias.lookup(name.strip())
+        return
     if qid:
         await _send_song_aliases(int(qid))
         return
@@ -180,6 +190,11 @@ async def _(bot: Bot, session: Session = UniSession(), groups: tuple = RegexGrou
 @alias_local_apply.handle()
 @handle_errors("添加本地别名失败，请稍后再试")
 async def _(session: Session = UniSession(), message: Message = CommandArg()):
+    # 中二分支：存在性校验走中二曲库，写入 game=chunithm（跨游戏共享写入
+    # 在 store.add_local_alias 内联，D7 拍板项）
+    if await resolve_session_game(session, None) == _CHU:
+        await chu_alias.add_local_alias(message, user_id_of(session))
+        return
     song_id, alias_name = await _parse_alias_args(message, "添加本地别名 <id> <别名>")
     if await _yuzu_server_has(song_id, alias_name):
         await UniMessage.text(f" 该曲目的别名「{alias_name}」已存在别名服务器").finish(

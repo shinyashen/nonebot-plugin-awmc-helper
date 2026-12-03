@@ -94,7 +94,7 @@ async def test_help_overview_forward(app: App):
     from nonebot_plugin_awmc_helper.plugins import base
     from nonebot_plugin_awmc_helper.core.help import OverviewPage
 
-    entries = _entries_of(OverviewPage(include_hidden=False))
+    entries = _entries_of(OverviewPage(include_hidden=False, game="maimai"))
     nodes = _forward_nodes(entries)
     event = fake_group_message_event_v11(message="舞萌帮助")
     async with app.test_matcher(base.help_cmd) as ctx:
@@ -123,7 +123,9 @@ async def test_root_aliases(app: App, text: str):
     from nonebot_plugin_awmc_helper.plugins import base
     from nonebot_plugin_awmc_helper.core.help import OverviewPage
 
-    nodes = _forward_nodes(_entries_of(OverviewPage(include_hidden=False)))
+    nodes = _forward_nodes(
+        _entries_of(OverviewPage(include_hidden=False, game="maimai"))
+    )
     event = fake_group_message_event_v11(message=text)
     async with app.test_matcher(base.help_cmd) as ctx:
         bot = ctx.create_bot(

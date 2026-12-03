@@ -1907,3 +1907,26 @@ def test_parse_exact_match_only():
     assert parse_combo("雪辉dx") is not None
     # 英文/数字残渣不拒：dx2024b50 尾缀 b 的吸收机制
     assert parse_combo("dx2024b") is not None
+
+
+# ---------------------------------------------------------------------------
+# 多游戏 C1 守护：「中二50」类别语义不被游戏前缀识别夺走（D13 红线）
+# ---------------------------------------------------------------------------
+
+
+def test_chu50_genre_condition_survives_game_prefix_layer():
+    """「中二50 / 中二b50 / 中二b40」= 中二类别（オンゲキCHUNITHM 大类中二侧）
+    的 best50/best40 条件，不是游戏前缀（registry 词表边界规则：与舞萌既有
+    语义冲突的形态不识别）。承载者 combo50 松匹配挂 MAI_GATE 只按 active_game
+    判定、不解析消息前缀，舞萌态（默认）行为与 C1 之前逐字节一致；中二态下
+    随 MAI_GATE 静默（D3 拍板：非当前游戏专属指令静默）。"""
+    from nonebot_plugin_awmc_helper.core.combo import parse_combo
+
+    assert parse_combo("中二50") is not None
+    assert parse_combo("中二b50") is not None  # b 残片 tokenizer 吸收，既有口径
+    assert parse_combo("中二b40") is not None
+    assert parse_combo("中二 50") is not None
+    parsed = parse_combo("中二50")
+    assert any("genre" in str(getattr(c.ctype, "value", "")) for c in parsed), (
+        "「中二50」应含类别条件"
+    )

@@ -1,12 +1,21 @@
-"""查歌指令入口：查歌 / 是什么歌 / id 三个 matcher 及其 handler。"""
+"""查歌指令入口：查歌 / 是什么歌 / id 三个 matcher 及其 handler。
+
+多游戏分派（D3/D5，C1）：复用指令 handler 内按会话生效游戏分派——中二
+走 :mod:`.chu`（文本呈现），舞萌维持原渲染路径（D13 零破坏）。游戏前缀
+「中二查歌」/「chu 查歌」/「mai id 123」等由正则头部的可选前缀组承接
+（词表单源 ``GAME_PREFIX_HEADS`` 派生交替）；「是什么歌」不收前缀
+（曲名歧义保护，registry 词表边界规则）。
+"""
 
 import re
 from re import Match
 
 from nonebot import on_regex
 from nonebot.params import RegexMatched
+from nonebot_plugin_uninfo import Session, UniSession
 from nonebot_plugin_alconna.uniseg import UniMessage
 
+from . import chu as chu_query
 from .render import (
     NOT_FOUND,
     _reply,
@@ -33,26 +42,77 @@ from ...core.chart_card import (
     song_lookup_reply,
 )
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
+from ...core.games.registry import GAME_PREFIX_HEADS, resolve_session_game
 
-search = on_regex(r"(?i)^(定数|bpm|曲师|谱师)?查歌\s?(.*)", block=True)
+# 游戏前缀词交替（最长优先；词表单源 registry，勿手写副本）
+_PREFIX_ALT = "|".join(
+    re.escape(head) for head in sorted(GAME_PREFIX_HEADS, key=len, reverse=True)
+)
+
+# 前缀空白类在交替组**外**（组内拼接会把 [...]* 并进交替末分支——f-string
+# 插值陷阱：「中二 查歌」空格形态全灭，仅末词分支恰好吃空白，2026-12-03 实测）
+search = on_regex(
+    rf"(?i)^({_PREFIX_ALT})?[\s·・]*(定数|bpm|曲师|谱师)?查歌\s?(.*)", block=True
+)
 # 无 ^ 锚是**有意沿用** Hoshino 功能基准的宽松形态（末尾「是什么歌」即触发，
 # maimaiDX commands/mai_search.py 同式；本仓其余 matcher 均 ^$ 锚定，勿「顺手
-# 收紧」破坏基准口径）
+# 收紧」破坏基准口径）。不收游戏前缀：曲名含「中二」等前缀词的查询保护
 search_alias_song = on_regex(r"(.+)是(?:什么|啥)歌[？?]?([0-9]+)?$", block=True)
 # 「id <数字>」查询形态（指令 matcher 与「是什么歌」入口共用单源；
 # matcher 的 (?i) 前缀与调用侧 re.IGNORECASE 等价，勿单侧收紧）
 _ID_PATTERN = r"^id\s?([0-9]+)$"
-query_chart = on_regex(rf"(?i){_ID_PATTERN}", block=True)
+query_chart = on_regex(rf"(?i)^({_PREFIX_ALT})?[\s·・]*id\s?([0-9]+)$", block=True)
+
+
+def _explicit_game(match: "Match[str]", index: int) -> "str | None":
+    """前缀捕获组 → 显式游戏（词表归一；无前缀 None）。"""
+    prefix = (match.group(index) or "").strip().lower()
+    return GAME_PREFIX_HEADS.get(prefix) if prefix else None
 
 
 @search.handle()
 @handle_errors()
 async def _(
+    session: Session = UniSession(),
     binding: UserBinding = SessionBinding(),
     match: Match[str] = RegexMatched(),
 ):
-    cmd = match.group(1)
-    rest = (match.group(2) or "").strip()
+    game = await resolve_session_game(session, _explicit_game(match, 1))
+    cmd = match.group(2)
+    rest = (match.group(3) or "").strip()
+    if game == GAME_CHUNITHM:
+        if not cmd and not rest:
+            await _reply(chu_query.NOT_FOUND).finish(at_sender=True)
+        if cmd == "定数":
+            a_list = rest.split()
+            try:
+                ds1, ds2, page = parse_range_args(a_list, "定数")
+            except ValueError as e:
+                await _reply(str(e)).finish(at_sender=True)
+            await chu_query.search("ds", (ds1, ds2), page)
+        elif cmd == "bpm":
+            a_list = rest.split()
+            try:
+                b1, b2, page = parse_range_args(a_list, "bpm")
+            except ValueError as e:
+                await _reply(str(e)).finish(at_sender=True)
+            await chu_query.search("bpm", (b1, b2), page)
+        elif cmd == "曲师":
+            if not rest:
+                await _reply("曲师查歌「曲师」「页数」").finish(at_sender=True)
+            name, page = _split_page(rest.split())
+            await chu_query.search("artist", name, page)
+        elif cmd == "谱师":
+            if not rest:
+                await _reply("谱师查歌「谱师」「页数」").finish(at_sender=True)
+            name, page = _split_page(rest.split())
+            await chu_query.search("designer", name, page)
+        else:
+            if not rest:
+                await _reply(chu_query.NOT_FOUND).finish(at_sender=True)
+            title, page = _split_page(rest.split())
+            await chu_query.search("title", title, page)
+        return
     if not cmd and not rest:
         await _reply(NOT_FOUND).finish(at_sender=True)
     a_list = rest.split()
@@ -121,11 +181,17 @@ async def _(
 @search_alias_song.handle()
 @handle_errors()
 async def _(
+    session: Session = UniSession(),
     binding: UserBinding = SessionBinding(),
     match: Match[str] = RegexMatched(),
 ):
     name = match.group(1).strip()
     page = int(match.group(2) or 1)
+
+    # 不收游戏前缀（曲名歧义保护）：按会话当前游戏分派
+    if await resolve_session_game(session, None) == GAME_CHUNITHM:
+        await chu_query.lookup_name(name, page)
+        return
 
     error_msg = (
         f"未找到别名为「{name}」的歌曲\n"
@@ -200,10 +266,16 @@ async def _(
 @query_chart.handle()
 @handle_errors()
 async def _(
+    session: Session = UniSession(),
     binding: UserBinding = SessionBinding(),
     match: Match[str] = RegexMatched(),
 ):
-    _id = match.group(1)
+    _id = match.group(2)
+    # 显式游戏前缀（中二 id / chu id）单次执行（D3）；无前缀按当前游戏
+    game = await resolve_session_game(session, _explicit_game(match, 1))
+    if game == GAME_CHUNITHM:
+        await chu_query.id_query(int(_id))
+        return
     # 数字 id 解析单源 core ``resolve_raw_chart``（6 位宴 diff_id 定位 / DX 展示
     # id 回查 / 形状推类型，与「是什么歌」别名入口同口径）
     # 正则 ^id\s?([0-9]+)$ 保证恒为数字
