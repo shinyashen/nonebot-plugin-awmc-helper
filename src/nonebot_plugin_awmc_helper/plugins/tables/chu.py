@@ -17,6 +17,9 @@ from ...core.games.chunithm.enums import ChuDifficulty
 _LEVEL_RE = re.compile(r"^[0-9]{1,2}\+?$")
 """中二标级形态：整数 + 可选「+」（otoge/落雪标级词表口径，1–15）。"""
 
+USAGE = " 用法：chu <标级>定数表（如 chu 14定数表 / chu 13+定数表 2）"
+"""无标级条件的穿透形态提示（显式前缀已是明确指令意图，给用法而非静默）。"""
+
 _CONST_DOMAIN = frozenset(
     {ChuDifficulty.EXPERT, ChuDifficulty.MASTER, ChuDifficulty.ULTIMA}
 )

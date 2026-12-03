@@ -41,7 +41,7 @@ from ...core.chart_card import (
     resolve_card_view,
     song_lookup_reply,
 )
-from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
+from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM, GameId
 from ...core.games.registry import GAME_PREFIX_HEADS, resolve_session_game
 
 # 游戏前缀词交替（最长优先；词表单源 registry，勿手写副本）
@@ -64,7 +64,7 @@ _ID_PATTERN = r"^id\s?([0-9]+)$"
 query_chart = on_regex(rf"(?i)^({_PREFIX_ALT})?[\s·・]*id\s?([0-9]+)$", block=True)
 
 
-def _explicit_game(match: "Match[str]", index: int) -> "str | None":
+def _explicit_game(match: "Match[str]", index: int) -> "GameId | None":
     """前缀捕获组 → 显式游戏（词表归一；无前缀 None）。"""
     prefix = (match.group(index) or "").strip().lower()
     return GAME_PREFIX_HEADS.get(prefix) if prefix else None

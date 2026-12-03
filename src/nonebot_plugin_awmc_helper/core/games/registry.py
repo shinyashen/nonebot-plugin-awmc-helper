@@ -133,8 +133,7 @@ def session_keys_platform(session: "Session") -> str:
 
 def active_game_of(binding: "store.UserBinding") -> GameId:
     """绑定行 → 生效游戏（存量行/未知值回落舞萌）。"""
-    value = binding.active_game
-    return value if value == GAME_CHUNITHM else GAME_MAIMAI
+    return GAME_CHUNITHM if binding.active_game == GAME_CHUNITHM else GAME_MAIMAI
 
 
 async def resolve_session_game(session: "Session", explicit: "GameId | None") -> GameId:
