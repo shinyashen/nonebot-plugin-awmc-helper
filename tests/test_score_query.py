@@ -123,7 +123,7 @@ def _curve_song():
 async def _send_image_reply(
     app, matcher, text: str, expected, user_id=12345678, *, with_session=True
 ):
-    """带图/文本回复的通用断言。with_session=False 用于无 UniSession 依赖的
+    """带图/文本回复的通用断言。with_session=True 用于无 UniSession 依赖的
     matcher（如 ginfo）：发送前不会触发群信息 API 调用。"""
     import nonebot
     from fake import fake_group_message_event_v11
@@ -191,7 +191,7 @@ async def test_ginfo_rich_chart_card(app: App, db, songs):
         ]
     )
     await _send_image_reply(
-        app, score_query.ginfo, "ginfo 199", expected, with_session=False
+        app, score_query.ginfo, "ginfo 199", expected, with_session=True
     )
 
 
@@ -212,7 +212,7 @@ async def test_ginfo_sd_chart_without_curve(app: App, db, songs):
         ]
     )
     await _send_image_reply(
-        app, score_query.ginfo, "ginfo 红199", expected, with_session=False
+        app, score_query.ginfo, "ginfo 红199", expected, with_session=True
     )
 
 
@@ -584,7 +584,7 @@ async def test_ginfo_numeric_title_falls_back_to_name(app: App, db, songs):
         ]
     )
     await _send_image_reply(
-        app, score_query.ginfo, "ginfo 39", expected, with_session=False
+        app, score_query.ginfo, "ginfo 39", expected, with_session=True
     )
 
 
@@ -738,7 +738,7 @@ async def test_ginfo_bare_id_uses_shape_type(app: App, db, songs):
                 ),
             ]
         ),
-        with_session=False,
+        with_session=True,
     )
 
     await _send_image_reply(
@@ -753,7 +753,7 @@ async def test_ginfo_bare_id_uses_shape_type(app: App, db, songs):
                 ),
             ]
         ),
-        with_session=False,
+        with_session=True,
     )
 
 
@@ -879,7 +879,7 @@ async def test_ginfo_numeric_alias_falls_back_to_name(app: App, db, songs):
         ]
     )
     await _send_image_reply(
-        app, score_query.ginfo, "ginfo 985211", expected, with_session=False
+        app, score_query.ginfo, "ginfo 985211", expected, with_session=True
     )
 
 
@@ -1334,7 +1334,7 @@ async def test_ginfo_utage_id_no_stats(app: App, db):
     host = make_song(199, "チルノのパーフェクトさんすう教室", utage=[make_utage()])
     await seed_service(song_service, [host])
     await _assert_reply(
-        app, score_query.ginfo, "ginfo 100199", "宴谱没有游玩统计", with_session=False
+        app, score_query.ginfo, "ginfo 100199", "宴谱没有游玩统计", with_session=True
     )
 
 
@@ -1402,7 +1402,7 @@ async def test_ginfo_jp_only_numeric_fallback(app: App, db, songs, monkeypatch):
         ]
     )
     await _send_image_reply(
-        app, score_query.ginfo, "ginfo 1634", expected, with_session=False
+        app, score_query.ginfo, "ginfo 1634", expected, with_session=True
     )
 
 

@@ -601,6 +601,27 @@ async def test_alias_status(app: App, songs):
                 base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
             )
             ctx.receive_event(bot, event)
+            # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+            ctx.should_call_api(
+                "get_group_info",
+                {"group_id": 87654321},
+                result={
+                    "group_id": 87654321,
+                    "group_name": "g",
+                    "member_count": 1,
+                    "max_member_count": 10,
+                },
+            )
+            ctx.should_call_api(
+                "get_group_member_info",
+                {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+                result={
+                    "user_id": 12345678,
+                    "role": "member",
+                    "card": "",
+                    "nickname": "t",
+                },
+            )
             ctx.should_call_send(event, expected, result=None, bot=bot)
             ctx.should_finished()
 

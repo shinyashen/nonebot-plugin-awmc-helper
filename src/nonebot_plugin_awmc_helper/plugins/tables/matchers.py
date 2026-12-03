@@ -40,6 +40,8 @@ from ...core.plates import (
 from ...core.binding import SessionQueryBinding, at_tolerant
 from ...core.sources import Capability
 from ...core.render.tools import text_image_bytes
+from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
+from ...core.games.registry import MAI_GATE
 
 # 表格条件化统一入口（条件化收编，karenbot-combo-notes.md §12.2：定数表/
 # 完成表尾缀并入，触发文本逐字不变；类别词/页码为尾缀附带参数）
@@ -50,13 +52,19 @@ progress_cmd = on_regex(
     block=True,
 )
 
-plate_help = on_fullmatch("牌子条件", block=True)
-score_list_cmd = on_regex(at_tolerant(r"^(.+?)分数列表\s?([0-9]+)?$"), block=True)
+plate_help = on_fullmatch("牌子条件", block=True, rule=MAI_GATE)
+score_list_cmd = on_regex(
+    at_tolerant(r"^(.+?)分数列表\s?([0-9]+)?$"), block=True, rule=MAI_GATE
+)
 # priority=0：条件化表格 matcher（priority=1 的 `(.+?)(完成表|定数表)` 万能
 # 捕获在同层先注册先跑，会吞掉「更新完成表」——「更新」的单字解析曾命中
 # newness 条件；提权后 permission 不满足时非阻塞跳过，不误伤普通用户
-update_rating = on_command("更新定数表", permission=SUPERUSER, block=True, priority=0)
-update_plate = on_command("更新完成表", permission=SUPERUSER, block=True, priority=0)
+update_rating = on_command(
+    "更新定数表", permission=SUPERUSER, block=True, priority=0, rule=MAI_GATE
+)
+update_plate = on_command(
+    "更新完成表", permission=SUPERUSER, block=True, priority=0, rule=MAI_GATE
+)
 
 
 @progress_cmd.handle()
@@ -237,6 +245,7 @@ help_registry.declare(
     commands=[
         CommandSpec(
             matcher=progress_cmd,
+            games=frozenset({GAME_MAIMAI, GAME_CHUNITHM}),
             name="<条件>进度|完成表|定数表",
             capability=Capability.SCORES_ALL,
             brief="条件化进度/完成表/定数表（@某人=代查）",
@@ -257,11 +266,13 @@ help_registry.declare(
         ),
         CommandSpec(
             matcher=plate_help,
+            games=frozenset({GAME_MAIMAI}),
             name="牌子条件",
             brief="各代牌子达成条件说明",
         ),
         CommandSpec(
             matcher=score_list_cmd,
+            games=frozenset({GAME_MAIMAI}),
             name="<条件>分数列表",
             capability=Capability.SCORES_ALL,
             brief="条件化成绩列表（80/页；@某人=代查）",
@@ -272,6 +283,7 @@ help_registry.declare(
         ),
         CommandSpec(
             matcher=update_rating,
+            games=frozenset({GAME_MAIMAI}),
             name="更新定数表",
             scope="SUPERUSER",
             hidden=True,
@@ -280,6 +292,7 @@ help_registry.declare(
         ),
         CommandSpec(
             matcher=update_plate,
+            games=frozenset({GAME_MAIMAI}),
             name="更新完成表",
             scope="SUPERUSER",
             hidden=True,

@@ -10,11 +10,16 @@ from nonebot_plugin_alconna.uniseg import UniMessage
 from .game import GUESS_FEATURE, _games, _reveal, _game_of, _start_game, _handle_answer
 from ...core.help import CommandSpec, help_registry
 from ...core.utils import NoTail, group_id_of, handle_errors, apply_group_switch
+from ...core.games.protocol import GAME_MAIMAI
+from ...core.games.registry import MAI_GATE
 
-guess = on_command("猜歌", block=True)
-guess_pic = on_command("猜曲绘", block=True)
-guess_reset = on_command("重置猜歌", block=True)
-guess_switch = on_regex(r"^(开启|关闭)mai猜歌$", block=True)
+# 猜歌族为舞萌曲池（中二池随 C4，届时改复用分派）：MAI_GATE 中二态
+# 静默（D3）；guess_answer 不挂——答案拦截是对局状态机的一部分，
+# 不受游戏切换影响（局内锁开局者游戏归 C4，D4）
+guess = on_command("猜歌", block=True, rule=MAI_GATE)
+guess_pic = on_command("猜曲绘", block=True, rule=MAI_GATE)
+guess_reset = on_command("重置猜歌", block=True, rule=MAI_GATE)
+guess_switch = on_regex(r"^(开启|关闭)mai猜歌$", block=True, rule=MAI_GATE)
 
 
 async def _is_guess_answer(bot: Bot, event: Event) -> bool:
@@ -100,6 +105,9 @@ async def _(
 
 # ---------------------------------------------------------------- 帮助声明
 
+_MAI_GAMES = frozenset({GAME_MAIMAI})
+"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+
 help_registry.declare(
     plugin="awmc.guess",
     title="猜歌",
@@ -107,6 +115,7 @@ help_registry.declare(
     description="群内猜歌游戏（按群开关）",
     commands=[
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=guess,
             name="猜歌",
             brief="开启猜歌对局（特征提示逐轮递进，超时揭晓）",
@@ -116,16 +125,19 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=guess_pic,
             name="猜曲绘",
             brief="开启猜曲绘对局（直接发裁剪曲绘）",
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=guess_reset,
             name="重置猜歌",
             brief="强制结束当前对局并揭晓答案",
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=guess_switch,
             name="开启/关闭mai猜歌",
             scope="群管",

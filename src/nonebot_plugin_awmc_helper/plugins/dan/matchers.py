@@ -21,6 +21,8 @@ from ...core.utils import handle_errors
 from ...core.binding import binding_service, resolve_session_query
 from ...core.forward import try_send_forward_session
 from ...core.render.dan import render_dan_card
+from ...core.games.protocol import GAME_MAIMAI
+from ...core.games.registry import MAI_GATE
 
 # 中文段位别名 → 段位种名 id（简繁/异写并入；跨版本查询暂只出当前版本）
 _DAN_ALIASES: dict[str, str] = {
@@ -58,8 +60,9 @@ _RANDOM_DIFFS = {
     "master": ("master", "mas", "紫"),
 }
 
-dan_cmd = on_command("段位", aliases={"段位表"}, block=True)
-dan_refresh = on_command("刷新段位", permission=SUPERUSER, block=True)
+# 段位为舞萌专属（中二章法 C3+）：MAI_GATE 中二态静默（D3）
+dan_cmd = on_command("段位", aliases={"段位表"}, block=True, rule=MAI_GATE)
+dan_refresh = on_command("刷新段位", permission=SUPERUSER, block=True, rule=MAI_GATE)
 
 _NOT_LOADED = "段位数据尚未加载，请稍后再试或联系管理员「刷新段位」"
 
@@ -204,12 +207,16 @@ async def _():
     ).finish(at_sender=True)
 
 
+_MAI_GAMES = frozenset({GAME_MAIMAI})
+"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+
 help_registry.declare(
     plugin="awmc.dan",
     title="段位认定",
     category="query",
     commands=[
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=dan_cmd,
             name="段位",
             brief="段位认定查询：段位 / 段位 <段位名>（含 MASTER超上级 等随机档位）",
@@ -231,6 +238,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=dan_refresh,
             name="刷新段位",
             scope="SUPERUSER",

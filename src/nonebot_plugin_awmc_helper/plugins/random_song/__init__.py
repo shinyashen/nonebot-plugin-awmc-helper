@@ -25,6 +25,8 @@ from ...core.types import Song, Genre, SongType, ScoreExtend
 from ...core.utils import slow_notice, handle_errors
 from ...core.binding import SessionBinding
 from ...core.chart_card import chart_card_bytes, resolve_card_view
+from ...core.games.protocol import GAME_MAIMAI
+from ...core.games.registry import MAI_GATE
 
 __plugin_meta__ = PluginMetadata(
     name="awmc.random_song",
@@ -37,14 +39,16 @@ __plugin_meta__ = PluginMetadata(
 random_chart = on_regex(
     r"(?i)^[随来给]个((?:dx|sd|标准))?([绿黄红紫白]?)([0-9]+\+?)$",
     block=True,
+    rule=MAI_GATE,
 )
 # 分类名交替（穷举 ZH_TO_GENRE 键；最长优先防前缀遮蔽：音击&中二节奏 先于 音击、
 # 东方Project 先于 东方）——不得用 (.+) 宽匹配，否则与等级随机指令重复响应
 _GENRE_ALT = "|".join(re.escape(k) for k in sorted(ZH_TO_GENRE, key=len, reverse=True))
-genre_random = on_regex(f"^[随来给]个({_GENRE_ALT})$", block=True)
-mai_what = on_command("mai什么", block=True)
+genre_random = on_regex(f"^[随来给]个({_GENRE_ALT})$", block=True, rule=MAI_GATE)
+# 随机曲为舞萌曲池（中二池随 C4）：MAI_GATE 中二态静默（D3）
+mai_what = on_command("mai什么", block=True, rule=MAI_GATE)
 mai_what_rise = on_command(
-    "mai什么加分", aliases={"mai什么推分", "mai什么上分"}, block=True
+    "mai什么加分", aliases={"mai什么推分", "mai什么上分"}, block=True, rule=MAI_GATE
 )
 
 
@@ -183,29 +187,36 @@ async def _pick_rise_song(scores: list[ScoreExtend], jp: bool = False):
 
 # ---------------------------------------------------------------- 帮助声明
 
+_MAI_GAMES = frozenset({GAME_MAIMAI})
+"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+
 help_registry.declare(
     plugin="awmc.random_song",
     title="随机谱面",
     category="fun",
     commands=[
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=random_chart,
             name="来个/随个/给个 <谱面>",
             brief="按类型/颜色/等级随机谱面（排除宴谱）",
             detail="格式：来个 [dx|sd|标准][色]<等级>，如 随个紫13+、来个dx14。",
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=genre_random,
             name="来个/随个/给个 <分类>",
             brief="按分类随机（流行/东方/宴会場等）",
             detail="按分类随机（流行/东方/宴会場等），如 随个流行；宴会場分类含宴谱。",
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=mai_what,
             name="mai什么",
             brief="全库随机一首（排除宴谱）",
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=mai_what_rise,
             name="mai什么加分",
             aliases=("mai什么推分", "mai什么上分"),

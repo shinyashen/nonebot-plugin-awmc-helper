@@ -18,6 +18,8 @@ from ...core.help import CommandSpec, help_registry
 from ...core.songs import song_service
 from ...core.utils import handle_errors
 from ...core.render import song as song_render
+from ...core.games.protocol import GAME_MAIMAI
+from ...core.games.registry import MAI_GATE
 
 __plugin_meta__ = PluginMetadata(
     name="awmc.fortune",
@@ -41,7 +43,10 @@ FORTUNE = [
     "收歌",
 ]
 
-today_fortune = on_command("今日mai", aliases={"今日舞萌", "今日运势"}, block=True)
+# 今日运势为舞萌曲池（中二池随 C4）：MAI_GATE 中二态静默（D3）
+today_fortune = on_command(
+    "今日mai", aliases={"今日舞萌", "今日运势"}, block=True, rule=MAI_GATE
+)
 
 
 def qqhash(qq: int) -> int:
@@ -93,12 +98,16 @@ async def _(session: Session = UniSession()):
 
 # ---------------------------------------------------------------- 帮助声明
 
+_MAI_GAMES = frozenset({GAME_MAIMAI})
+"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+
 help_registry.declare(
     plugin="awmc.fortune",
     title="今日运势",
     category="fun",
     commands=[
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=today_fortune,
             name="今日mai",
             aliases=("今日舞萌", "今日运势"),

@@ -24,6 +24,8 @@ from ...core.utils import (
 )
 from ...core.forward import is_ob11, try_send_forward_session
 from ...core.render.tools import text_image_bytes
+from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
+from ...core.games.registry import MAI_GATE
 
 NOT_FOUND_ALIAS = " 未找到此歌曲\n可以使用「添加别名」指令给该乐曲添加别名"
 
@@ -31,18 +33,31 @@ alias_song = on_regex(
     r"^(?:id\s?(?P<qid>[0-9]+)|(?P<name>.+?))\s?有什么别[名称]$", block=True
 )
 alias_local_apply = on_command("添加本地别名", aliases={"添加本地别称"}, block=True)
+_MAI_ONLY = frozenset({GAME_MAIMAI})
+"""柚子投票/别名推送为舞萌专属（柚子源仅舞萌曲库语境，D5 单游戏专属）；
+门禁（MAI_GATE）使中二态下静默不触发（D3）。"""
+
 alias_apply = on_command(
-    "添加别名", aliases={"增加别名", "增添别名", "添加别称"}, block=True
+    "添加别名",
+    aliases={"增加别名", "增添别名", "添加别称"},
+    block=True,
+    rule=MAI_GATE,
 )
-alias_agree = on_command("同意别名", aliases={"同意别称"}, block=True)
+alias_agree = on_command("同意别名", aliases={"同意别称"}, block=True, rule=MAI_GATE)
 alias_status = on_command(
-    "当前投票", aliases={"当前别名投票", "当前别称投票"}, block=True
+    "当前投票",
+    aliases={"当前别名投票", "当前别称投票"},
+    block=True,
+    rule=MAI_GATE,
 )
-alias_switch = on_regex(r"^(开启|关闭)别名推送$", block=True)
+alias_switch = on_regex(r"^(开启|关闭)别名推送$", block=True, rule=MAI_GATE)
 alias_global_switch = on_regex(
-    r"^全局(开启|关闭)别名推送$", permission=SUPERUSER, block=True
+    r"^全局(开启|关闭)别名推送$",
+    permission=SUPERUSER,
+    block=True,
+    rule=MAI_GATE,
 )
-update_alias = on_command("更新别名库", permission=SUPERUSER, block=True)
+update_alias = on_command("更新别名库", permission=SUPERUSER, block=True, rule=MAI_GATE)
 
 
 def _ids_text(song) -> str:
@@ -309,18 +324,21 @@ help_registry.declare(
     commands=[
         CommandSpec(
             matcher=alias_song,
+            games=frozenset({GAME_MAIMAI, GAME_CHUNITHM}),
             name="<名称|id>有什么别名",
-            brief="查询某曲全部别名（多曲命中走合并转发）",
+            brief="查询某曲全部别名（多曲命中走合并转发；按当前游戏标注）",
         ),
         CommandSpec(
             matcher=alias_local_apply,
+            games=frozenset({GAME_MAIMAI, GAME_CHUNITHM}),
             name="添加本地别名",
             aliases=("添加本地别称",),
-            brief="写入本地别名库，立即热更新生效",
+            brief="写入本地别名库，立即热更新生效（对已挂接跨游戏同曲共享写入）",
             detail="格式：添加本地别名 <id> <别名>；写入本地库并立即热更新生效。",
         ),
         CommandSpec(
             matcher=alias_apply,
+            games=_MAI_ONLY,
             name="添加别名",
             aliases=("增加别名", "增添别名", "添加别称"),
             brief="向柚子提交公开别名申请（进入投票流程）",
@@ -328,6 +346,7 @@ help_registry.declare(
         ),
         CommandSpec(
             matcher=alias_agree,
+            games=_MAI_ONLY,
             name="同意别名",
             aliases=("同意别称",),
             brief="为进行中的别名投票赞成",
@@ -335,18 +354,21 @@ help_registry.declare(
         ),
         CommandSpec(
             matcher=alias_status,
+            games=_MAI_ONLY,
             name="当前投票",
             aliases=("当前别名投票", "当前别称投票"),
             brief="查看进行中的别名投票（25 条/页）",
         ),
         CommandSpec(
             matcher=alias_switch,
+            games=_MAI_ONLY,
             name="开启/关闭别名推送",
             scope="群管",
             brief="本群别名申请推送开关（部署默认关）",
         ),
         CommandSpec(
             matcher=alias_global_switch,
+            games=_MAI_ONLY,
             name="全局开启/关闭别名推送",
             scope="SUPERUSER",
             hidden=True,
@@ -354,6 +376,7 @@ help_registry.declare(
         ),
         CommandSpec(
             matcher=update_alias,
+            games=_MAI_ONLY,
             name="更新别名库",
             scope="SUPERUSER",
             hidden=True,

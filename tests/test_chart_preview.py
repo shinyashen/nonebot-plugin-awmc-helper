@@ -145,6 +145,27 @@ async def test_command_not_found(app: App, db, cache_dir, songs):
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 紫+不存在的曲名xyz")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -179,6 +200,27 @@ async def test_command_missing_difficulty_no_hint(app: App, db, cache_dir, songs
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 白+8")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -211,6 +253,27 @@ async def test_command_chart_data_missing_no_hint(app: App, db, cache_dir, songs
             )
             event = fake_group_message_event_v11(message="谱面预览 紫+8")
             ctx.receive_event(bot, event)
+            # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+            ctx.should_call_api(
+                "get_group_info",
+                {"group_id": 87654321},
+                result={
+                    "group_id": 87654321,
+                    "group_name": "g",
+                    "member_count": 1,
+                    "max_member_count": 10,
+                },
+            )
+            ctx.should_call_api(
+                "get_group_member_info",
+                {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+                result={
+                    "user_id": 12345678,
+                    "role": "member",
+                    "card": "",
+                    "nickname": "t",
+                },
+            )
             ctx.should_call_send(
                 event,
                 Message(
@@ -238,6 +301,27 @@ async def test_command_multi_hits_lists_ids(app: App, db, cache_dir, songs):
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 紫+琪露诺")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         # 期望列表由同一数据源动态构造（199 宿主的多条目展开）
         from nonebot_plugin_awmc_helper.plugins.chart_preview.matchers import (
             _entry_label,
@@ -297,6 +381,27 @@ async def test_command_single_hit_sends_video(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 紫+8")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -480,6 +585,27 @@ async def test_command_range_hint_and_build(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 紫+8 0:35-1:20")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -629,6 +755,27 @@ async def test_command_speed_and_range_args(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message=message)
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -684,6 +831,27 @@ async def test_command_missing_color_defaults_master(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 8")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -761,6 +929,27 @@ async def test_command_forward_message(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 紫+8")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -820,6 +1009,27 @@ async def test_command_forward_fallback(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 紫+8")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -925,6 +1135,27 @@ async def test_command_ffmpeg_unavailable_message(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 紫+8")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -1026,6 +1257,27 @@ async def test_command_alias_duplicate_views_not_listed(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 紫+8")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -1174,6 +1426,27 @@ async def test_command_utage_resolves_diff_id_from_host(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 宴+199")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -1284,6 +1557,27 @@ async def test_command_utage_numeric_miss_falls_back_to_name(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 宴+999999")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(
@@ -1326,6 +1620,27 @@ async def test_command_utage_numeric_hit_no_utage_unified_text(
         bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
         event = fake_group_message_event_v11(message="谱面预览 宴+8")
         ctx.receive_event(bot, event)
+        # MAI_GATE 门禁判定构建 uninfo 会话（多游戏框架 C1）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
         ctx.should_call_send(
             event,
             Message(

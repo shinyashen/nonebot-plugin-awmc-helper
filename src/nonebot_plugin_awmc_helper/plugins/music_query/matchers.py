@@ -32,6 +32,7 @@ from ...core.chart_card import (
     resolve_card_view,
     song_lookup_reply,
 )
+from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 
 search = on_regex(r"(?i)^(定数|bpm|曲师|谱师)?查歌\s?(.*)", block=True)
 # 无 ^ 锚是**有意沿用** Hoshino 功能基准的宽松形态（末尾「是什么歌」即触发，
@@ -225,6 +226,10 @@ async def _(
 
 # ---------------------------------------------------------------- 帮助声明
 
+_MULTI_GAME = frozenset({GAME_MAIMAI, GAME_CHUNITHM})
+"""查歌族为跨游戏复用指令（D5）：同一 matcher 按当前游戏分派
+（中二分派随 C1 落地，声明先行供帮助视角筛选）。"""
+
 help_registry.declare(
     plugin="awmc.music_query",
     title="查歌",
@@ -233,6 +238,7 @@ help_registry.declare(
     commands=[
         CommandSpec(
             matcher=search,
+            games=_MULTI_GAME,
             name="查歌",
             aliases=("定数查歌", "bpm查歌", "曲师查歌", "谱师查歌"),
             brief="按标题/定数/BPM/曲师/谱师查歌（列表 25/页）",
@@ -244,6 +250,7 @@ help_registry.declare(
         ),
         CommandSpec(
             matcher=search_alias_song,
+            games=_MULTI_GAME,
             name="<名称>是什么歌",
             brief="别名/标题/ID 反查曲目（别名优先，出谱面卡）",
             detail=(
@@ -254,6 +261,7 @@ help_registry.declare(
         ),
         CommandSpec(
             matcher=query_chart,
+            games=_MULTI_GAME,
             name="id <数字>",
             brief="按 ID 出谱面卡（DX 展示 id / 宴谱 diff_id）",
         ),

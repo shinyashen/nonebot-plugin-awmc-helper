@@ -57,9 +57,13 @@ from ...core.binding import (
 from ...core.maxbest import max_bests, prefetch_covers
 from ...core.sources import Capability
 from ...core.net_score import net_best50_card
+from ...core.games.protocol import GAME_MAIMAI
+from ...core.games.registry import MAI_GATE
 
-b50 = on_command("b50", aliases={"B50"}, block=True)
-b40 = on_command("b40", aliases={"B40"}, block=True)
+# 查分族为舞萌专属（C1）：中二查分随 C2 落雪/水鱼双源接入后按复用改造
+# （D5）；MAI_GATE 使中二态下静默不触发（D3），群关中二的降级态不受影响
+b50 = on_command("b50", aliases={"B50"}, block=True, rule=MAI_GATE)
+b40 = on_command("b40", aliases={"B40"}, block=True, rule=MAI_GATE)
 # 理论最大卡（b50max/b40max）：曲库上界、与用户成绩无关，无需绑定；
 # priority 1（on_command 缺省）先于 combo50 松匹配（max50/max40 否则会被当
 # 作条件串「max」吸收），NoneBot Trie 最长前缀匹配使 b50max 不被 b50 截胡
@@ -67,31 +71,45 @@ b50max = on_command(
     "b50max",
     aliases={"B50MAX", "max50", "MAX50", "b50maxscore", "B50MAXSCORE"},
     block=True,
+    rule=MAI_GATE,
 )
 b40max = on_command(
     "b40max",
     aliases={"B40MAX", "max40", "MAX40", "b40maxscore", "B40MAXSCORE"},
     block=True,
+    rule=MAI_GATE,
 )
-ap50 = on_command("ap50", aliases={"AP50"}, block=True)
+ap50 = on_command("ap50", aliases={"AP50"}, block=True, rule=MAI_GATE)
 # star50 系（DX 分数☆驱动自制 rating，core.star_rate）：priority 1 精确命中
 # 压住 combo50 松匹配（star50/5star50 等不会被当条件串吸收，b50max 同机制）
 star5_cmd = on_command(
     "5star50",
     aliases={"5STAR50", "5Star50", "star50", "Star50", "STAR50"},
     block=True,
+    rule=MAI_GATE,
 )
-star6_cmd = on_command("6star50", aliases={"6STAR50", "6Star50"}, block=True)
-star7_cmd = on_command("7star50", aliases={"7STAR50", "7Star50"}, block=True)
+star6_cmd = on_command(
+    "6star50", aliases={"6STAR50", "6Star50"}, block=True, rule=MAI_GATE
+)
+star7_cmd = on_command(
+    "7star50", aliases={"7STAR50", "7Star50"}, block=True, rule=MAI_GATE
+)
 # 条件组合查询（辉50/紫谱50/神50/dx2024b40 类）：`^(.+?)(40|50)$` 松匹配，
 # 「b40」的 b 由 tokenizer 未识别残片跳过自然吸收（nb40=牛逼、dx2024b40=回到
 # 过去，零歧义）；priority 必须低于全部既有指令（b50/13fc完成表 等先命中即
 # block，杜绝被本 matcher 吞掉）
-combo50 = on_regex(at_tolerant(r"^(.+?)(40|50)$"), block=True, priority=5)
-minfo = on_command(
-    "minfo", aliases={"Minfo", "MINFO", "info", "Info", "INFO"}, block=True
+combo50 = on_regex(
+    at_tolerant(r"^(.+?)(40|50)$"), block=True, priority=5, rule=MAI_GATE
 )
-ginfo = on_regex(r"^[gG]info\s?(?:([绿黄红紫白])(?=\s|\d))?(.+)$", block=True)
+minfo = on_command(
+    "minfo",
+    aliases={"Minfo", "MINFO", "info", "Info", "INFO"},
+    block=True,
+    rule=MAI_GATE,
+)
+ginfo = on_regex(
+    r"^[gG]info\s?(?:([绿黄红紫白])(?=\s|\d))?(.+)$", block=True, rule=MAI_GATE
+)
 
 
 async def _resolve_song(key: str):
@@ -649,6 +667,9 @@ async def _(groups: tuple = RegexGroup()):
 
 # ---------------------------------------------------------------- 帮助声明
 
+_MAI_GAMES = frozenset({GAME_MAIMAI})
+"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+
 help_registry.declare(
     plugin="awmc.score_query",
     title="查分",
@@ -656,6 +677,7 @@ help_registry.declare(
     description="b50 / ap50 / 单曲成绩 / 谱面统计",
     commands=[
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=b50,
             name="b50",
             aliases=("B50",),
@@ -671,6 +693,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=b40,
             name="b40",
             aliases=("B40",),
@@ -683,6 +706,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=b50max,
             name="b50max",
             aliases=("B50MAX", "max50", "MAX50", "b50maxscore", "B50MAXSCORE"),
@@ -697,6 +721,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=b40max,
             name="b40max",
             aliases=("B40MAX", "max40", "MAX40", "b40maxscore", "B40MAXSCORE"),
@@ -708,6 +733,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=ap50,
             name="ap50",
             aliases=("AP50",),
@@ -719,6 +745,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=combo50,
             name="条件50",
             capability=Capability.SCORES_ALL,
@@ -740,6 +767,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=minfo,
             name="minfo",
             aliases=("Minfo", "MINFO", "info", "Info", "INFO"),
@@ -756,6 +784,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=ginfo,
             name="ginfo",
             brief="谱面游玩统计（样本/拟合/评级分布）",
@@ -764,6 +793,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=star5_cmd,
             name="star50",
             aliases=("5star50", "5STAR50", "5Star50", "Star50", "STAR50"),
@@ -780,6 +810,7 @@ help_registry.declare(
             example="star50",
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=star6_cmd,
             name="6star50",
             aliases=("6STAR50", "6Star50"),
@@ -791,6 +822,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=star7_cmd,
             name="7star50",
             aliases=("7STAR50", "7Star50"),

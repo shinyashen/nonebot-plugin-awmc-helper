@@ -24,6 +24,8 @@ from ...core.types import SongType, LevelIndex
 from ...core.utils import handle_errors
 from ...core.forward import is_ob11, try_send_forward
 from ...core.chart_query import split_color_query
+from ...core.games.protocol import GAME_MAIMAI
+from ...core.games.registry import MAI_GATE
 from ...core.render.chart_range import parse_range_token
 from ...core.render.chart_stats import (
     format_chart_duration,
@@ -31,7 +33,9 @@ from ...core.render.chart_stats import (
 )
 from ...core.render.chart_video import DEFAULT_HI_SPEED, normalize_hi_speed
 
-chart_preview = on_command("谱面预览", block=True)
+# 谱面预览为舞萌专属（simai 源与渲染均为舞萌谱面）：MAI_GATE
+# 中二态静默（D3）
+chart_preview = on_command("谱面预览", block=True, rule=MAI_GATE)
 
 _USAGE = (
     "用法：谱面预览 <难度色>+<歌名/别名/id> [谱面流速] [时间范围]\n"
@@ -295,6 +299,9 @@ async def _(bot: Bot, event: Event, args=CommandArg()):
 
 # ---------------------------------------------------------------- 帮助声明
 
+_MAI_GAMES = frozenset({GAME_MAIMAI})
+"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+
 help_registry.declare(
     plugin="awmc.chart_preview",
     title="谱面预览",
@@ -302,6 +309,7 @@ help_registry.declare(
     description="渲染下落式谱面预览视频（含音频）",
     commands=[
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=chart_preview,
             name="谱面预览",
             brief="渲染下落式谱面预览视频（含音频与打击音效，可指定片段）",

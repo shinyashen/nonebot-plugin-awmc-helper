@@ -26,6 +26,8 @@ from nonebot import logger
 from nonebot.matcher import Matcher
 from nonebot_plugin_alconna.uniseg import UniMessage
 
+from .games.protocol import GAME_CHUNITHM, GAME_DISPLAY, GAME_MAIMAI
+
 # ---------------------------------------------------------------- 数据模型
 
 
@@ -48,6 +50,12 @@ class CommandSpec:
     # 查分数据源无关。渲染时经数据源注册表自动派生适用性标注（如
     # 「仅水鱼数据源」「日服 NET 暂不支持」），不手写副本
     capability: str = ""
+    # 适用游戏（D10）：None = 游戏无关基础设施（帮助/切换游戏/绑定等，任何
+    # 视角均显示）；单游戏专属 (GAME_MAIMAI,) / (GAME_CHUNITHM,)；跨游戏复用
+    # 双游戏元组。声明服务帮助视角筛选与文档；指令触发门禁由各 matcher 的
+    # ``game_gate`` 独立落地（D3），两者不互推——第三方未声明 games 的指令
+    # 行为与现状一致（不额外响应门禁）
+    games: "frozenset[str] | None" = None
     # True = 不进普通帮助列表（超管/内部指令）；SUPERUSER 查询时经「管理」
     # 节点可见，按名查询仍可命中
     hidden: bool = False
@@ -279,26 +287,37 @@ class HelpRegistry:
         """按名称/别名查指令声明（指南步骤引用解析用）。"""
         return self._name_index.get(name)
 
-    def resolve(self, query: str, *, include_hidden: bool = False) -> "Page":
+    def resolve(
+        self,
+        query: str,
+        *,
+        include_hidden: bool = False,
+        game: "str | None" = None,
+    ) -> "Page":
         """按「指令 > 类别 > 指南」消歧；query 为空 = 总览。
 
         ``include_hidden``：SUPERUSER 视角。hidden 指令对普通用户按未命中
         处理（不进列表也不可按名查），对超管全部可见。
+        ``game``：帮助视角（D10，``GAME_MAIMAI``/``GAME_CHUNITHM``）——总览
+        与类别页按 ``CommandSpec.games`` 筛选；None = 全量（舞萌视角头文案）。
+        指令详情/指南页不受视角筛选（按名命中照常展示）。
         """
         query = query.strip()
         if not query:
-            return OverviewPage(include_hidden=include_hidden)
+            return OverviewPage(include_hidden=include_hidden, game=game)
         spec = self._name_index.get(query)
         if spec is not None and (include_hidden or not spec.hidden):
             return CommandPage(spec=spec)
         # 类别（key 或标题同名精确匹配）
         for cat in self.categories.values():
             if query == cat.key or query == cat.title:
-                return CategoryPage(category=cat, include_hidden=include_hidden)
+                return CategoryPage(
+                    category=cat, include_hidden=include_hidden, game=game
+                )
         # 指南
         guide_key = self._guide_alias.get(query)
         if guide_key is not None:
-            return GuidePage(guide=self.guides[guide_key])
+            return GuidePage(guide=self.guides[guide_key], game=game)
         return NotFoundPage(query=query)
 
 
@@ -308,12 +327,15 @@ class HelpRegistry:
 @dataclass
 class OverviewPage:
     include_hidden: bool = False
+    game: "str | None" = None
+    """帮助视角（D10）：None = 全量（舞萌视角头文案）。"""
 
 
 @dataclass
 class CategoryPage:
     category: Category
     include_hidden: bool = False
+    game: "str | None" = None
 
 
 @dataclass
@@ -324,6 +346,7 @@ class CommandPage:
 @dataclass
 class GuidePage:
     guide: Guide
+    game: "str | None" = None
 
 
 @dataclass
@@ -357,9 +380,20 @@ def _source_tag(spec: CommandSpec) -> str:
     return note or ""
 
 
+def _game_tag(spec: CommandSpec) -> str:
+    """适用游戏标注（D10）：单游戏专属标「仅舞萌DX/仅中二节奏」；
+    None（基础设施）与双游戏复用不标注。"""
+    if spec.games is None or len(spec.games) != 1:
+        return ""
+    (game,) = tuple(spec.games)
+    return f"仅{GAME_DISPLAY.get(game, game)}"
+
+
 def _scope_tags(spec: CommandSpec) -> str:
-    """适用场景（scope）与数据源适用性标注合并；空串 = 无限制。"""
-    return "；".join(p for p in (spec.scope, _source_tag(spec)) if p)
+    """适用场景（scope）、数据源与游戏适用性标注合并；空串 = 无限制。"""
+    return "；".join(
+        p for p in (spec.scope, _source_tag(spec), _game_tag(spec)) if p
+    )
 
 
 def _command_body(spec: CommandSpec) -> str:
@@ -377,11 +411,29 @@ def _visible(spec: CommandSpec, include_hidden: bool) -> bool:
     return include_hidden or not spec.hidden
 
 
+def _in_view(spec: CommandSpec, game: "str | None") -> bool:
+    """视角筛选（D10）：None 视角全显；声明 games 的指令只在含该游戏的
+    视角出现。"""
+    return game is None or spec.games is None or game in spec.games
+
+
+_HELP_HEADERS: dict[str, tuple[str, str]] = {
+    GAME_MAIMAI: ("舞萌DX 插件指令总览", "舞萌帮助"),
+    GAME_CHUNITHM: ("中二节奏 指令总览", "中二帮助"),
+}
+"""帮助视角 → (总览标题, 根指令名)（头文案与指南回链单源）。"""
+
+
+def _view_keys(game: "str | None") -> "tuple[str, str]":
+    return _HELP_HEADERS.get(game or GAME_MAIMAI, _HELP_HEADERS[GAME_MAIMAI])
+
+
 def _overview_blocks(
-    reg: HelpRegistry, include_hidden: bool
+    reg: HelpRegistry, page: "OverviewPage"
 ) -> "list[str | UniMessage]":
+    title, root = _view_keys(page.game)
     blocks: "list[str | UniMessage]" = [
-        "舞萌DX 插件指令总览\n发送「舞萌帮助 <条目>」查看类别/指令/指南详情"
+        f"{title}\n发送「{root} <条目>」查看类别/指令/指南详情"
     ]
     for cat in sorted(reg.categories.values(), key=lambda c: c.order):
         if cat.key == "manage":
@@ -390,7 +442,11 @@ def _overview_blocks(
         for block in reg.blocks:
             if block.category != cat.key:
                 continue
-            visible = [s for s in block.commands if _visible(s, include_hidden)]
+            visible = [
+                s
+                for s in block.commands
+                if _visible(s, page.include_hidden) and _in_view(s, page.game)
+            ]
             if visible:
                 lines.append(f"【{block.title}】")
                 lines.extend(_command_line(s) for s in visible)
@@ -401,11 +457,11 @@ def _overview_blocks(
             # intro 与 prerequisites 仅要求至少其一非空（declare_guide 校验
             # 口径），intro 可为空——空则回退标题，防总览 IndexError
             f"{_LINE_PREFIX} {g.title} —— {(g.intro.splitlines() or [g.title])[0]}"
-            f"（舞萌帮助 {g.key}）"
+            f"（{root} {g.key}）"
             for g in reg.guides.values()
         ]
         blocks.append("━━ 指南 ━\n" + "\n".join(lines))
-    if include_hidden:
+    if page.include_hidden:
         manage = _manage_blocks(reg)
         if manage:
             blocks.append(manage)
@@ -413,13 +469,16 @@ def _overview_blocks(
 
 
 def _category_blocks(
-    reg: HelpRegistry, cat: Category, include_hidden: bool
+    reg: HelpRegistry, cat: Category, include_hidden: bool, game: "str | None" = None
 ) -> "list[str | UniMessage]":
+    _, root = _view_keys(game)
     blocks: list[str] = []
     for block in reg.blocks:
         if block.category != cat.key:
             continue
-        visible = [s for s in block.commands if _visible(s, include_hidden)]
+        visible = [
+            s for s in block.commands if _visible(s, include_hidden) and _in_view(s, game)
+        ]
         if not visible:
             continue
         lines = [f"【{block.title}】"]
@@ -429,11 +488,12 @@ def _category_blocks(
         blocks.append("\n".join(lines))
     header = f"━━ {cat.title} ━"
     if not blocks:
-        blocks = ["（该类别暂无可见指令；发送「舞萌帮助」查看总览）"]
+        blocks = [f"（该类别暂无可见指令；发送「{root}」查看总览）"]
     return [header, *blocks]
 
 
 def _command_blocks(reg: HelpRegistry, spec: CommandSpec) -> "list[str | UniMessage]":
+    _, root = _view_keys(None)
     lines = [_names(spec)]
     if tags := _scope_tags(spec):
         lines.append(f"适用：{tags}")
@@ -444,13 +504,19 @@ def _command_blocks(reg: HelpRegistry, spec: CommandSpec) -> "list[str | UniMess
     if backlinks := reg.guides_for(spec.name):
         refs = "、".join(f"{g.title}（第 {idx} 步）" for g, idx in backlinks)
         lines.append(
-            f"属于指南：{refs} —— 发送「舞萌帮助 {backlinks[0][0].key}」查看完整流程"
+            f"属于指南：{refs} —— 发送「{root} {backlinks[0][0].key}」查看完整流程"
         )
     return ["\n".join(lines)]
 
 
-def _guide_entries(reg: HelpRegistry, guide: Guide) -> "list[str | UniMessage]":
-    """指南页：头节点（简介+前置）+ 一步一节点；附图步骤为独立纯图节点。"""
+def _guide_entries(
+    reg: HelpRegistry, guide: Guide, game: "str | None" = None
+) -> "list[str | UniMessage]":
+    """指南页：头节点（简介+前置）+ 一步一节点；附图步骤为独立纯图节点。
+
+    ``game`` 视角（D10）：声明了 games 且不含该游戏的指令按「当前不可用」
+    展示（对齐插件停用形态——指南照常渲染，不可用步骤自我说明）。
+    """
     header = f"📖 指南：{guide.title}\n{guide.intro}"
     if guide.prerequisites:
         header += f"\n\n前置条件：{guide.prerequisites}"
@@ -462,7 +528,7 @@ def _guide_entries(reg: HelpRegistry, guide: Guide) -> "list[str | UniMessage]":
             lines = [f"第 {idx} 步：{step.text}".rstrip()]
             for name in step.commands:
                 spec = reg.lookup_command(name)
-                if spec is None:
+                if spec is None or not _in_view(spec, game):
                     lines.append(f"{_LINE_PREFIX} {name}（当前不可用：未启用或未声明）")
                 else:
                     lines.append(f"{_LINE_PREFIX} {_command_body(spec)}")
@@ -500,13 +566,13 @@ def page_entries(reg: HelpRegistry, page: Page) -> "list[str | UniMessage]":
     ``NotFoundPage`` 由调用方先行处理，传入即断言失败。
     """
     if isinstance(page, OverviewPage):
-        return _overview_blocks(reg, page.include_hidden)
+        return _overview_blocks(reg, page)
     if isinstance(page, CategoryPage):
-        return _category_blocks(reg, page.category, page.include_hidden)
+        return _category_blocks(reg, page.category, page.include_hidden, page.game)
     if isinstance(page, CommandPage):
         return _command_blocks(reg, page.spec)
     if isinstance(page, GuidePage):
-        return _guide_entries(reg, page.guide)
+        return _guide_entries(reg, page.guide, page.game)
     raise ValueError(
         f"page_entries 不支持 {type(page).__name__}（NotFoundPage 由调用方处理）"
     )

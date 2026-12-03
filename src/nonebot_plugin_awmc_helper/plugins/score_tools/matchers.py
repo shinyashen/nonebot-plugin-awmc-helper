@@ -35,20 +35,22 @@ from ...core.binding import SessionBinding, service_display
 from ...core.sources import Capability
 from ...core.render.score import DrawScore
 from ...core.render.tools import text_image_bytes
+from ...core.games.protocol import GAME_MAIMAI
+from ...core.games.registry import MAI_GATE
 from ...core.render.score_line import score_line_card
 
 _RANKING_PAGE_SIZE = 50
 """水鱼 RA 排行榜页大小（帮助文案「50/页」口径同源）。"""
 
-score_line_cmd = on_command("分数线", block=True)
+score_line_cmd = on_command("分数线", block=True, rule=MAI_GATE)
 # 推分指令正则：基准 mai_base.py 同式修正——基准的连接字单字类使帮助
 # 文档的「我要在<等级>上加N分」双连接字形态永不匹配（上游自带死形态），
 # 改 {1,2} 使其生效且为基准全形态超集；仍不支持颜色字（「紫13+」类
 # 不入示例——test_rise_score_regex_matches_documented_examples 互证）
 RISE_SCORE_PATTERN = r"^我要在?([0-9]+\+?)?[上加\+]{1,2}([0-9]+)?分$"
-rise_score = on_regex(RISE_SCORE_PATTERN, block=True)
-rating_ranking = on_command("查看排名", aliases={"查看排行"}, block=True)
-my_rating_ranking = on_command("我的排名", block=True)
+rise_score = on_regex(RISE_SCORE_PATTERN, block=True, rule=MAI_GATE)
+rating_ranking = on_command("查看排名", aliases={"查看排行"}, block=True, rule=MAI_GATE)
+my_rating_ranking = on_command("我的排名", block=True, rule=MAI_GATE)
 
 
 @score_line_cmd.handle()
@@ -231,6 +233,9 @@ _score_line_spec = CommandSpec(
     example="分数线 紫799 100.5",
 )
 
+_MAI_GAMES = frozenset({GAME_MAIMAI})
+"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+
 help_registry.declare(
     plugin="awmc.score_tools",
     title="工具",
@@ -240,6 +245,7 @@ help_registry.declare(
         _score_line_spec,
         _linfo_spec,
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=rise_score,
             name="我要上N分",
             aliases=("我要在<等级>上加N分",),
@@ -254,6 +260,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=rating_ranking,
             name="查看排名",
             aliases=("查看排行",),
@@ -262,6 +269,7 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
+            games=_MAI_GAMES,
             matcher=my_rating_ranking,
             name="我的排名",
             # 适用性标注（仅水鱼数据源）由 capability 经注册表自动派生
