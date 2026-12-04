@@ -224,14 +224,25 @@ async def ensure_collection(
 
 
 def collection_image(kind: str, item_id: int) -> "Image.Image | None":
-    """同步读收藏品缓存图；缺失返回 None。"""
+    """同步读收藏品缓存图；缺失回退素材包占位（``static/chu/ui/placeholders``）。"""
     path = collection_path(kind, item_id)
-    if not path.exists():
-        return None
-    try:
-        return Image.open(path).convert("RGBA")
-    except Exception:
-        return None
+    if path.exists():
+        try:
+            return Image.open(path).convert("RGBA")
+        except Exception:
+            pass
+    from .b50 import _ui_sprite
+
+    placeholder = {
+        "character": "placeholders/character_default_128.png",
+        "plate": "placeholders/nameplate_default.png",
+        "trophy": "placeholders/trophy_default.png",
+        "icon": "placeholders/icon_default.png",
+        "map": "placeholders/map_default.png",
+    }.get(kind)
+    if placeholder is not None:
+        return _ui_sprite(placeholder)
+    return None
 
 
 async def ensure_jackets(

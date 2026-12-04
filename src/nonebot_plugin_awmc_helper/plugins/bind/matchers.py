@@ -397,9 +397,9 @@ async def _(session: Session = UniSession(), message: Message = CommandArg()):
     await binding_service.bind_lxns(binding, token=arg, friend_code=None)
     chu_note = await _sync_chu_lxns_profile(binding)
     if chu_note:
-        await UniMessage.text(
-            f" 落雪授权完成（舞萌/中二通用）！{chu_note}"
-        ).finish(at_sender=True)
+        await UniMessage.text(f" 落雪授权完成（舞萌/中二通用）！{chu_note}").finish(
+            at_sender=True
+        )
     await UniMessage.text(" 已绑定落雪个人 Token（仅存于本机数据库）").finish(
         at_sender=True
     )
