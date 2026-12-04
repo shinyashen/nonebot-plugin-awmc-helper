@@ -342,12 +342,15 @@ def _render_cell(
     rank_key: "str | None" = None,
     circle_key: "str | None" = None,
     kanji: "str | None" = None,
+    ds_text: "str | None" = None,
 ) -> Image.Image:
     """85×85 单元格（定稿 ``render_cell_v3`` 逐行同构）：曲绘 77×77 @ (4,4)
     → 白罩/黑罩 @ (5,5) 75×75 → 立体字（白罩下冷靛影）或圆章严格居中
     (42.5,42.5) → 框体最后压边 → 右上耳标 (62.5,7.5) 2× 超采样纯数字 ID
     （同色系深阴影 + 白字）。``kanji``：WE 汉字标附加于左下（定稿无此
-    要素——中二 WE 谱的 kanji☆star 语境扩展，白字深描边）。"""
+    要素——中二 WE 谱的 kanji☆star 语境扩展，白字深描边）。``ds_text``：
+    左上定数小标 (22.5,7.5)（与耳标对称位、同规格——定数表连续网格形态
+    的定数信息位，替代分节标签）。"""
     from PIL import ImageFilter
 
     s = 85
@@ -573,12 +576,15 @@ def render_cover_grid(
     title: str,
     footer: str,
     stats: "dict[str, str] | None" = None,
+    show_ds: bool = False,
     theme: str = kit.DEFAULT_CHU_THEME,
 ) -> Image.Image:
     """封面网格页拼装（C2 v3 实战 demo 场景①契约）：
 
     - 标题 f_title(40) 白字冰海蓝描边居中 (700, 98)；
     - ``stats`` 提供时贴 940×146 统计栏（(230,136)，分隔线 y=294）；
+    - ``show_ds``：定数表连续网格形态——不分节（标签空段整段铺满），每格
+      左上角标定数小标（稀疏节免横向留白）；
     - 磨砂面板 (34..1366, top_bar) + 节标签（f_num 30 TEXT_MINT，与节首行
       上下居中）+ 12 列网格（步距 97/96）；
     - cell 组装见 :func:`_render_cell`（stamp → rank_pass/circle_pass/plain
@@ -622,11 +628,18 @@ def render_cover_grid(
     )
     cur = grid_top + 18
     for label, cells in page:
-        tl = Image.new("RGBA", (130 * 2, 85 * 2), (0, 0, 0, 0))
-        ImageDraw.Draw(tl).text(
-            (65 * 2, 42.5 * 2), label, font=f_num(30 * 2), fill=TEXT_MINT, anchor="mm"
-        )
-        im.alpha_composite(tl.resize((130, 85), Image.Resampling.LANCZOS), (46, cur))
+        if label:  # 定数表连续网格形态以空标签整段铺满（稀疏节免留白）
+            tl = Image.new("RGBA", (130 * 2, 85 * 2), (0, 0, 0, 0))
+            ImageDraw.Draw(tl).text(
+                (65 * 2, 42.5 * 2),
+                label,
+                font=f_num(30 * 2),
+                fill=TEXT_MINT,
+                anchor="mm",
+            )
+            im.alpha_composite(
+                tl.resize((130, 85), Image.Resampling.LANCZOS), (46, cur)
+            )
         for idx, cell in enumerate(cells):
             r, c = divmod(idx, _COLS)
             x = _START_X + c * _GRID_STEP_X
@@ -654,6 +667,7 @@ def render_cover_grid(
                     rank_key=rank_key,
                     circle_key=circle_key,
                     kanji=cell.get("kanji"),
+                    ds_text=f"{cell['ds']:.1f}" if show_ds and cell.get("ds") else None,
                 ),
                 (x, y),
             )

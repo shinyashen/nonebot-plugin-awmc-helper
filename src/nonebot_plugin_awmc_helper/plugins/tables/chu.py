@@ -268,11 +268,14 @@ async def chunithm_ds_table(
             }
         )
         warm.append((song_id, catalog[song_id].image if song_id in catalog else None))
-    groups = [
-        (k, sorted(cells_by_ds[k], key=lambda c: -c["ds"]))
+    # 连续网格形态（稀疏定数节免横向留白）：不分节整段铺满、定数降序，
+    # 定数值标在每格左上（show_ds）——信息位由分节标签移至格内
+    cells = [
+        c
         for k in sorted(cells_by_ds, key=float, reverse=True)
+        for c in sorted(cells_by_ds[k], key=lambda c: (-c["ds"], c["song_id"]))
     ]
-    pages = _tables_render().pack_groups(groups)
+    pages = _tables_render().pack_groups([("", cells)])
     pg = min(max(page, 1), len(pages))
     from ...core.render.chu import assets as chu_assets
 
@@ -282,8 +285,8 @@ async def chunithm_ds_table(
                 c["song_id"],
                 (r.image if (r := catalog.get(c["song_id"])) else None),
             )
-            for _, cells in pages[pg - 1]
-            for c in cells
+            for _, cells_pg in pages[pg - 1]
+            for c in cells_pg
         ]
     )
     png = _try_render(
@@ -291,6 +294,7 @@ async def chunithm_ds_table(
         pages[pg - 1],
         title=f"Level. {level} 定数表",
         footer=f"第 {pg}/{len(pages)} 页 · 共 {len(rows)} 谱面",
+        show_ds=True,
         theme=_default_theme(profile),
     )
     if png is not None:
@@ -349,7 +353,19 @@ async def chunithm_sheet(
 
     # 封面网格（C2 契约）：标级大类降序分组（组内定数降序，WE 组殿后）→
     # pack → 按页渲染 + 16 项统计栏（complete.png）
-    cells_by_lv: "dict[str, list[dict]]" = {}
+    # 封面网格分组口径对齐舞萌 table_layout 分流（恰一个 LEVEL 条件且无
+    # 其他谱面类条件 → 定数小数节 group_by_ds；跨等级/其余条件 → 标级大类
+    # group_by_level）：
+    chart_conds = [c for c in conds if c.chart is not None] if conds else []
+    single_level = len(chart_conds) == 1 and (
+        chart_conds[0].ctype is chu_combo.ChuCondType.LEVEL
+    )
+    level_label = (
+        chart_conds[0].value
+        if single_level
+        else (chu_combo.conds_title(conds) if conds else "全库")
+    )
+    labeled: "list[tuple[str, dict]]" = []
     warm: "list[tuple[int, str | None]]" = []
     for row, chart in entries:
         score = _score_of(score_map, row, chart)
@@ -358,33 +374,53 @@ async def chunithm_sheet(
             if chart.is_we and chart.we_kanji
             else None
         )
-        lv_label = "WE" if chart.is_we else (chart.level or "-")
-        cells_by_lv.setdefault(lv_label, []).append(
-            {
-                "song_id": row.id,
-                "diff_key": _diff_key(chart.difficulty),
-                "played": score is not None,
-                "stamp": _stamp_of(score) if score else "",
-                "ds": chart.level_value or 0.0,
-                "kanji": kanji,
-            }
+        if single_level:
+            # 定数节标签 = 完整定数（15.5~14.5 降序；未公布定数殿后）
+            label = f"{chart.level_value:.1f}" if chart.level_value else "-"
+        else:
+            label = "WE" if chart.is_we else (chart.level or "-")
+        labeled.append(
+            (
+                label,
+                {
+                    "song_id": row.id,
+                    "diff_key": _diff_key(chart.difficulty),
+                    "played": score is not None,
+                    "stamp": _stamp_of(score) if score else "",
+                    "ds": chart.level_value,
+                    "kanji": kanji,
+                },
+            )
         )
         warm.append((row.id, row.image))
-    groups = [
-        (lv, sorted(cells, key=lambda c: (-c["ds"], c["song_id"])))
-        for lv, cells in sorted(
-            cells_by_lv.items(), key=lambda kv: _lv_key(kv[0]), reverse=True
+
+    bucket: "dict[str, list[dict]]" = {}
+    for label, cell in labeled:
+        bucket.setdefault(label, []).append(cell)
+    if single_level:
+        # 定数节降序，"-"（未公布定数）组殿后；组内保持 id 序（by_ds 同构）
+        groups = sorted(
+            bucket.items(),
+            key=lambda kv: (kv[0] == "-", -float(kv[0]) if kv[0] != "-" else 0.0),
         )
-    ]
+    else:
+        # 标级大类降序、组内定数降序（by_level 同构）
+        groups = [
+            (lv, sorted(cells, key=lambda c: (-(c["ds"] or 0.0), c["song_id"])))
+            for lv, cells in sorted(
+                bucket.items(), key=lambda kv: _lv_key(kv[0]), reverse=True
+            )
+        ]
     pages = _tables_render().pack_groups(groups)
     pg = min(max(page, 1), len(pages))
     from ...core.render.chu import assets as chu_assets
 
     await chu_assets.ensure_jackets(warm)
+    title = f"Level. {level_label} 完成表" if single_level else f"{level_label} 完成表"
     png = _try_render(
         _tables_render().render_cover_grid,
         pages[pg - 1],
-        title=f"{chu_combo.conds_title(conds) if conds else '全库'} 完成表",
+        title=title,
         footer=f"第 {pg}/{len(pages)} 页 · 共 {len(entries)} 谱面 · "
         f"{played}/{len(entries)}（{played / len(entries):.1%}）",
         stats=_sheet_counts(entries, score_map),
