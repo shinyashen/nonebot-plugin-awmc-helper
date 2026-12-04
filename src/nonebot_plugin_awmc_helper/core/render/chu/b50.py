@@ -54,8 +54,9 @@ from ...games.chunithm.enums import (
 
 if TYPE_CHECKING:
     from ...sources import ChuB50Result
+    from ...games.chunithm.combo import ChuComboResult
     from ...games.chunithm.fusion import ChuSongData
-    from ...games.chunithm.models import ChuScore
+    from ...games.chunithm.models import ChuScore, ChuPlayer
 
 # ---------------------------------------------------------------------------
 # 10 档 Rating 阈值、色板与可选官方精灵路径（spec §1.5 / tune_c1_rect_v3）
@@ -828,8 +829,16 @@ def draw_center_rating_panel(
     b30_note: str,
     n20_avg: float,
     n20_note: str,
+    b30_label: str = "BEST 30 AVG",
+    n20_label: str = "NEW 20 AVG",
+    n20_val_fmt: str = "{:.2f}",
 ) -> Image.Image:
-    """C8 顶部中栏磨砂 B30 / N20 Rating 面板 (566, 22, 1076, 202)。"""
+    """C8 顶部中栏磨砂 B30 / N20 Rating 面板 (566, 22, 1076, 202)。
+
+    槽位/字号/色值勿改（mint spec 冻结）；``b30_label``/``n20_label``/
+    ``n20_val_fmt`` 供条件50 flat 版式换语义复用（左箱=RATING AVG、右箱=
+    SCORE AVG 整数形态），像素零变化。
+    """
     out = draw_rect_frosted_panel(
         canvas, box, fill_alpha=232, border_grad=True, top_bar=True, shadow_alpha=44
     )
@@ -896,15 +905,15 @@ def draw_center_rating_panel(
     for i, (label, val, note_s, accent_bar, val_col) in enumerate(
         [
             (
-                "BEST 30 AVG",
+                b30_label,
                 f"{b30_avg:.2f}",
                 b30_note,
                 (132, 76, 206, 255),
                 (50, 60, 82, 255),
             ),
             (
-                "NEW 20 AVG",
-                f"{n20_avg:.2f}",
+                n20_label,
+                n20_val_fmt.format(n20_avg),
                 n20_note,
                 (40, 174, 146, 255),
                 (28, 138, 120, 255),
@@ -1093,6 +1102,104 @@ def draw_b50_page(
     return b50
 
 
+def draw_b50_flat_page(
+    *,
+    player_card: Image.Image,
+    total_rating: float,
+    sub_left_line: str,
+    hdr_title: str,
+    hdr_sub: str,
+    rating_avg: float,
+    rating_note: str,
+    score_avg: float,
+    score_note: str,
+    items: list[dict],
+    service: "str | None" = "Lxns-Network",
+    theme: str = DEFAULT_CHU_THEME,
+) -> Image.Image:
+    """条件50 flat 满卡（§6.20 平铺形态）：复用 b50 母底与 6×5+4×5 网格，
+    50 槽**连续排行 #1…#50**、**一段式区头**（不分 BEST/NEW 两区；10 行
+    y=278+r*114 铺满原两区总跨度，末行收 1413、页脚位置不变）。
+
+    中心面板左箱 = 所列成绩 RATING AVG、右箱 = SCORE AVG（寸/名刀等分数
+    语境查询的直读口径）；头部 rating 位 = 所列成绩 rating 合计
+    （``total_rating``），称号条由装配层传「条件 · 条数 · 合计」标注。
+    """
+    b50 = theme_img("b50.png", theme)
+    sep = theme_img("separator.png", theme)
+    cards_bg = {
+        dk: theme_img(f"b50_score_{dk}.png", theme)
+        for dk in ("basic", "advanced", "expert", "master", "ultima", "worlds_end")
+    }
+
+    # 1) 顶部左：玩家名片（称号条由装配层替换为条件口径串）
+    b50.alpha_composite(player_card, (24, 18))
+
+    # 2) 顶部中：合计 Rating 面板（左右箱换 RATING/SCORE AVG 语义，同像素）
+    b50 = draw_center_rating_panel(
+        b50,
+        (566, 22, 1076, 202),
+        total_rating=total_rating,
+        sub_left_line=sub_left_line,
+        b30_avg=rating_avg,
+        b30_note=rating_note,
+        n20_avg=score_avg,
+        n20_note=score_note,
+        b30_label="RATING AVG",
+        n20_label="SCORE AVG",
+        n20_val_fmt="{:,.0f}",
+    )
+
+    # 3) 顶部右：中二节奏 2026 图标
+    logo_raw = theme_img_optional("chunithm_cn_2026.png", theme) or theme_img_optional(
+        "logo.png", theme
+    )
+    if logo_raw is not None:
+        lbb = logo_raw.getbbox()
+        if lbb:
+            logo_raw = logo_raw.crop(lbb)
+        logo_fit = logo_raw.copy()
+        logo_fit.thumbnail((286, 192), Image.Resampling.LANCZOS)
+        lx = 1090 + (286 - logo_fit.width) // 2
+        ly = 22 + (180 - logo_fit.height) // 2
+        b50.alpha_composite(logo_fit, (lx, ly))
+
+    # 4) 一段式区头 + 50 槽连续排行（#1…#50，10 行 × 5 列）
+    draw_section_hdr(b50, sep, 222, hdr_title, hdr_sub, (38, 168, 140))
+    for i, item in enumerate(items[:50]):
+        r, c = divmod(i, 5)
+        card = render_score_card(cards_bg[item["diff_key"]], idx_num=i + 1, **item)
+        b50.alpha_composite(card, (24 + c * 272, 278 + r * 114))
+
+    # 5) 页脚署名（与标准卡一致）
+    des_im = theme_img_optional("design.png", theme)
+    S = 2
+    if des_im is not None:
+        fw, fh, fy = 920, 68, 1506
+        b50.alpha_composite(
+            des_im.resize((fw, fh), Image.Resampling.LANCZOS), (240, fy)
+        )
+    else:
+        fw, fh, fy = 920, 54, 1510
+        b50 = draw_rect_frosted_panel(
+            b50,
+            (240, fy, 1160, fy + fh),
+            fill_alpha=232,
+            border_grad=True,
+            shadow_alpha=36,
+        )
+    ft_layer = Image.new("RGBA", (fw * S, fh * S), (0, 0, 0, 0))
+    ImageDraw.Draw(ft_layer).text(
+        (fw / 2 * S, fh / 2 * S),
+        chu_credit_text(service),
+        font=f_main(16 * S),
+        fill=TEXT_MINT,
+        anchor="mm",
+    )
+    b50.alpha_composite(ft_layer.resize((fw, fh), Image.Resampling.LANCZOS), (240, fy))
+    return b50
+
+
 # ---------------------------------------------------------------------------
 # 业务数据装配 + 异步入口（成绩 → 预热素材 → PNG 字节）
 # ---------------------------------------------------------------------------
@@ -1118,8 +1225,21 @@ def _score_to_item(
     diff_key = DIFF_INDEX_TO_KEY.get(score.level_index, "master")
     row = catalog.get(score.id)
     title = score.song_name or (row.title if row is not None else f"ID {score.id}")
-    ds_str = score.level or "-"
-    if row is not None:
+    is_we = score.level_index == ChuDifficulty.WORLDS_END.value
+    if is_we:
+        # WE 行：宿主/条目 id 均可能（键双注册口径），kanji☆star 展示优先
+        ds_str = score.level or "WE"
+        if row is not None:
+            we_chart = next(
+                (c for c in row.charts if c.is_we and c.we_id in (score.id, row.id)),
+                None,
+            )
+            if we_chart is not None:
+                star = f"☆{we_chart.star}" if we_chart.star is not None else ""
+                ds_str = f"WE {we_chart.we_kanji}{star}".strip()
+    else:
+        ds_str = score.level or "-"
+    if row is not None and not is_we:
         try:
             diff_enum = ChuDifficulty(score.level_index)
         except ValueError:
@@ -1146,6 +1266,59 @@ def _score_to_item(
     }
 
 
+async def _identity_card(
+    player: "ChuPlayer | None",
+    *,
+    player_name: str,
+    rating: float,
+    qqid: "int | None",
+    trophy_text: str,
+    trophy_color: str,
+    theme: str,
+) -> Image.Image:
+    """C8 玩家名片装配单源（b50 与条件50 共用）：并发预热装备角色/名牌 +
+    QQ 头像回退链（spec §2.1：落雪装备角色 → QQ 头像 → 官方默认小企鹅）。
+
+    ``trophy_text``/``trophy_color``：b50 传数据源称号；条件50 传条件口径串
+    强制覆盖（称号条防误读口径，对齐舞萌 2026-10-01 QoL）。
+    """
+    tasks: list = []
+    char_id = player.character.id if (player and player.character) else None
+    plate_id = player.name_plate.id if (player and player.name_plate) else None
+    if char_id is not None:
+        tasks.append(chu_assets.ensure_collection("character", char_id))
+    if plate_id is not None:
+        tasks.append(chu_assets.ensure_collection("plate", plate_id))
+    if tasks:
+        await asyncio.gather(*tasks)
+
+    char_img: Image.Image | None = (
+        chu_assets.collection_image("character", char_id)
+        if char_id is not None
+        else None
+    )
+    if char_img is None and qqid is not None:
+        char_img = await chu_assets.fetch_qq_avatar(qqid)
+    if char_img is None:
+        char_img = chu_assets.default_character_image(theme)
+    plate_img: Image.Image | None = (
+        chu_assets.collection_image("plate", plate_id) if plate_id is not None else None
+    )
+    return build_player_card(
+        level=player.level if player else 0,
+        player_name=player_name,
+        rating=rating,
+        trophy_text=trophy_text,
+        trophy_color=trophy_color,
+        plate_img=plate_img,
+        character_img=char_img,
+        class_base=player.class_emblem.base if player else 0,
+        class_medal=player.class_emblem.medal if player else 0,
+        target_w=528,
+        theme=theme,
+    )
+
+
 async def chu_b50_bytes(
     result: "ChuB50Result",
     *,
@@ -1158,37 +1331,13 @@ async def chu_b50_bytes(
     b30_scores = result.bests.bests[:30]
     n20_scores = result.bests.new_bests[:20]
 
-    # 1. 并发预热曲绘 + 装备角色/名牌 + QQ 头像回退
+    # 1. 并发预热曲绘 + 玩家名片（收藏品/头像回退在 _identity_card 单源）
     jacket_targets = [
         (s.id, cat[s.id].image if s.id in cat else None)
         for s in (*b30_scores, *n20_scores)
     ]
-    tasks: list = [chu_assets.ensure_jackets(jacket_targets)]
     player = result.player
-    char_id = player.character.id if (player and player.character) else None
-    plate_id = player.name_plate.id if (player and player.name_plate) else None
-    if char_id is not None:
-        tasks.append(chu_assets.ensure_collection("character", char_id))
-    if plate_id is not None:
-        tasks.append(chu_assets.ensure_collection("plate", plate_id))
-    await asyncio.gather(*tasks)
-
-    # 角色头像回退链（spec §2.1）：落雪装备角色 → QQ 头像 → 官方默认小企鹅
-    char_img: Image.Image | None = (
-        chu_assets.collection_image("character", char_id)
-        if char_id is not None
-        else None
-    )
-    if char_img is None and result.qqid is not None:
-        char_img = await chu_assets.fetch_qq_avatar(result.qqid)
-    if char_img is None:
-        char_img = chu_assets.default_character_image(theme)
-
-    plate_img: Image.Image | None = (
-        chu_assets.collection_image("plate", plate_id) if plate_id is not None else None
-    )
-
-    # 2. 统计与名片装配
+    await asyncio.gather(chu_assets.ensure_jackets(jacket_targets))
     b30_avg, b30_note = _pool_stats(b30_scores, 30)
     n20_avg, n20_note = _pool_stats(n20_scores, 20)
     if player is not None and player.over_power > 0:
@@ -1204,17 +1353,13 @@ async def chu_b50_bytes(
     trophy_color = (
         (player.trophy.color or "normal") if (player and player.trophy) else "normal"
     )
-    player_card = build_player_card(
-        level=player.level if player else 0,
+    player_card = await _identity_card(
+        player,
         player_name=result.player_name,
         rating=result.rating,
+        qqid=result.qqid,
         trophy_text=trophy_text,
         trophy_color=trophy_color,
-        plate_img=plate_img,
-        character_img=char_img,
-        class_base=player.class_emblem.base if player else 0,
-        class_medal=player.class_emblem.medal if player else 0,
-        target_w=528,
         theme=theme,
     )
 
@@ -1239,9 +1384,91 @@ async def chu_b50_bytes(
     return image_to_bytes(img.convert("RGB"))
 
 
+async def chu_combo_bytes(
+    result: "ChuComboResult",
+    *,
+    player: "ChuPlayer | None" = None,
+    player_name: str = "PLAYER",
+    qqid: "int | None" = None,
+    catalog: "dict[int, ChuSongData] | None" = None,
+    service: str = "lxns",
+    theme: str = DEFAULT_CHU_THEME,
+) -> bytes:
+    """中二条件50卡异步渲染入口（§6.26）：拆分版式沿用 30/20 标准卡、
+    flat 平铺版式 50 槽连续排行；称号条恒传「条件 · 条数 · 合计 Rating」
+    口径串（强制覆盖数据源称号防误读），头部 rating 位 = 所列成绩合计。"""
+    cat = catalog or {}
+    scores = result.scores
+
+    jacket_targets = [(s.id, cat[s.id].image if s.id in cat else None) for s in scores]
+    await asyncio.gather(chu_assets.ensure_jackets(jacket_targets))
+
+    # 称号条条件口径强制覆盖（颜色沿用数据源称号档）
+    trophy_color = (
+        (player.trophy.color or "normal") if (player and player.trophy) else "normal"
+    )
+    label = (
+        f"{result.title} · {len(result.scores)} 条 · 合计 Rating "
+        f"{result.total_rating:.2f}"
+    )
+    player_card = await _identity_card(
+        player,
+        player_name=player_name,
+        rating=result.total_rating,
+        qqid=qqid,
+        trophy_text=label,
+        trophy_color=trophy_color,
+        theme=theme,
+    )
+
+    svc_label = SERVICE_DISPLAY.get(service, service)
+    if result.flat:
+        ratings = [float(s.rating or 0.0) for s in result.old_scores]
+        raw_scores = [s.score for s in result.old_scores]
+        rating_avg = sum(ratings) / len(ratings) if ratings else 0.0
+        score_avg = sum(raw_scores) / len(raw_scores) if raw_scores else 0.0
+        rating_note = f"{max(ratings):.2f} - {min(ratings):.2f}" if ratings else "0/50"
+        score_note = f"{len(result.old_scores)} Charts"
+        img = draw_b50_flat_page(
+            player_card=player_card,
+            total_rating=result.total_rating,
+            sub_left_line=f"{result.title} · flat",
+            hdr_title="RANKING 50",
+            hdr_sub=f"{result.title}  /  Top {len(result.old_scores)} Charts",
+            rating_avg=rating_avg,
+            rating_note=rating_note,
+            score_avg=score_avg,
+            score_note=score_note,
+            items=[_score_to_item(s, cat, theme) for s in result.old_scores],
+            service=svc_label,
+            theme=theme,
+        )
+    else:
+        b30_avg, b30_note = _pool_stats(result.old_scores, 30)
+        n20_avg, n20_note = _pool_stats(result.new_scores, 20)
+        img = draw_b50_page(
+            player_card=player_card,
+            total_rating=result.total_rating,
+            sub_left_line=f"{result.title} · 30+20",
+            b30_avg=b30_avg,
+            b30_note=b30_note,
+            b30_hdr_sub=f"AVG {b30_avg:.2f}  /  Top {len(result.old_scores)} Charts",
+            n20_avg=n20_avg,
+            n20_note=n20_note,
+            n20_hdr_sub=f"AVG {n20_avg:.2f}  /  New {len(result.new_scores)} Charts",
+            b30_items=[_score_to_item(s, cat, theme) for s in result.old_scores],
+            n20_items=[_score_to_item(s, cat, theme) for s in result.new_scores],
+            service=svc_label,
+            theme=theme,
+        )
+    return image_to_bytes(img.convert("RGB"))
+
+
 __all__ = [
     "build_player_card",
     "chu_b50_bytes",
+    "chu_combo_bytes",
+    "draw_b50_flat_page",
     "draw_b50_page",
     "kit",
     "rating_tier_spec",

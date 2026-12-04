@@ -167,3 +167,82 @@ async def test_chu_b50_smoke(chu_assets_ready, monkeypatch):
     )
     assert png_df[:4] == b"\x89PNG"
     assert len(png_df) > 150_000
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_chu_combo_smoke(chu_assets_ready, monkeypatch):
+    """条件50卡双版式冒烟（§6.26）：纯成绩类拆分（30/20 标准卡）与
+    含谱面类平铺（flat 50 槽连续排行）；称号条恒为条件口径串。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.config import plugin_config
+    from nonebot_plugin_awmc_helper.core.games.chunithm import combo
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import (
+        ChuBests,
+        ChuScore,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.core.render.chu.b50 import chu_combo_bytes
+
+    monkeypatch.setattr(plugin_config, "awmc_assets_online", False)
+
+    async def _no_net(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(chu_assets, "ensure_jackets", _no_net)
+
+    catalog = chu_fixtures.make_chu_catalog()
+    rows = [r for r in catalog.values() if r.is_cn]
+
+    def _mk(sid: int, li: int, i: int, **kw) -> ChuScore:
+        return ChuScore(
+            id=sid,
+            level_index=li,
+            score=1_009_500 - i * 100,
+            rating=17.0 - i * 0.03,
+            song_name="B.B.K.K.B.K.K." if sid == 3 else "RE Aoharu",
+            level="14+" if li == 3 else "13",
+            **kw,
+        )
+
+    # 拆分形态（纯成绩类 aj 条件）：旧曲 id 3 ×32 + 新曲 id 2816 ×24
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuFullComboType
+
+    scores = [_mk(3, 3, i, full_combo=ChuFullComboType.AJ) for i in range(32)] + [
+        _mk(2816, 3, i, full_combo=ChuFullComboType.AJ) for i in range(24)
+    ]
+    conds = combo.parse_chu_combo("aj")
+    assert conds is not None
+    result = combo.run_chu_combo(conds, rows, scores)
+    assert isinstance(result, combo.ChuComboResult)
+    assert result.flat is False
+    png = await chu_combo_bytes(
+        result,
+        player_name="ｓｈｉｎｙａ☆",
+        qqid=10001,
+        catalog=catalog,
+        service="lxns",
+        theme="mint",
+    )
+    assert png[:4] == b"\x89PNG"
+    assert len(png) > 150_000
+
+    # 平铺形态（含谱面类 紫 条件）：MASTER 成绩 12 条
+    master_scores = [_mk(3, 3, i) for i in range(12)]
+    conds = combo.parse_chu_combo("紫")
+    assert conds is not None
+    result = combo.run_chu_combo(conds, rows, master_scores)
+    assert isinstance(result, combo.ChuComboResult)
+    assert result.flat is True
+    assert len(result.scores) == 12
+    png = await chu_combo_bytes(
+        result,
+        player_name="ｓｈｉｎｙａ☆",
+        qqid=10001,
+        catalog=catalog,
+        service="lxns",
+        theme="mint",
+    )
+    assert png[:4] == b"\x89PNG"
+    assert len(png) > 150_000
