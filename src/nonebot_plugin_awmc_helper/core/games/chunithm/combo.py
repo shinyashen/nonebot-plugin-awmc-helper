@@ -312,7 +312,7 @@ _RATE_GE_WORDS: "dict[str, ChuRankType]" = {
     "d": ChuRankType.D,
 }
 
-_RATE_DISPLAY: "dict[ChuRankType, str]" = {
+RATE_DISPLAY: "dict[ChuRankType, str]" = {
     ChuRankType.SSSP: "SSS+",
     ChuRankType.SSS: "SSS",
     ChuRankType.SSP: "SS+",
@@ -329,7 +329,8 @@ _RATE_DISPLAY: "dict[ChuRankType, str]" = {
     ChuRankType.D: "D",
 }
 """评级档显示名（与渲染层 ``render/chu/b50.py::_RANK_DISPLAY`` 同值；纯库
-不 import 渲染，本地同表维护，test_chu_combo 守护一致）。"""
+不 import 渲染，本地同表维护，test_chu_combo 守护一致；成绩列表等文本面
+公开消费）。"""
 
 _RANK_FLOOR: "dict[ChuRankType, int]" = {
     ChuRankType.SSSP: 1_009_000,
@@ -580,7 +581,7 @@ def _rate_cond(spec: "str | ChuRankType", *, exact: bool = False) -> ChuCond:
     """评级档条件（≥ 档默认 / == 档纯·仅）；档位经官方阈值表派生
     （:func:`enums.rank_of_score` 单源，水鱼缺 rank 字段同口径兜底）。"""
     target = spec if isinstance(spec, ChuRankType) else _RATE_GE_WORDS[spec]
-    label = _RATE_DISPLAY[target] + ("纯" if exact else "")
+    label = RATE_DISPLAY[target] + ("纯" if exact else "")
     floor = _RANK_FLOOR[target]
 
     def record(
@@ -971,17 +972,18 @@ def _version_map_of(
     return ver_map
 
 
-def run_chu_combo(
+def filter_chu_scores(
     conds: "list[ChuCond]",
     rows: "list[ChuSongData]",
     scores: "list[ChuScore]",
-) -> "ChuComboResult | ChuComboEmpty":
-    """执行条件组合（舞萌 ``run_combo`` 同构，纯函数零 IO）：
+) -> "list[ChuScore] | ChuComboEmpty":
+    """条件 → 成绩集（不排序不截断；成绩列表消费，:func:`run_chu_combo`
+    的过滤前段单源）。
 
     谱面类条件在 **CN 视图曲库**（``rows`` 限定 ``is_cn`` 行、谱面限定
-    ``version_cn`` 非空）上产出谱面键集 → 成绩键集过滤 → 成绩谓词 →
-    排序覆盖（最后声明者）→ 形态二分组装。谱面集空 →
-    :class:`ChuComboEmpty`；成绩集空 → 照常返回空组装（渲染空槽卡）。
+    ``version_cn`` 非空）上产出谱面键集 → 成绩键集过滤 → 成绩谓词。
+    谱面集空 → :class:`ChuComboEmpty`；成绩集空 → 空列表（列表自行出
+    空态文案）。``conds`` 为空 → 全量成绩（WE 同样默认排除）。
     """
     chart_groups = _group_by_type(conds, "chart")
     has_we = any(c.ctype is ChuCondType.WE for c in conds)
@@ -1015,7 +1017,7 @@ def run_chu_combo(
             continue
         filtered.append(s)
     record_groups = _group_by_type(conds, "record")
-    filtered = [
+    return [
         s
         for s in filtered
         if all(
@@ -1023,6 +1025,22 @@ def run_chu_combo(
             for group in record_groups.values()
         )
     ]
+
+
+def run_chu_combo(
+    conds: "list[ChuCond]",
+    rows: "list[ChuSongData]",
+    scores: "list[ChuScore]",
+) -> "ChuComboResult | ChuComboEmpty":
+    """执行条件组合（舞萌 ``run_combo`` 同构，纯函数零 IO）：
+
+    过滤（:func:`filter_chu_scores`）→ 排序覆盖（最后声明者）→ 形态二分
+    组装（含谱面类 → 平铺 top50 / 纯成绩类 → 拆分旧30+新20，不足留白）。
+    成绩集空 → 照常返回空组装（渲染空槽卡，对齐两上游）。
+    """
+    filtered = filter_chu_scores(conds, rows, scores)
+    if isinstance(filtered, ChuComboEmpty):
+        return filtered
 
     # 排序覆盖：取最后声明者（寸=分数降序 / 名刀=超出量升序；舞萌 §9.0 同规）；
     # 默认单曲 rating 降序（两源直下发，缺 0 兜底）

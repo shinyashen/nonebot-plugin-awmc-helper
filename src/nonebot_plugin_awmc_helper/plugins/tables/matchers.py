@@ -39,11 +39,18 @@ from ...core.plates import (
     plate_roster_hint,
     plate_is_jp_leading,
 )
-from ...core.binding import SessionQueryBinding, at_tolerant
+from ...core.binding import (
+    SessionQueryBinding,
+    at_tolerant,
+    resolve_query_binding_game,
+)
 from ...core.sources import Capability
 from ...core.render.tools import text_image_bytes
+from ...core.chunithm_score import prepare_chu_combo_env
+from ...core.games.chunithm import combo as chu_combo
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 from ...core.games.registry import (
+    CHU_GATE,
     MAI_GATE,
     resolve_session_game,
 )
@@ -75,6 +82,11 @@ chunithm_ds_table_cmd = on_regex(
     r"^(?:chunithm|chu)\s+[·・]?\s*(?:(1[0-5]\+?)[\s·・]*)?定数表\s?([0-9]+)?$",
     block=True,
 )
+# 中二成绩列表（C3）：条件化 `X成绩列表`（CHU_GATE 中二态专属；「chu 成绩
+# 列表」穿透形态 handler 内识别为全量列表）
+chu_score_list_cmd = on_regex(
+    at_tolerant(r"^(.+?)成绩列表\s?([0-9]+)?$"), block=True, rule=CHU_GATE
+)
 
 plate_help = on_fullmatch("牌子条件", block=True, rule=MAI_GATE)
 score_list_cmd = on_regex(
@@ -100,6 +112,33 @@ async def _(session: Session = UniSession(), groups: tuple = RegexGroup()):
     if level is None:
         await UniMessage.text(chu_table.USAGE).finish(at_sender=True)
     await chu_table.chunithm_ds_table(level, page)
+
+
+@chu_score_list_cmd.handle()
+@handle_errors("查询失败", except_with_message=(UserScoreError,))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    groups: tuple = RegexGroup(),
+):
+    """中二成绩列表（C3）：全量（chu 成绩列表）/条件化（东方成绩列表等）。
+
+    条件解析同条件组合查询（静默口径一致——零条件/纯数字/未识别汉字不
+    回话）；@代查经 resolve_query_binding_game（D11）。"""
+    cond_text, page_raw = groups
+    page = parse_page(page_raw)
+    clean = cond_text.strip()
+    if clean in ("chu", "chunithm"):  # 穿透形态 = 全量列表
+        conds = []
+    else:
+        await prepare_chu_combo_env()
+        conds = chu_combo.parse_chu_combo(clean)
+        if conds is None:
+            return
+    binding, profile = await resolve_query_binding_game(
+        session, event, GAME_CHUNITHM, unbound_hint="对方尚未绑定中二查分器，无法代查"
+    )
+    await chu_table.chunithm_score_list(conds, page, binding, profile)
 
 
 @progress_cmd.handle()
@@ -342,6 +381,18 @@ help_registry.declare(
                 "中二态下直接发送「<标级>定数表」同效；成绩染色随 C3 接入。"
             ),
             example="chu 14定数表 / chu 13+定数表 2",
+        ),
+        CommandSpec(
+            matcher=chu_score_list_cmd,
+            games=frozenset({GAME_CHUNITHM}),
+            name="中二成绩列表",
+            capability=Capability.SCORES_ALL,
+            brief="中二全量/条件化成绩文本列表（rating 降序，@某人=代查）",
+            detail=(
+                "格式：chu 成绩列表 [页]（全量）｜ <条件串>成绩列表 [页]\n"
+                "条件同中二条件50（东方/新曲/紫/sss+/aj/寸…），行格式 "
+                "rating｜score 评级 连击 CLEAR｜难度｜id｜曲名。"
+            ),
         ),
         CommandSpec(
             matcher=update_plate,

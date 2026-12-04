@@ -65,4 +65,6 @@ from .matchers import (  # noqa: F401
     update_plate,
     update_rating,
     score_list_cmd,
+    chu_score_list_cmd,
+    chunithm_ds_table_cmd,
 )

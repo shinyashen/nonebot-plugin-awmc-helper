@@ -102,6 +102,7 @@ async def chu_env(tmp_path, monkeypatch):
     from nonebot_plugin_awmc_helper.core.binding import SERVICE_LXNS
     from nonebot_plugin_awmc_helper.core.sources import ChuLxnsSource, source_for
     from nonebot_plugin_awmc_helper.core.render.chu import b50 as chu_b50_render
+    from nonebot_plugin_awmc_helper.core.render.chu import score_info as chu_score_info
     from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
     from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
     from nonebot_plugin_awmc_helper.core.games.chunithm.lxns import ChunithmLxnsClient
@@ -155,9 +156,30 @@ async def chu_env(tmp_path, monkeypatch):
         )
         return _FAKE_PNG
 
+    async def _fake_score_info(row, pairs, *, theme="mint"):
+        rendered.append(
+            {
+                "kind": "minfo",
+                "id": row.id,
+                "title": row.title,
+                "charts": len(pairs),
+                "played": sum(1 for _, s in pairs if s is not None),
+                "theme": theme,
+            }
+        )
+        return _FAKE_PNG
+
     monkeypatch.setattr(chu_b50_render, "chu_b50_bytes", _fake_render)
     monkeypatch.setattr(chu_b50_render, "chu_combo_bytes", _fake_combo_render)
+    monkeypatch.setattr(chu_score_info, "song_scores_bytes", _fake_score_info)
     yield rendered
+    # 群级开关复原（用例内的「群关中二」会把 87654321 置 False，污染同库
+    # 后续用例的 session_game 降级判定）
+    from nonebot_plugin_awmc_helper.core.games.registry import (
+        CHUNITHM_SWITCH_FEATURE,
+    )
+
+    await store.set_group_switch("87654321", CHUNITHM_SWITCH_FEATURE, True)
     store.set_db_file(None)
 
 
@@ -372,6 +394,15 @@ async def test_chu_b50_explicit_prefix_and_zhong_er_50(app: App, chu_env):
 
 _LX_SCORES = [
     {
+        "id": 8020,
+        "song_name": "B.B.K.K.B.K.K.",
+        "level": "0",
+        "level_index": 5,
+        "score": 1005000,
+        "rating": 0.0,
+        "rank": "sssp",
+    },
+    {
         "id": 2816,
         "song_name": "RE Aoharu",
         "level": "13",
@@ -515,3 +546,173 @@ async def store_set_group_switch_off(feature: str) -> None:
     from nonebot_plugin_awmc_helper.core import store
 
     await store.set_group_switch("87654321", feature, False)
+
+
+@pytest.mark.asyncio
+async def test_chu_minfo_and_we_entry(app: App, chu_env):
+    """中二 minfo 单曲成绩卡（C3）：
+    - ``minfo 3`` → 普通谱 + WE 谱逐谱面配对出图；
+    - ``minfo 8020``（WE 条目 id）→ 归宿主行出卡（WE 归原曲展示）；
+    - 未游玩曲目 → 文本提示不画卡。
+    """
+    import nonebot
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+
+    b = await binding_service.ensure("OneBot V11", "50001")
+    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+
+    # 1) 普通曲：id 3（快照锚，含 WE 戻挂宿主）
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+            json={"success": True, "code": 200, "data": _LX_SCORES}
+        )
+        async with app.test_matcher(score_query.minfo) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(user_id=50001, message=Message("minfo 3"))
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 50001)
+            ctx.should_call_send(ev, _img_reply(50001), result=None, bot=bot)
+            ctx.should_finished()
+
+    assert chu_env[-1]["kind"] == "minfo"
+    assert chu_env[-1]["id"] == 3
+    assert chu_env[-1]["played"] == 2  # MASTER(3) + WE 戻（we_id 8020 双键）；
+    # MASTER(2816) 属他曲不配对、WE 成绩不入普通键
+
+    # 2) WE 条目 id 8020 → 宿主行（B.B.K.K.B.K.K.）归原曲展示
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+            json={"success": True, "code": 200, "data": _LX_SCORES}
+        )
+        async with app.test_matcher(score_query.minfo) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=50001, message=Message("minfo 8020")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 50001)
+            ctx.should_call_send(ev, _img_reply(50001), result=None, bot=bot)
+            ctx.should_finished()
+
+    assert chu_env[-1]["kind"] == "minfo"
+    assert chu_env[-1]["id"] == 3
+    assert chu_env[-1]["title"] == "B.B.K.K.B.K.K."
+
+    # 3) 未游玩：成绩流不含该曲 → 文本提示
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+            json={"success": True, "code": 200, "data": _LX_SCORES}
+        )
+        async with app.test_matcher(score_query.minfo) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(user_id=50001, message=Message("minfo 6"))
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 50001)
+            ctx.should_call_send(
+                ev,
+                Message(
+                    [MessageSegment.at(50001), MessageSegment.text(" 尚未游玩过该曲目")]
+                ),
+                result=None,
+                bot=bot,
+            )
+            ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_chu_score_list(app: App, chu_env):
+    """中二成绩列表（C3）：全量（chu 成绩列表）与条件化（新曲成绩列表）、
+    纯数字条件串静默。"""
+    import nonebot
+
+    from nonebot_plugin_awmc_helper.plugins import tables
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+
+    b = await binding_service.ensure("OneBot V11", "51001")
+    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+
+    def _text_reply(user_id: int, text: str) -> Message:
+        return Message(
+            [
+                MessageSegment.at(user_id),
+                MessageSegment.text(text),
+            ]
+        )
+
+    # 1) 全量列表（穿透形态）
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+            json={"success": True, "code": 200, "data": _LX_SCORES}
+        )
+        async with app.test_matcher(tables.chu_score_list_cmd) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=51001, message=Message("chu 成绩列表")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 51001)
+            ctx.should_call_send(
+                ev,
+                _text_reply(
+                    51001,
+                    " 中二 成绩列表（共 2 条，rating 降序）\n"
+                    "17.05｜1,009,500 SSS+ AJ 绝｜MASTER｜2816｜RE Aoharu\n"
+                    "15.55｜1,007,600 SSS｜MASTER｜3｜B.B.K.K.B.K.K.",
+                ),
+                result=None,
+                bot=bot,
+            )
+            ctx.should_finished()
+
+    # 2) 条件化列表（新曲 = 2816 键集）
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+            json={"success": True, "code": 200, "data": _LX_SCORES}
+        )
+        async with app.test_matcher(tables.chu_score_list_cmd) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=51001, message=Message("新曲成绩列表")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 51001)
+            ctx.should_call_send(
+                ev,
+                _text_reply(
+                    51001,
+                    " 中二 成绩列表（新曲）（共 1 条，rating 降序）\n"
+                    "17.05｜1,009,500 SSS+ AJ 绝｜MASTER｜2816｜RE Aoharu",
+                ),
+                result=None,
+                bot=bot,
+            )
+            ctx.should_finished()
+
+    # 3) 纯数字条件串静默
+    with respx.mock(assert_all_called=True):
+        async with app.test_matcher(tables.chu_score_list_cmd) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=51001, message=Message("1350成绩列表")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 51001)
+            ctx.should_finished()

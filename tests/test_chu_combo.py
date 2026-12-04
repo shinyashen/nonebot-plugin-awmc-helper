@@ -456,7 +456,7 @@ def test_rate_display_matches_render_table():
     from nonebot_plugin_awmc_helper.core.render.chu import b50
     from nonebot_plugin_awmc_helper.core.games.chunithm import combo
 
-    assert combo._RATE_DISPLAY == b50._RANK_DISPLAY
+    assert combo.RATE_DISPLAY == b50._RANK_DISPLAY
 
 
 # ---------------------------------------------------------------------------

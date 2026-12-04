@@ -67,7 +67,7 @@ from ...core.binding import (
 
 if TYPE_CHECKING:
     from ...core.store import UserGameProfile
-from ...core.songdb import ongeki_titles, ensure_ongeki_titles
+    from ...core.games.chunithm.fusion import ChuSongData
 from ...core.maxbest import max_bests, prefetch_covers
 from ...core.sources import (
     Capability,
@@ -77,6 +77,8 @@ from ...core.sources import (
 )
 from ...core.net_score import net_best50_card
 from ...core.render.chu import b50 as chu_b50_render
+from ...core.render.chu import score_info as chu_score_info
+from ...core.chunithm_score import cn_rows_of, prepare_chu_combo_env
 from ...core.chunithm_songs import chu_song_service
 from ...core.games.chunithm import combo as chu_combo
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
@@ -148,7 +150,6 @@ minfo = on_command(
     "minfo",
     aliases={"Minfo", "MINFO", "info", "Info", "INFO"},
     block=True,
-    rule=MAI_GATE,
 )
 ginfo = on_regex(
     r"^[gG]info\s?(?:([绿黄红紫白])(?=\s|\d))?(.+)$", block=True, rule=MAI_GATE
@@ -718,23 +719,6 @@ async def _(
     await _combo_query(parsed, binding, output, suffix)
 
 
-async def _ensure_chu_designer_rules() -> None:
-    """中二谱师实名词表注入（复用舞萌 designer 注册机制，§6.21）：实名取
-    并集曲库全谱面 ``note_designer``（CN/JP 并集，两视图谱师差异小、一次
-    覆盖）。曲库未就绪时跳过（非阻塞窥探——冷启动窗口谱师词暂不生效，与
-    舞萌 ``ensure_designer_rules`` 同规）；不在闲聊路径上触发曲库加载。"""
-    if not chu_song_service.is_loaded():
-        return
-    catalog = await chu_song_service.ensure_loaded()
-    designers = {
-        c.note_designer
-        for row in catalog.values()
-        for c in row.charts
-        if c.note_designer
-    }
-    chu_combo.set_designer_rules(chu_combo.designer_rules_of(designers))
-
-
 async def _chu_combo_query(
     parsed, binding: UserBinding, profile: "UserGameProfile"
 ) -> None:
@@ -749,8 +733,7 @@ async def _chu_combo_query(
         src.chu_scores_all(binding, profile, notify_slow=notify_slow),
         src.chu_player(binding, profile, notify_slow=notify_slow),
     )
-    rows = [r for r in catalog.values() if r.is_cn]
-    result = chu_combo.run_chu_combo(parsed, rows, scores)
+    result = chu_combo.run_chu_combo(parsed, cn_rows_of(catalog), scores)
     if isinstance(result, chu_combo.ChuComboEmpty):
         await UniMessage.text(f" {result.message}").finish(at_sender=True)
     png = await chu_b50_render.chu_combo_bytes(
@@ -779,9 +762,7 @@ async def _(
     查询，绝不回话防刷屏）。@代查经 resolve_query_binding_game（D11：
     发起人已由 CHU_GATE 定为中二态，目标只读不建行）。
     """
-    await _ensure_chu_designer_rules()
-    await ensure_ongeki_titles()  # 音击/舞萌侧别谓词集合前置加载（幂等）
-    chu_combo.set_ongeki_titles(ongeki_titles())
+    await prepare_chu_combo_env()  # 谱师词表 + 音击侧别集注入（幂等，core 单源）
     cond_text = strip_at_segments(groups[0]).strip()
     parsed = chu_combo.parse_chu_combo(cond_text)
     if parsed is None:
@@ -795,19 +776,86 @@ async def _(
     await _chu_combo_query(parsed, binding, profile)
 
 
+async def _resolve_chu_song(key: str) -> "tuple[ChuSongData, bool]":
+    """中二 minfo 曲定位（CN 优先 JP 兜底打标，对齐舞萌 resolve_raw_chart
+    口径）：数字 id 直查（8xxx WE 条目 id 经 we_id 归宿主行——「WE 谱归原曲
+    展示」），别名/标题走 CN → JP 两级；多命中列 id 终止。"""
+    catalog = await chu_song_service.ensure_loaded()
+    if key.isdigit():
+        hit = await chu_song_service.resolve_id(int(key))
+        if hit is not None:
+            return hit
+        # WE 条目自身 id（8xxx）不建行 → 宿主行归原曲（落雪 origin_id 口径）
+        we_id = int(key)
+        host = next(
+            (
+                row
+                for row in catalog.values()
+                if any(c.is_we and c.we_id == we_id for c in row.charts)
+            ),
+            None,
+        )
+        if host is not None:
+            return host, False
+    rows, _ = await chu_song_service.by_alias_detail(key)
+    if not rows:
+        rows, _ = await chu_song_service.by_alias_detail(key, "jp")
+    if not rows:
+        await UniMessage.text(f" 没有找到「{key}」对应的乐曲").finish(at_sender=True)
+    if len(rows) > 1:  # 多命中列 id（对齐舞萌 minfo 歧义形态）
+        lines = "\n".join(f"{r.id}｜{r.title}" for r in rows[:10])
+        await UniMessage.text(f" {lines}\n※ 请使用「minfo <ID>」指定曲目").finish(
+            at_sender=True
+        )
+    return rows[0], False
+
+
+async def _chu_minfo(session: Session, event: Event | None, key: str) -> None:
+    """中二单曲成绩卡（C3）：曲定位 → chu_scores_all → 逐谱面配对出图。
+
+    WE 谱归原曲展示（谱面挂宿主行、成绩按 we_id/宿主 id 双键匹配，
+    render/chu/score_info 单源）；全部谱面无成绩 → 文本「尚未游玩过该
+    曲目」（对齐舞萌口径，不画空卡）。"""
+    binding, profile = await resolve_query_binding_game(session, event, GAME_CHUNITHM)
+    src = source_for(GAME_CHUNITHM, profile.service)
+    if not isinstance(src, ChuSourceBase):
+        raise UserScoreError("当前中二数据源暂不支持单曲成绩查询")
+    row, jp = await _resolve_chu_song(key)
+    scores = await src.chu_scores_all(binding, profile, notify_slow=slow_notice())
+    pairs = chu_score_info.match_song_scores(row, scores)
+    if not chu_score_info.has_any_score(pairs):
+        await UniMessage.text(" 尚未游玩过该曲目").finish(at_sender=True)
+    png = await chu_score_info.song_scores_bytes(
+        row, pairs, theme=profile.theme or DEFAULT_CHU_THEME
+    )
+    msg = UniMessage()
+    if jp:
+        msg += "※ 该歌曲为日服限定\n"
+    msg += UniMessage.image(raw=png)
+    await msg.finish(at_sender=True)
+
+
 @minfo.handle()
 @handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
 async def _(
-    binding: UserBinding = SessionQueryBinding(),
+    session: Session = UniSession(),
+    event: Event | None = None,
     message: Message = CommandArg(),
 ):
     # extract_plain_text 丢弃 at 段：minfo 231 @某人 → 代查某人该曲成绩。
-    # 绑定门禁（SessionQueryBinding）对齐 Hoshino GetUserAndAuth：无法装配
-    # 凭据（非 QQ 平台未绑定等）出绑定引导，而不是画全「未游玩」的纯谱面卡
-    # ——QQ 平台 user_id 本就可作水鱼公开键，门禁照常放行走真实查询
+    # 绑定门禁对齐 Hoshino GetUserAndAuth：无法装配凭据（非 QQ 平台未绑定
+    # 等）出绑定引导，而不是画全「未游玩」的纯谱面卡——QQ 平台 user_id 本
+    # 就可作水鱼公开键，门禁照常放行走真实查询。
+    # 双游戏分派（C3）：中二态走中二单曲成绩卡（resolve_query_binding_game
+    # 按 profile(chunithm) 门禁）；舞萌态分支与原 MAI_GATE 版行为一致
+    # （query_binding 即原 SessionQueryBinding 的 handler 内等价形态）。
     key = message.extract_plain_text().strip()
     if not key:
         await UniMessage.text(" 用法：minfo <曲目ID|曲名|别名>").finish(at_sender=True)
+    if await session_game(session) == GAME_CHUNITHM:
+        await _chu_minfo(session, event, key)
+        return
+    binding = await query_binding(session, event)
     if score_service.view_of(binding.service) == "jp":
         # 数据源为日服视图（现即 NET）：曲走 JP 视图解析 + NET 成绩链路
         await _minfo_net(key, binding)
@@ -1007,20 +1055,20 @@ help_registry.declare(
             ),
         ),
         CommandSpec(
-            games=_MAI_GAMES,
+            games=_MULTI_GAMES,
             matcher=minfo,
             name="minfo",
             aliases=("Minfo", "MINFO", "info", "Info", "INFO"),
             capability=Capability.MINFO,
-            brief="单曲成绩卡（ID/曲名/别名定位，@某人代查，含宴谱）",
+            brief="单曲成绩卡（ID/曲名/别名定位，@某人代查；按当前游戏分派）",
             detail=(
-                "格式：minfo <ID|曲名|别名> [@某人]\n"
-                "曲名/别名同时命中标准谱与 DX 谱时列出两条 id，"
+                "格式：minfo <ID|曲名|别名> [@某人]（舞萌/中二按当前游戏分派）\n"
+                "【舞萌】曲名/别名同时命中标准谱与 DX 谱时列出两条 id，"
                 "写 minfo dx<别名> 可直接看 DX 谱；\n"
                 "6 位 id（宴谱 diff_id）出宴谱成绩卡：buddy 双人谱的达成率为\n"
                 "左右两机台合计（上限 202%），评级章按 ÷2 档位（SSS+=201）；\n"
-                "要看的谱面没有任何难度成绩时提示「尚未游玩过该曲目」\n"
-                "（宴谱仅一张谱面，无成绩同样只提示文本）。"
+                "【中二】8xxx WE 条目 id 归原曲展示（WE 谱随宿主出卡）；"
+                "全部谱面无成绩提示「尚未游玩过该曲目」。"
             ),
         ),
         CommandSpec(

@@ -221,9 +221,16 @@ def fit_chu_version_logo(
 
 
 def draw_top_card_v3(
-    im: Image.Image, song: dict, *, theme: str = kit.DEFAULT_CHU_THEME
+    im: Image.Image,
+    song: dict,
+    *,
+    theme: str = kit.DEFAULT_CHU_THEME,
+    title: str = "譜面詳情",
 ) -> Image.Image:
-    """顶卡：对齐舞萌 chart_info 布局 + 动态版本 Logo 贴于右下槽位。"""
+    """顶卡：对齐舞萌 chart_info 布局 + 动态版本 Logo 贴于右下槽位。
+
+    ``title``：大标题文案（谱面详情/成绩详情共用版式，槽位零变化）。
+    """
     logo = theme_img("chunithm_cn_2026.png", theme)
     lbb = kit.threshold_bbox(logo, 16)
     if lbb:
@@ -234,7 +241,7 @@ def draw_top_card_v3(
     draw_ss_text(
         im,
         (600, 80),
-        "譜面詳情",
+        title,
         f_title,
         48,
         WHITE,
