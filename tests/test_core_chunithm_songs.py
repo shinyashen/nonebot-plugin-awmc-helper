@@ -259,3 +259,21 @@ async def test_adapter_briefs(db):
 
     jp_rows = await chu_song_service.search_title("ALIVE", "jp")
     assert {r.id for r in jp_rows} == {2490}
+
+
+@pytest.mark.asyncio
+async def test_search_title_normalized(db):
+    """标题搜索走 normalize_text 归一（2026-12-04 线上「中二查歌 神鸣」
+    NOT_FOUND 回归）：日文汉字标题对简体输入可命中。
+
+    快照原型：2605「優勝Princess♡」→ 简体输入「优胜」；2838「神鳴」
+    不在快照，用同类简繁对（優→优）等价构造。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await _load_library()
+    rows = await chu_song_service.search_title("优胜")
+    assert [r.id for r in rows] == [2605]
+    # 精确优先仍生效（归一后相等置顶）
+    rows = await chu_song_service.search_title("優勝Princess♡")
+    assert rows
+    assert rows[0].id == 2605

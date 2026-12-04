@@ -95,6 +95,11 @@ class ChunithmSongService:
         self._fingerprint: str | None = None
         # 别名索引：归一化别名 → 曲 id 集（native + inherited 合并）
         self._alias_index: dict[str, set[int]] = {}
+        # 归一化标题缓存（曲 id → normalize_text(title)）：标题搜索走归一，
+        # 否则日文汉字标题（如「神鳴」）对简体输入（「神鸣」）恒 miss，
+        # 且此类别名因「与曲名归一相同」被索引去重后无路可查（2026-12-04
+        # 线上实测「中二查歌 神鸣」NOT_FOUND）
+        self._title_norm: dict[int, str] = {}
 
     # -- 生命周期 ----------------------------------------------------------
 
@@ -124,6 +129,7 @@ class ChunithmSongService:
         index = await self._build_alias_index(catalog)
         self._catalog = catalog
         self._alias_index = index
+        self._title_norm = {i: normalize_text(r.title) for i, r in catalog.items()}
         self._fingerprint = self._current_fingerprint()
         if not self._ready.is_set():
             logger.info(f"中二查歌视图就绪：{len(catalog)} 曲")
@@ -141,6 +147,7 @@ class ChunithmSongService:
         self._catalog = catalog
         self._fingerprint = None
         self._alias_index = await self._build_alias_index(catalog)
+        self._title_norm = {i: normalize_text(r.title) for i, r in catalog.items()}
         self._ready.set()
 
     # -- 视图与搜索域 ------------------------------------------------------
@@ -188,11 +195,20 @@ class ChunithmSongService:
         return None
 
     async def search_title(self, keyword: str, view: str = "cn") -> "list[ChuSongData]":
-        """标题子串匹配（大小写不敏感、精确命中置顶、id 升序）。"""
-        kw = keyword.lower()
-        rows = [r for r in await self._view(view) if kw in r.title.lower()]
-        exact = [r for r in rows if r.title.lower() == kw]
-        fuzzy = [r for r in rows if r.title.lower() != kw]
+        """标题子串匹配（**normalize_text 归一**：大小写/全半角/简繁/和制
+        汉字；精确命中置顶、id 升序）。
+
+        归一为必需而非增强：日文汉字标题（「神鳴」）对简体输入（「神鸣」）
+        原始 lower 子串恒 miss，而该别名因与曲名归一相同被别名索引去重
+        ——不归一则无任何路径可查（2026-12-04 线上实测）。
+        """
+        await self.ensure_loaded()
+        kw = normalize_text(keyword)
+        rows = [
+            r for r in await self._view(view) if kw in self._title_norm.get(r.id, "")
+        ]
+        exact = [r for r in rows if self._title_norm.get(r.id) == kw]
+        fuzzy = [r for r in rows if self._title_norm.get(r.id) != kw]
         return sorted(exact, key=lambda r: r.id) + sorted(fuzzy, key=lambda r: r.id)
 
     async def search_artist(self, artist: str, view: str = "cn") -> "list[ChuSongData]":
