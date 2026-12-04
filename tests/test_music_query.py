@@ -1690,6 +1690,23 @@ async def test_chu_search_list_image(app: App, chu_env):
 
 
 @pytest.mark.asyncio
+async def test_chu_what_song_title_fallback_text(app: App, chu_env):
+    """是什么歌别名 miss → 标题兜底多结果：**文本列表 + 前缀**（用户实测
+    「星是什么歌」场景：中二无该别名、标题兜底 17 首曾误出列表图）。
+    快照「a」标题命中 3 首构造同形态。"""
+    await _assert_reply(
+        app,
+        "search_alias_song",
+        "a是什么歌",
+        "未找到别名为「a」的歌曲，但找到「3」个相似标题的曲目：\n"
+        "6：Reach For The Stars\n"
+        "982：The Metaverse -First story of the SeelischTact-\n"
+        "2816：RE Aoharu\n"
+        "※ 请使用「id xxxxx」查询指定曲目",
+    )
+
+
+@pytest.mark.asyncio
 async def test_chu_search_jp_fallback_text(app: App, chu_env):
     """JP fallback 多结果出文本列表：逐条（日服限定）+ 列表级说明
     （对齐舞萌 ``_render_jp_result`` ≤5 形态）——两 JP-only 曲本地别名共持。"""

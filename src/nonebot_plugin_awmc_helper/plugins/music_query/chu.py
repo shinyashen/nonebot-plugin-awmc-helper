@@ -142,16 +142,24 @@ async def _finish_list(
     await msg.finish(at_sender=True)
 
 
-def _text_lines(rows: "list[ChuSongData]", flags: "list[bool]", *, form: str) -> str:
+def _text_lines(
+    rows: "list[ChuSongData]",
+    flags: "list[bool]",
+    *,
+    form: str,
+    header: "str | None" = None,
+) -> str:
     """多结果文本列表（对齐舞萌两形态）。
 
     - ``form="search"``：舞萌 ``_render_result``/``_render_jp_result`` 的
       ≤5 文本（逐行「id」标题，日服 fallback 逐条后缀 + 列表级说明）；
     - ``form="lookup"``：舞萌 ``song_lookup_reply`` 多条目形态（「找到N个
-      谱面」→ 曲级改「N首曲目」+※ id 提示）。
+      谱面」→ 曲级改「N首曲目」+※ id 提示）；``header`` 可覆写首行
+      （标题兜底用「未找到别名…但找到N个相似标题」前缀，对齐舞萌该分支
+      文案——但中二统一出文本而非 >5 图，用户口径 2026-12-04）。
     """
     if form == "lookup":
-        lines = [f"找到{len(rows)}首曲目："]
+        lines = [header or f"找到{len(rows)}首曲目："]
         lines += [
             f"{r.id}：{r.title}{'（日服限定）' if f else ''}"
             for r, f in zip(rows, flags)
@@ -280,17 +288,31 @@ async def lookup_name(name: str, page: int = 1) -> None:
             )
         await render_rows(rows, page, jp_flags=jp_flags, header=header, form="lookup")
         return
-    # 别名 miss → 标题兜底（CN → JP，分档同查歌）→ 是什么歌专属 miss 文案
-    # （不走 search 的别名兜底，避免重复查询与措辞错位——2026-12-04）
+    # 别名 miss → 标题兜底（CN → JP）：**是什么歌形态 = 多结果一律文本
+    # 列表**（用户口径 2026-12-04「星是什么歌」实测：中二无「星」别名、
+    # 标题兜底 17 首曾误走查歌 >5 图分支；舞萌该场景文本）+「未找到别名…
+    # 但找到N个相似标题」前缀（对齐舞萌标题兜底文案）。单结果仍出卡。
     rows = await chu_song_service.search_title(name)
-    if rows:
-        await render_rows(rows, page)
+    flags: list[bool] = [False] * len(rows)
+    if not rows:
+        rows = await chu_song_service.search_title(name, "jp")
+        flags = [not r.is_cn for r in rows]
+    if not rows:
+        await reply_text(_lookup_not_found(name)).finish(at_sender=True)
+    if len(rows) == 1:
+        await _finish_detail(
+            rows[0], flags[0], hint="您要找的是不是这首？", jp_before=True
+        )
         return
-    jp_rows = await chu_song_service.search_title(name, "jp")
-    if jp_rows:
-        await render_rows(jp_rows, page, jp_flags=[not r.is_cn for r in jp_rows])
-        return
-    await reply_text(_lookup_not_found(name)).finish(at_sender=True)
+    text = _text_lines(
+        rows,
+        flags,
+        form="lookup",
+        header=(
+            f"未找到别名为「{name}」的歌曲，但找到「{len(rows)}」个相似标题的曲目："
+        ),
+    )
+    await reply_text(text).finish(at_sender=True)
 
 
 async def id_query(song_id: int) -> None:
