@@ -281,6 +281,7 @@ game_gate(*games) -> Rule                    # 单游戏专属指令门禁（rul
 MAI_GATE: Rule                               # 舞萌专属共享门禁单例
 strip_game_prefix(text) -> tuple[GameId | None, str]  # 消息头前缀词剥离
 GAME_PREFIX_HEADS: dict[str, GameId]         # 前缀词表（边界规则见 docstring）
+MAI_GATE / CHU_GATE: Rule                    # 舞萌/中二专属共享门禁单例
 
 # core.chunithm_songs（中二查歌族服务，C1）
 chu_song_service: ChunithmSongService        # CN/JP 双视图 + 别名索引（指纹失效）
@@ -294,3 +295,37 @@ chu_song_service.aliases_of(song_id) -> tuple[native, inherited]
 
 `user_binding.active_game` 列（默认 `maimai`）+「切换游戏」指令见
 [子插件开发指南](subplugin-dev-guide.md)「多游戏接入」。
+
+## games（中二查分源与每游戏档案，C2）
+
+```python
+# core.sources（数据源注册表，键 = (game, service) 二维）
+SOURCES: dict[tuple[str, str], SourceBase]
+source_of(service) -> SourceBase             # 舞萌面兼容层（D13 签名不变）
+source_for(game, service) -> SourceBase | None   # 二维查表；该游戏无此源返回 None
+Capability(str, Enum)                        # B50/MINFO/SCORES_ALL/PLATES/PLAYER
+                                             # /MY_RANKING/TREND（TREND 仅落雪中二）
+support_note(cap, game=GAME_MAIMAI) -> str | None  # 帮助适用性标注（按游戏面过滤）
+ChuSourceBase                                # 中二源基座（chu_b50/chu_player/chu_scores_all/chu_trend）
+ChuB50Result(bests, rating, player, player_name, qqid)
+#   落雪源 player=ChuPlayer（收藏品/好友码/OP）；水鱼源 player=None（身份走
+#   名称 + QQ 头像回退链），rating 恒为官方合计值（含 S10）
+
+# core.binding（每游戏档案与多游戏代查，D6/D11）
+binding_service.get_profile(platform, user_id, game) -> UserGameProfile | None
+binding_service.profile_of(binding, game) -> UserGameProfile       # 恒建档（发送者侧）
+binding_service.resolve_profile(binding, game, *, ensure=False)    # @ 目标只读；
+#   无档案且 QQ 平台回落临时水鱼档案（凭 QQ 公开查，查询即弃不落库）
+binding_service.has_game_credentials(binding, profile, game) -> bool
+resolve_session_query_game(session, event, game)
+#   -> (binding | None, profile | None, at_target)   # 复用舞萌 resolve_query 链路
+resolve_query_binding_game(session, event, game, *, unbound_hint=None)
+#   -> (binding, profile)               # 上者 + 凭据门禁（不足给引导并终止）
+SessionGameQueryBinding(game, unbound_hint=None)   # handler DI 依赖工厂形态
+```
+
+站点级凭据（落雪 OAuth token 链、水鱼 OAuth/Import-Token/用户名）一次授权
+舞萌/中二通用，存 `user_binding`；每游戏独立的 `service`/`theme`/落雪好友码/
+NET 凭据存 `user_game_profile`，舞萌侧读路径镜像到 `UserBinding` 内存字段
+（存量消费面零变化）。「绑定落雪」完成后自动同步中二侧好友码与数据源。
+
