@@ -39,7 +39,6 @@ from .matchers import (  # noqa: F401
     df_token,
     net_bind,
     set_theme,
-    chu_lx_bind,
     switch_game,
     set_provider,
     bind_code_fill,

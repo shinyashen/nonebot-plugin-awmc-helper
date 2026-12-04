@@ -181,7 +181,8 @@ def SessionQueryBinding(unbound_hint: str | None = None):
 
 _UNBOUND_SELF_HINT_GAME: "dict[str, str]" = {
     GAME_CHUNITHM: (
-        " 尚未绑定中二查分器，请先使用「绑定中二落雪」或「绑定水鱼」完成绑定"
+        " 尚未绑定查分器，请先使用「绑定落雪」或「绑定水鱼」完成绑定"
+        "（一次授权舞萌/中二通用）"
     )
 }
 """非舞萌游戏的自身未绑定引导文案（按游戏键查，舞萌走 :data:`_UNBOUND_SELF_HINT`）。"""
@@ -648,7 +649,7 @@ class BindingService:
                 binding and (binding.lxns_token or profile.lxns_friend_code)
             ):
                 raise BindingError(
-                    "尚未绑定中二落雪，无法切换数据源（先发送「绑定中二落雪」）"
+                    "尚未绑定落雪查分器，无法切换数据源（先发送「绑定落雪」）"
                 )
             if (
                 service == SERVICE_DIVINGFISH
