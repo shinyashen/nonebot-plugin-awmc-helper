@@ -282,14 +282,14 @@ async def test_guess_chu_pool(chu_songs, monkeypatch):
     """中二池口径：CN 视图排 WE-only 独立行；答案含落雪别名；提示走中二
     特征；猜曲绘素材走中二曲绘链。"""
     from nonebot_plugin_awmc_helper.core import store
-    from nonebot_plugin_awmc_helper.core.chunithm_songs import (
-        chu_song_service,
-        is_we_only,
-    )
-    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
-    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
     from nonebot_plugin_awmc_helper.plugins.guess import chu as guess_chu
     from nonebot_plugin_awmc_helper.plugins.guess import game as guess_game
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import (
+        is_we_only,
+        chu_song_service,
+    )
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
 
     # 落雪别名入库（快照真实别名：id 3 = bbkkbkk/bk）→ 服务索引热更新
     await store.save_chu_aliases("lxns", {3: ["bbkkbkk", "bk"]})
@@ -297,7 +297,8 @@ async def test_guess_chu_pool(chu_songs, monkeypatch):
 
     song = await guess_game._pick_song(GAME_CHUNITHM)
     assert song is not None
-    assert song.is_cn and not is_we_only(song)  # WE-only 独立行不入池
+    assert song.is_cn  # WE-only 独立行不入池
+    assert not is_we_only(song)
 
     aliases = await guess_chu.aliases_of(song)
     game = guess_game.GuessGame(
@@ -315,7 +316,8 @@ async def test_guess_chu_pool(chu_songs, monkeypatch):
     if song.id == 3:
         assert game.match("bbkkbkk")  # 落雪社区别名可作答
     hints = [game.next_hint() for _ in range(len(game.hints))]
-    assert hints and all(h.startswith("提示") for h in hints)
+    assert hints
+    assert all(h.startswith("提示") for h in hints)
     assert game.next_hint() is None  # 提示耗尽后进曲绘阶段
 
     # 猜曲绘素材：中二曲绘链（下载桩掉，缓存缺失回占位图）FFT 裁剪出图
@@ -339,14 +341,14 @@ async def test_guess_starter_game_lock(songs, chu_songs, monkeypatch):
     """
     from nonebot.exception import FinishedException
 
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
-    from nonebot_plugin_awmc_helper.core.games.protocol import (
-        GAME_CHUNITHM,
-        GAME_MAIMAI,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chu import adapt as chu_adapt
     from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
     from nonebot_plugin_awmc_helper.plugins.guess import game as guess_game
+    from nonebot_plugin_awmc_helper.core.render.chu import adapt as chu_adapt
+    from nonebot_plugin_awmc_helper.core.games.protocol import (
+        GAME_MAIMAI,
+        GAME_CHUNITHM,
+    )
 
     b = await binding_service.ensure("OneBot V11", "10001")
     await binding_service.set_active_game(b, GAME_CHUNITHM)
@@ -388,7 +390,8 @@ async def test_guess_starter_game_lock(songs, chu_songs, monkeypatch):
     )
     assert sends[-1] == " 猜歌开始（中二节奏），直接回复曲目名称/别名/ID 作答"
     chu_game = guess_game._game_of("mix")
-    assert chu_game is not None and chu_game.game == GAME_CHUNITHM
+    assert chu_game is not None
+    assert chu_game.game == GAME_CHUNITHM
 
     # 2) 舞萌态用户（10002，默认态）再开局 → 提示对局所属，不开新局
     with pytest.raises(FinishedException):
@@ -419,7 +422,8 @@ async def test_guess_starter_game_lock(songs, chu_songs, monkeypatch):
     )
     assert sends[-1] == " 猜歌开始（舞萌DX），直接回复曲目名称/别名/ID 作答"
     mai_game = guess_game._game_of("mix")
-    assert mai_game is not None and mai_game.game == GAME_MAIMAI
+    assert mai_game is not None
+    assert mai_game.game == GAME_MAIMAI
     assert mai_game.song in await song_service.get_all()
     await guess_game._reveal(mai_game, "已强制结束。")  # 清理对局防泄漏
 
@@ -427,10 +431,9 @@ async def test_guess_starter_game_lock(songs, chu_songs, monkeypatch):
 @pytest.mark.asyncio
 async def test_guess_chu_pic_cover_dispatch(chu_songs, monkeypatch):
     """猜曲绘开局分派：中二局走中二曲绘链（占位图兜底）FFT 裁剪出图。"""
-    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
-    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
-    from nonebot_plugin_awmc_helper.plugins.guess import chu as guess_chu
     from nonebot_plugin_awmc_helper.plugins.guess import game as guess_game
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
 
     async def _no_download(sid, **kw):
         from pathlib import Path

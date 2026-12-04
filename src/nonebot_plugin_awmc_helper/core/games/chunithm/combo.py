@@ -283,6 +283,9 @@ _EN_DIFF_WORDS: "dict[str, ChuDifficulty]" = {
     "ultima": ChuDifficulty.ULTIMA,
 }
 
+DIFF_WORDS: "dict[str, ChuDifficulty]" = {**_COLOR_WORDS, **_EN_DIFF_WORDS}
+"""难度词公开表（官方配色 + 英文五档；随机曲难度词解析复用，勿另行维护）。"""
+
 # 连击族词（包含式：fc 族 = 有值即算 ⊃ aj 族 ⊃ ajc；§6.21）
 _COMBO_WORDS: "dict[str, str]" = {
     "全连": "fc_all",

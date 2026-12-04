@@ -5,6 +5,8 @@
 - `随个/来个/给个 <分类>`（如 随个流行 / 来个东方；宴会場分类含宴谱）
 - `mai什么`（随机曲目）
 - `mai什么加分/推分/上分`：基于 B50 的轻量推分单曲推荐（NB 版 get_mai_what 算法）
+- 中二分支（C4）：`随来给个<中二难度/分类>` / `中二什么` / `中二什么加分`
+  ——见 :mod:`.chu`（CHU_GATE，与舞萌侧按会话游戏互斥静默）
 """
 
 import re
@@ -30,8 +32,9 @@ from ...core.games.registry import MAI_GATE
 
 __plugin_meta__ = PluginMetadata(
     name="awmc.random_song",
-    description="舞萌DX 随机谱面：随个/来个/mai什么",
-    usage="来个紫13+｜随个dx14｜给个标准10｜随个流行｜mai什么｜mai什么加分",
+    description="舞萌DX/中二节奏 随机谱面：随个/来个/mai什么/中二什么",
+    usage="来个紫13+｜随个dx14｜给个标准10｜随个流行｜mai什么｜mai什么加分｜"
+    "中二什么｜中二什么加分",
     type="application",
     homepage="https://github.com/shinyashen/nonebot-plugin-awmc-helper",
 )
@@ -224,4 +227,14 @@ help_registry.declare(
             detail="基于个人 B50 末位推荐单曲；未绑定或拉取失败时退化为普通随机。",
         ),
     ],
+)
+
+
+# ---------------------------------------------------------------- 中二分支（C4）
+
+from .chu import (  # noqa: F401
+    chu_what,
+    chu_what_rise,
+    chu_genre_random,
+    chu_random_chart,
 )
