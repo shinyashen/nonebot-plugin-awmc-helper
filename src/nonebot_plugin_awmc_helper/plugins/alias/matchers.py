@@ -135,7 +135,7 @@ async def _(bot: Bot, session: Session = UniSession(), groups: tuple = RegexGrou
             await chu_alias.send_song_aliases(int(qid))
             return
         assert name is not None
-        await chu_alias.lookup(name.strip())
+        await chu_alias.lookup(name.strip(), bot=bot, session=session)
         return
     if qid:
         await _send_song_aliases(int(qid))

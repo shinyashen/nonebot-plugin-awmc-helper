@@ -1,9 +1,14 @@
 """查歌族中二分派（C1）：中二态下的查歌/是什么歌/id 查询与 mint 出图。
 
-呈现形态：单曲命中出**谱面详情卡**（mint C4 定稿版式 1200×1300）、多曲
-命中出**曲目列表图**（mint C7 曲卡双列网格 24/页）；日服 fallback 与
-「日服限定」标注对齐舞萌查歌五路径的措辞（core.songs 单源复用），标注以
-文本段附于图后。曲绘经落雪 CDN 本地缓存预取（并发 8，缺失回占位图）。
+呈现形态**逐分支对齐舞萌查歌族**（2026-12-04 真机反馈修正）：
+- 查歌：1 首详情卡（mint C4 1200×1300）/ 2–5 首**文本列表** / >5 首
+  列表图（mint C7 曲卡双列 24/页）；
+- 是什么歌（含数字入口）：1 首详情卡 +「您要找的是不是这首？」
+  （日服标注在图前，对齐舞萌 ``song_lookup_reply``）/ 多首**文本列表
+  全列**（「找到N首曲目」+※ id 提示，不分页——对齐舞萌多条目形态）；
+- id 指令：详情卡（日服标注在图后，对齐舞萌 ``query_chart``）。
+曲绘经落雪 CDN 本地缓存预取（并发 8，缺失回占位图）；日服限定措辞复用
+舞萌单源（``SINGLE_JP_NOTE``/``list_jp_note``）。
 
 本模块无注册副作用（指令 matcher 与 handler 在 :mod:`.matchers`，此处只
 提供分派函数）；数据出口 = core.chunithm_songs（CN/JP 双视图 + 别名继承
@@ -15,7 +20,7 @@ import asyncio
 
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from ...core.songs import SINGLE_JP_NOTE
+from ...core.songs import SINGLE_JP_NOTE, list_jp_note
 from ...core.render.chu import adapt
 from ...core.render.chu import assets as chu_assets
 from ...core.render.tools import image_to_bytes
@@ -27,7 +32,19 @@ from ...core.render.chu.chart_info import render_chart_info
 PAGE_SIZE = PER_PAGE
 """中二查歌列表每页曲卡数（C7 双列网格 12 行）。"""
 
-NOT_FOUND = "没有找到这样的乐曲。\n※ 中二侧别名可用「添加本地别名 <id> <别名>」补充。"
+NOT_FOUND = "没有找到这样的乐曲。\n※ 如果是别名请使用「XXX是什么歌」指令进行查询哦。"
+"""查歌 miss 文案（与舞萌 ``plugins.music_query.render.NOT_FOUND`` 逐字一致）。"""
+
+
+def _lookup_not_found(name: str) -> str:
+    """是什么歌 miss 文案（对齐舞萌专属 error_msg；「添加别名」→「添加本地
+    别名」——中二无柚子申请通道）。"""
+    return (
+        f"未找到别名为「{name}」的歌曲\n"
+        "※ 可以使用「添加本地别名」指令给该乐曲添加别名\n"
+        "※ 如果是歌名的一部分，请使用「查歌」指令进行查询哦。"
+    )
+
 
 _JACKET_CONCURRENCY = 8
 """曲绘预取并发上限（落雪 CDN 频控约束，单页 24 张 8 并发秒级）。"""
@@ -49,8 +66,21 @@ async def _prefetch_jackets(rows: "list[ChuSongData]") -> None:
     await asyncio.gather(*(_one(r) for r in rows))
 
 
-async def _finish_detail(row: ChuSongData, jp: bool, *, header: str = "") -> None:
-    """单结果出详情卡；日服限定附标注文本段（单结果从简，任务边界）。"""
+async def _finish_detail(
+    row: ChuSongData,
+    jp: bool,
+    *,
+    header: str = "",
+    hint: str = "",
+    jp_before: bool = False,
+) -> None:
+    """单结果出详情卡（对齐舞萌单结果分支）。
+
+    ``jp_before``：日服限定标注位置——是什么歌在图前（舞萌
+    ``song_lookup_reply`` 形态）、id 指令在图后（舞萌 ``query_chart``
+    形态）。``hint``：图后提示（是什么歌的「您要找的是不是这首？」）。
+    文本段一律**不带前导 \n**（图片段自身换行，带前导会渲染空行）。
+    """
     await chu_assets.ensure_jacket(row.id, image_hash=row.image)
     d = adapt.detail_dict(
         row,
@@ -58,12 +88,18 @@ async def _finish_detail(row: ChuSongData, jp: bool, *, header: str = "") -> Non
         chu_assets.version_logo_image(row),
     )
     png = image_to_bytes(render_chart_info(d))
-    msg = UniMessage.image(raw=png)
-    # 图片段自身换行：文本段**不带前导 \n**（否则渲染出空行，舞萌 id 路径
-    # 同款用户实测口径）；多段标注间以单个换行分隔
-    notes = [part for part in (header, SINGLE_JP_NOTE if jp else "") if part]
-    if notes:
-        msg = msg.text("\n".join(notes))
+    pre = [
+        part for part in (header, SINGLE_JP_NOTE if jp and jp_before else "") if part
+    ]
+    msg = UniMessage()
+    if pre:
+        msg = msg.text("\n".join(pre))
+    msg = msg.image(raw=png)
+    post = [
+        part for part in (SINGLE_JP_NOTE if jp and not jp_before else "", hint) if part
+    ]
+    if post:
+        msg = msg.text("\n".join(post))
     await msg.finish(at_sender=True)
 
 
@@ -102,8 +138,33 @@ async def _finish_list(
     png = image_to_bytes(draw_song_list(dicts, page, jp_note=jp_note))
     msg = UniMessage.image(raw=png)
     if header:
-        msg = msg.text(f"\n{header}")
+        msg = msg.text(header)  # 图片段自身换行，勿加前导 \n
     await msg.finish(at_sender=True)
+
+
+def _text_lines(rows: "list[ChuSongData]", flags: "list[bool]", *, form: str) -> str:
+    """多结果文本列表（对齐舞萌两形态）。
+
+    - ``form="search"``：舞萌 ``_render_result``/``_render_jp_result`` 的
+      ≤5 文本（逐行「id」标题，日服 fallback 逐条后缀 + 列表级说明）；
+    - ``form="lookup"``：舞萌 ``song_lookup_reply`` 多条目形态（「找到N个
+      谱面」→ 曲级改「N首曲目」+※ id 提示）。
+    """
+    if form == "lookup":
+        lines = [f"找到{len(rows)}首曲目："]
+        lines += [
+            f"{r.id}：{r.title}{'（日服限定）' if f else ''}"
+            for r, f in zip(rows, flags)
+        ]
+        lines.append("※ 请使用「id xxxxx」查询指定曲目")
+    else:
+        lines = [
+            f"「{r.id}」 {r.title}{'（日服限定）' if f else ''}"
+            for r, f in zip(rows, flags)
+        ]
+    if note := list_jp_note(flags):
+        lines.append(note)
+    return "\n".join(lines)
 
 
 async def render_rows(
@@ -112,14 +173,29 @@ async def render_rows(
     *,
     jp_flags: "list[bool] | None" = None,
     header: str = "",
+    form: str = "search",
 ) -> None:
-    """1 首详情卡、多首列表图（24/页）的统一出口；空列表交调用方兜底。"""
+    """多结果分档出口（逐分支对齐舞萌）：1 首详情卡 / 是什么歌多首文本
+    全列 / 查歌 2–5 首文本 / 查歌 >5 首列表图（24/页）；空列表交调用方。"""
     if not rows:
         return
+    flags = jp_flags or [False] * len(rows)
     if len(rows) == 1:
-        jp = bool(jp_flags and jp_flags[0])
-        await _finish_detail(rows[0], jp, header=header)
-    await _finish_list(rows, page, jp_flags=jp_flags, header=header)
+        await _finish_detail(
+            rows[0],
+            flags[0],
+            header=header,
+            hint="您要找的是不是这首？" if form == "lookup" else "",
+            jp_before=form == "lookup",
+        )
+        return
+    if form == "lookup" or len(rows) <= 5:
+        text = _text_lines(rows, flags, form=form)
+        if header:
+            text += f"\n{header}"
+        await reply_text(text).finish(at_sender=True)
+        return
+    await _finish_list(rows, page, jp_flags=flags, header=header)
 
 
 async def search(kind: str, query, page: int = 1) -> None:
@@ -181,7 +257,13 @@ async def lookup_name(name: str, page: int = 1) -> None:
     ``resolve_id``（CN 优先、JP 打标）。
     """
     if name.isdigit():
-        await id_query(int(name))
+        # 数字入口 = 是什么歌语义：单结果带「您要找的是不是这首？」+
+        # 日服标注图前（舞萌 search_alias_song 数字分支同款）
+        hit = await chu_song_service.resolve_id(int(name))
+        if hit is None:
+            await reply_text(f"未找到ID为「{name}」的乐曲").finish(at_sender=True)
+        row, jp = hit
+        await _finish_detail(row, jp, hint="您要找的是不是这首？", jp_before=True)
         return
     rows, strip_info = await chu_song_service.by_alias_detail(name)
     if not rows:
@@ -196,9 +278,19 @@ async def lookup_name(name: str, page: int = 1) -> None:
                 f"提示：别名库已合并谱面形态别名，无需添加「{matched}」{pos}，"
                 f"直接搜索「{_stripped}」即可。"
             )
-        await render_rows(rows, page, jp_flags=jp_flags, header=header)
+        await render_rows(rows, page, jp_flags=jp_flags, header=header, form="lookup")
         return
-    await search("title", name, page)
+    # 别名 miss → 标题兜底（CN → JP，分档同查歌）→ 是什么歌专属 miss 文案
+    # （不走 search 的别名兜底，避免重复查询与措辞错位——2026-12-04）
+    rows = await chu_song_service.search_title(name)
+    if rows:
+        await render_rows(rows, page)
+        return
+    jp_rows = await chu_song_service.search_title(name, "jp")
+    if jp_rows:
+        await render_rows(jp_rows, page, jp_flags=[not r.is_cn for r in jp_rows])
+        return
+    await reply_text(_lookup_not_found(name)).finish(at_sender=True)
 
 
 async def id_query(song_id: int) -> None:

@@ -1639,9 +1639,109 @@ async def test_chu_id_query(app: App, chu_env):
 
 @pytest.mark.asyncio
 async def test_chu_what_song_alias(app: App, chu_env):
-    """中二态「bbkkbkk是什么歌」：别名索引定位（快照别名 bbkkbkk → id 3）。"""
+    """中二态「bbkkbkk是什么歌」：别名单结果出详情卡 +「您要找的是不是
+    这首？」（对齐舞萌 ``song_lookup_reply`` 单条目形态）。"""
     from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
 
     row = await chu_song_service.by_id(3)
     assert row is not None
-    await _assert_chu_detail(app, "search_alias_song", "bbkkbkk是什么歌", row)
+    await _assert_chu_detail(
+        app,
+        "search_alias_song",
+        "bbkkbkk是什么歌",
+        row,
+        suffix="您要找的是不是这首？",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_search_text_list(app: App, chu_env):
+    """查歌 2–5 首命中出**文本列表**（对齐舞萌 ``_render_result``：逐行
+    「id」标题，不带图）。"""
+    await _assert_reply(
+        app,
+        "search",
+        "中二查歌 B",
+        "「3」 B.B.K.K.B.K.K.\n「304」 In The Blue Sky '01",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_search_list_image(app: App, chu_env):
+    """查歌 >5 首命中出列表图（C7 曲卡 24/页，对齐舞萌 >5 列表图分支）。"""
+    from nonebot_plugin_awmc_helper.core.render.chu import adapt
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.core.render.tools import image_to_bytes
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.core.render.chu.song_list import draw_song_list
+
+    rows = await chu_song_service.search_level_value(1, 15)
+    assert len(rows) > 5
+    dicts = [
+        adapt.list_dict(
+            r,
+            chu_assets.jacket_image(r.id, theme="mint"),
+            chu_assets.version_logo_image(r),
+        )
+        for r in rows[:24]
+    ]
+    png = image_to_bytes(draw_song_list(dicts, 1))
+    await _assert_image_reply(app, "search", "定数查歌 1-15", lambda: png)
+
+
+@pytest.mark.asyncio
+async def test_chu_search_jp_fallback_text(app: App, chu_env):
+    """JP fallback 多结果出文本列表：逐条（日服限定）+ 列表级说明
+    （对齐舞萌 ``_render_jp_result`` ≤5 形态）——两 JP-only 曲本地别名共持。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await store.add_local_alias(2490, "测试JP共持", "u1", game="chunithm")
+    await store.add_local_alias(3024, "测试JP共持", "u1", game="chunithm")
+    await chu_song_service.reload_aliases()
+    await _assert_reply(
+        app,
+        "search",
+        "中二查歌 测试JP共持",
+        "「2490」 ALIVE（日服限定）\n"
+        "「3024」 SOMA TONE（日服限定）\n"
+        "列表中曲目均为日服限定歌曲",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_what_song_multi_text(app: App, chu_env):
+    """是什么歌多曲命中出**文本全列**（对齐舞萌多条目形态：「找到N首曲目」
+    + ※ id 提示，不分页不出图）——本地别名两曲共持构造。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await store.add_local_alias(3, "测试共持", "u1", game="chunithm")
+    await store.add_local_alias(6, "测试共持", "u1", game="chunithm")
+    await chu_song_service.reload_aliases()
+    await _assert_reply(
+        app,
+        "search_alias_song",
+        "测试共持是什么歌",
+        "找到2首曲目：\n"
+        "3：B.B.K.K.B.K.K.\n"
+        "6：Reach For The Stars\n"
+        "※ 请使用「id xxxxx」查询指定曲目",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_what_song_numeric_hint(app: App, chu_env):
+    """是什么歌数字入口：详情卡 +「您要找的是不是这首？」（对齐舞萌
+    search_alias_song 数字分支）。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    row = await chu_song_service.by_id(3)
+    assert row is not None
+    await _assert_chu_detail(
+        app,
+        "search_alias_song",
+        "3是什么歌",
+        row,
+        suffix="您要找的是不是这首？",
+    )

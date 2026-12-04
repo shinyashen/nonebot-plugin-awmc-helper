@@ -8,7 +8,8 @@
   判重/申请为舞萌专属，不在此分支。
 """
 
-from nonebot.adapters import Message
+from nonebot.adapters import Bot, Message
+from nonebot_plugin_uninfo import Session
 from nonebot_plugin_alconna.uniseg import UniMessage
 
 from ...core import store
@@ -82,7 +83,9 @@ async def send_song_aliases(song_id: int, hint: str = "") -> None:
     ).finish(at_sender=True)
 
 
-async def lookup(name: str) -> None:
+async def lookup(
+    name: str, *, bot: Bot | None = None, session: Session | None = None
+) -> None:
     """「有什么别名」中二链：CN 别名 → JP 别名 → 标题兜底 → 纯数字 id。
 
     多曲命中逐曲分组（中二 id 唯一、无条目展开）；柚子投票与推送不适用
@@ -116,6 +119,13 @@ async def lookup(name: str) -> None:
         jp = "" if row.is_cn else "（日服限定）"
         blocks.append(f"ID：{row.id}{jp}\n{block}")
     header = f"找到{len(rows)}个相同别名的曲目："
+    # 多曲命中合并转发（对齐舞萌 alias_song 多曲分支：OB11 转发，失败降级
+    # 普通文本）；中二分组块（本游戏/跨游戏共用）随 blocks 原样进节点
+    if bot is not None and session is not None:
+        from ...core.forward import try_send_forward_session
+
+        if await try_send_forward_session(bot, [header, *blocks], session):
+            return
     msg = header + "\n" + "\n======\n".join(blocks)
     if hint:
         msg += f"\n{hint}"
