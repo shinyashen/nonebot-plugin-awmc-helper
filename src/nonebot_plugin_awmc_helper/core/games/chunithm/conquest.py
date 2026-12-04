@@ -219,11 +219,13 @@ class ConquestQuery:
 
 
 UNRELEASED_GEN_WORDS: "dict[str, tuple[str, str, int]]" = {
+    "xvx": ("X-VERSE-X", "前代", 21),
     "xversex": ("X-VERSE-X", "前代", 21),
     "mate": ("Mate", "现行", 22),
 }
 """日服领先代词 → (代显示名, 日服世代状态, 日服代序)（2026-12-04 用户
-确认：Mate 的前一版本就是 X-VERSE-X）。国服未开该代（落雪全量实勘：最大
+确认：Mate 的前一版本就是 X-VERSE-X；xvx = X-VERSE-X 缩写——初版曾误
+收为 X-VERSE 简称致「xvx将完成表」出正牌表，真机纠正）。国服未开该代（落雪全量实勘：最大
 码 24000 无 24500，24000 批仅混入 2 曲 X-VERSE-X 首发曲），官方制霸牌亦
 未出——**牌随版本完结隔代发放**（v2.45 xversex 基座最新只到 VERSE 牌，
 mate v2.50 新增的恰是上上代 X-VERSE 牌；X-VERSE-X 牌待 Mate 之后版本入
@@ -247,9 +249,9 @@ def parse_conquest_query(text: str) -> ConquestQuery | None:
     """制霸指令形状解析：``<版本词><档位词>``（版本字必带）。
 
     归一（小写、剥空格/连字符/中点）后**尾 token 最长优先**匹配档位词，
-    余部查版本词——可查批次（:data:`~.combo.VERSION_WORDS`，含社区简称
-    xvx）出正牌表；日服领先代（xversex/mate，:data:`UNRELEASED_GEN_WORDS`）
-    出 ``code=None`` 预览查询；「13sss」「ajc」「裸银」等不命中返回 None，
+    余部查版本词——可查批次（:data:`~.combo.VERSION_WORDS`）出正牌表；
+    日服领先代（xvx/xversex/mate，:data:`UNRELEASED_GEN_WORDS`）出
+    ``code=None`` 预览查询；「13sss」「ajc」「裸银」等不命中返回 None，
     调用方落回条件链（零回归）。
     """
     norm = _norm_query(text)

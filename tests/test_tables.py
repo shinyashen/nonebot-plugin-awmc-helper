@@ -2156,7 +2156,7 @@ async def test_chu_conquest_routing(app: App, chu_env, monkeypatch):
     await _send("中二xverse银完成表", " 制霸")
     assert calls[-1] == ("conquest", 24000, "spirit")
     await _send("中二xvx银完成表", " 制霸")
-    assert calls[-1] == ("conquest", 24000, "spirit")
+    assert calls[-1] == ("conquest", None, "spirit")
     await _send("中二verse金完成表", " 制霸")
     assert calls[-1] == ("conquest", 23000, "tribute")
     await _send("中二xverse神进度", " 制霸进度")

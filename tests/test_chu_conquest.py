@@ -117,6 +117,12 @@ def test_parse_preview_gens():
     assert q.logo_nn == 21
     assert q.jp_status == "前代"
     assert q.plate_rel is None  # 官方牌未发放（隔代发放）
+    q1 = conquest.parse_conquest_query("xvx将")
+    assert q1 is not None
+    assert q1.is_preview
+    assert q1.code is None
+    assert q1.version_display == "X-VERSE-X"
+    assert q1.tier.key == "tribute"
     q2 = conquest.parse_conquest_query("mate神")
     assert q2 is not None
     assert q2.is_preview
