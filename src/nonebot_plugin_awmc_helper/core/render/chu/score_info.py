@@ -10,7 +10,7 @@
 （曲绘经 :func:`song_scores_bytes` 预热后注入）。
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -135,7 +135,7 @@ def _draw_header_footer(im: Image.Image, theme: str, service: "str | None") -> N
     for y in range(bust.height - fade, bust.height):
         k = max(0.0, (bust.height - 1 - y) / fade)
         for x in range(bust.width):
-            px[x, y] = int(int(px[x, y]) * k)
+            px[x, y] = int(cast(int, px[x, y]) * k)
     bust.putalpha(alpha)
     im.alpha_composite(bust, (960, 6))
     draw_ss_text(
