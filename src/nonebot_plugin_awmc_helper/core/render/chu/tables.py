@@ -597,15 +597,16 @@ def render_cover_grid(
         sum(_group_rows(cells) for _, cells in page) * _GRID_STEP_Y
         + max(0, len(page) - 1) * _GROUP_GAP
     )
-    grid_top = 320
-    grid_bottom = grid_top + gh + 18
-    height = grid_bottom + 108
+    pad = _GROUP_GAP  # 面板内上下留白 = 等级节间距（30px，对称，用户定）
+    grid_top = 350 + pad
+    grid_bottom = grid_top + pad + gh + pad
+    height = grid_bottom + 128  # 页码行 + 署名条 + 底缘（随 grid_top 同步 +20）
     im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
     # 页头无 Logo/立绘（C2 v3 demo 契约：标题 + 统计栏裸排，顶部装饰交由
     # 动态底的顶饰/星光自然承担；b50 的 286 Logo 是名片卡专属）
     draw_ss_text(
         im,
-        (700, 98),
+        (700, 138),
         title,
         f_title,
         40,
@@ -615,10 +616,11 @@ def render_cover_grid(
         stroke_fill=kit.TITLE_STROKE,
     )
     if stats is not None:
-        im.alpha_composite(_complete_stats_bar(stats), _BAR_POS)
+        bar_off = grid_top - 340
+        im.alpha_composite(_complete_stats_bar(stats), (230, _BAR_POS[1] + bar_off))
         sep = theme_img("separator.png", theme)
         im.alpha_composite(
-            sep.resize((1332, 18), Image.Resampling.LANCZOS), (34, _SEP_Y)
+            sep.resize((1332, 18), Image.Resampling.LANCZOS), (34, _SEP_Y + bar_off)
         )
     im = draw_rect_frosted_panel(
         im,
@@ -628,7 +630,7 @@ def render_cover_grid(
         top_bar=True,
         shadow_alpha=38,
     )
-    cur = grid_top + 18
+    cur = grid_top + pad
     for label, cells in page:
         if label:  # 定数表连续网格形态以空标签整段铺满（稀疏节免留白）
             tl = Image.new("RGBA", (130 * 2, 85 * 2), (0, 0, 0, 0))
@@ -949,12 +951,12 @@ def render_card_sections(
     """
     from .b50 import render_score_card
 
-    content_end = 160 + sum(_card_section_height(len(r)) for _, r in sections)
+    content_end = 180 + sum(_card_section_height(len(r)) for _, r in sections)
     height = content_end + 180  # design.png 贴 height-153，须留出其下 90 高
     im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
     draw_ss_text(
         im,
-        (700, 98),
+        (700, 138),
         title,
         f_title,
         40,
@@ -966,7 +968,7 @@ def render_card_sections(
     cards_bg = {dk: theme_img(f"b50_score_{dk}.png", theme) for dk in kit.DIFF_KEYS_5}
     cards_bg["worlds_end"] = theme_img("b50_score_worlds_end.png", theme)
     bar = theme_img("title_lengthen.png", theme)  # C5 450×100 1:1，勿缩放
-    y = 160
+    y = 180
     for head, rows in sections:
         im.alpha_composite(bar, (475, y + 20))
         draw_ss_text(im, (700, y + 67), head, f_title, 28, DARK_TEXT, anchor="mm")
@@ -1025,7 +1027,7 @@ def render_progress_sections(
     im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
     draw_ss_text(
         im,
-        (700, 98),
+        (700, 138),
         title,
         f_title,
         40,
@@ -1042,7 +1044,7 @@ def render_progress_sections(
         im.alpha_composite(bar, (475, y - 47))
         draw_ss_text(im, (700, y), text, f_title, 25, DARK_TEXT, anchor="mm")
 
-    y = 77
+    y = 97
     for head, rows in (
         (f"已完成谱面「{len(completed)}」个", comp),
         (f"未完成谱面「{len(unfinished)}」个", unf),
@@ -1135,9 +1137,7 @@ def _rise_card(item: dict, theme: str) -> Image.Image:
             im.alpha_composite(art, (rel_x, 82))
     # 难度小标（中二无 SD/DX 型别，位置放难度缩写）
     d.rectangle([210, 114, 270, 136], fill=(*accent, 235))
-    draw_ss_text(
-        im, (240, 125), item["diff_label"], f_num, 12, WHITE, anchor="mm"
-    )
+    draw_ss_text(im, (240, 125), item["diff_label"], f_num, 12, WHITE, anchor="mm")
     draw_ss_text(
         im,
         (112, 44),
@@ -1150,15 +1150,11 @@ def _rise_card(item: dict, theme: str) -> Image.Image:
     draw_ss_text(
         im, (115, 124), f"ID: {item['song_id']}", f_num, 18, accent, anchor="lm"
     )
-    draw_ss_text(
-        im, (180, 71), item["old_ach"], f_num, 23, DARK_TEXT, anchor="mm"
-    )
+    draw_ss_text(im, (180, 71), item["old_ach"], f_num, 23, DARK_TEXT, anchor="mm")
     draw_ss_text(
         im, (215, 96), f"Ra: {item['old_ra']}", f_num, 16, GRAY_TEXT, anchor="mm"
     )
-    draw_ss_text(
-        im, (340, 71), item["new_ach"], f_num, 23, TEXT_MINT, anchor="mm"
-    )
+    draw_ss_text(im, (340, 71), item["new_ach"], f_num, 23, TEXT_MINT, anchor="mm")
     draw_ss_text(
         im, (385, 96), f"Ra: {item['new_ra']}", f_num, 16, TEXT_MINT, anchor="mm"
     )
@@ -1192,16 +1188,28 @@ def render_rise_sections(
         (200, 314, 450, "旧版本谱面推荐", old_items),
         (700, 814, 950, "新版本谱面推荐", new_items),
     ):
-        im.alpha_composite(cap, (cap_x, 30))
-        draw_ss_text(im, (cap_cx, 68), label, f_title, 18, DARK_TEXT, anchor="mm")
+        im.alpha_composite(cap, (cap_x, 50))
+        draw_ss_text(im, (cap_cx, 88), label, f_title, 18, DARK_TEXT, anchor="mm")
         for i, item in enumerate(items[:5]):
-            im.alpha_composite(_rise_card(item, theme), (base_x + 30, 120 + i * 140))
+            im.alpha_composite(_rise_card(item, theme), (base_x + 30, 140 + i * 140))
     draw_ss_text(
-        im, (700, height - 84),
-        "「谱面推荐不使用任何算法，仅供参考」", f_title, 25, DARK_TEXT, anchor="mm",
+        im,
+        (700, height - 84),
+        "「谱面推荐不使用任何算法，仅供参考」",
+        f_title,
+        25,
+        DARK_TEXT,
+        anchor="mm",
     )
     draw_ss_text(
-        im, (700, height - 36), chu_credit_text(service), f_title, 18, DARK_TEXT,
-        anchor="mm", stroke_width=2, stroke_fill=WHITE,
+        im,
+        (700, height - 36),
+        chu_credit_text(service),
+        f_title,
+        18,
+        DARK_TEXT,
+        anchor="mm",
+        stroke_width=2,
+        stroke_fill=WHITE,
     )
     return im
