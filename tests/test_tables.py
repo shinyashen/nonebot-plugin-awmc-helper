@@ -1942,7 +1942,7 @@ async def test_chu_sheet_and_version_progress(app: App, chu_env):
         app,
         plugin.progress_cmd,
         "13进度",
-        "中二 版本进度（13级）：1/3（33.3%）\n"
+        "中二 进度（13级）：1/3（33.3%）\n"
         "CHUNITHM X-VERSE（24000）0/1（0.0%）\n"
         "CHUNITHM LUMINOUS PLUS（22500）1/1（100.0%）\n"
         "CHUNITHM（10000）0/1（0.0%）",
@@ -1954,7 +1954,7 @@ async def test_chu_sheet_and_version_progress(app: App, chu_env):
         app,
         plugin.progress_cmd,
         "13进度",
-        "中二 版本进度（13级）：2/3（66.7%）\n"
+        "中二 进度（13级）：2/3（66.7%）\n"
         "CHUNITHM X-VERSE（24000）1/1（100.0%）\n"
         "CHUNITHM LUMINOUS PLUS（22500）1/1（100.0%）\n"
         "CHUNITHM（10000）0/1（0.0%）",

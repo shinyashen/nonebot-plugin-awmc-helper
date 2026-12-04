@@ -55,6 +55,40 @@ _CLEAR_DISPLAY: "dict[str, str]" = {
 }
 
 
+def _card_row(score, catalog, *, ra_text: "str | None" = None) -> dict:
+    """成绩 → C1 行卡 dict（b50.render_score_card 入参）。"""
+    from ...core.render.chu import assets as chu_assets
+    from ...core.render.chu.adapt import const_of
+
+    row = catalog.get(score.id)
+    try:
+        diff = ChuDifficulty(score.level_index)
+    except ValueError:
+        diff = ChuDifficulty.MASTER
+    ds_str = score.level or "-"
+    if row is not None:
+        chart = next(
+            (c for c in row.charts if c.difficulty == diff and not c.is_we), None
+        )
+        if (const := const_of(chart)) is not None:
+            ds_str = f"{const:.1f}"
+    rank = score.rank or rank_of_score(score.score)
+    return {
+        "diff_key": diff.name.lower(),
+        "jacket": chu_assets.jacket_image(score.id),
+        "song_id": str(score.id),
+        "title": score.song_name
+        or (row.title if row is not None else f"ID {score.id}"),
+        "score_str": f"{score.score:,}",
+        "ds_str": ds_str,
+        "ra_str": ra_text
+        if ra_text is not None
+        else (f"{score.rating:.2f}" if score.rating is not None else ""),
+        "rank": rank,
+        "fc": score.full_combo,
+    }
+
+
 def _try_render(fn, *args, **kwargs):
     """薄荷出图单点（素材缺失 FileNotFoundError/OSError → None = 文本降级
     链；测试桩亦打在此名字上）。"""
@@ -143,18 +177,7 @@ async def chunithm_score_list(
         rank = s.rank or rank_of_score(s.score)
         rank_label = chu_combo.RATE_DISPLAY.get(rank, "-")
         clear = _CLEAR_DISPLAY.get(s.clear.value) if s.clear is not None else None
-        items.append(
-            {
-                "ra": s.rating,
-                "score": s.score,
-                "rank": rank,
-                "fc": s.full_combo,
-                "clear": clear,
-                "diff_key": _diff_key(ChuDifficulty(s.level_index)),
-                "song_id": s.id,
-                "title": _title_of(s),
-            }
-        )
+        items.append(_card_row(s, catalog))
         badges = [f"{s.score:,}", rank_label]
         if s.full_combo is not None:
             badges.append(_FC_DISPLAY.get(s.full_combo.value, s.full_combo.value))
@@ -169,11 +192,19 @@ async def chunithm_score_list(
 
     total_pages = max(1, -(-len(items) // PER_PAGE))
     pg = min(max(page, 1), total_pages)
+    start_off = (pg - 1) * PER_PAGE
+    page_rows = items[start_off : pg * PER_PAGE]
+    sections = [
+        (f"No.{start_off + num + 1} - No.{start_off + num + len(chunk)}", chunk)
+        for num in range(0, len(page_rows), 20)
+        if (chunk := page_rows[num : num + 20])
+    ]
     png = _try_render(
-        _tables_render().render_score_list,
-        items[(pg - 1) * PER_PAGE : pg * PER_PAGE],
+        _tables_render().render_card_sections,
+        sections,
         title=head.removeprefix("中二 "),
-        footer=f"第 {pg}/{total_pages} 页 · 共 {len(items)} 条 · rating 降序",
+        footer=f"共 {len(items)} 条 · 第 {pg}/{total_pages} 页 · rating 降序",
+        service=profile.service,
         theme=profile.theme or _DEFAULT_CHU_THEME,
     )
     if png is not None:
@@ -525,7 +556,9 @@ def _sheet_counts(entries, score_map) -> "dict[str, str]":
         )
 
     return {
-        "clear_all": f"{len(played)} / {len(entries)}",
+        # CLEAR/ALL 的 CLEAR = 已通关（FAILED 不算；水鱼无 clear 字段按通关计）
+        "clear_all": f"{sum(1 for s in played if s.clear != ChuClearType.FAILED)}"
+        f" / {len(entries)}",
         "s": str(ge(ChuRankType.S)),
         "sp": str(ge(ChuRankType.SP)),
         "ss": str(ge(ChuRankType.SS)),
@@ -591,30 +624,38 @@ async def chunithm_progress(
     total_all = sum(t for t, _ in buckets.values())
     played_all = sum(p for _, p in buckets.values())
     head = (
-        f"中二 版本进度（{chu_combo.conds_title(conds) if conds else '全库'}）"
+        f"中二 进度（{chu_combo.conds_title(conds) if conds else '全库'}）"
         f"：{played_all}/{total_all}（{played_all / total_all:.1%}）"
     )
-    rows = [
-        {
-            "name": cn_version_name(code) or str(code),
-            "code": code,
-            "played": p,
-            "total": t,
-        }
-        for code, (t, p) in sorted(buckets.items(), reverse=True)
-    ]
+    # 舞萌 draw_plan 三段：已完成（通关）/ 未完成（FAILED）/ 未游玩
+    completed_cards: "list[dict]" = []
+    unfinished_cards: "list[dict]" = []
+    notplayed_cells: "list[dict]" = []
+    for row, chart in entries:
+        sc = _score_of(score_map, row, chart)
+        if sc is None:
+            notplayed_cells.append(
+                {"song_id": row.id, "diff_key": _diff_key(chart.difficulty)}
+            )
+        elif sc.clear == ChuClearType.FAILED:
+            unfinished_cards.append(_card_row(sc, catalog))
+        else:
+            completed_cards.append(_card_row(sc, catalog))
     png = _try_render(
-        _tables_render().render_progress,
-        rows,
+        _tables_render().render_progress_sections,
+        completed_cards,
+        unfinished_cards,
+        notplayed_cells,
         title=head.removeprefix("中二 "),
+        goal="通关",
+        service=profile.service,
         theme=_default_theme(profile),
     )
     if png is not None:
         await UniMessage.image(raw=_png_bytes(png)).finish(at_sender=True)
     lines = [
-        f"{r['name']}（{r['code']}）{r['played']}/{r['total']}"
-        f"（{r['played'] / r['total']:.1%}）"
-        for r in rows
+        f"{cn_version_name(code) or str(code)}（{code}）{p}/{t}（{p / t:.1%}）"
+        for code, (t, p) in sorted(buckets.items(), reverse=True)
     ]
     text = head + "\n" + "\n".join(lines)
     await UniMessage.text(" " + text).finish(at_sender=True)

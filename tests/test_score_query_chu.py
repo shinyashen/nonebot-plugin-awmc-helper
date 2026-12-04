@@ -765,8 +765,8 @@ async def test_chu_recommend(app: App, chu_env, monkeypatch):
 
     monkeypatch.setattr(
         chu_tables_render,
-        "render_recommend",
-        lambda rows: PILImage.new("RGB", (100, 100)),
+        "render_card_sections",
+        lambda *a, **k: PILImage.new("RGB", (100, 100)),
     )
     stub_png = image_to_bytes(PILImage.new("RGB", (100, 100)))
 

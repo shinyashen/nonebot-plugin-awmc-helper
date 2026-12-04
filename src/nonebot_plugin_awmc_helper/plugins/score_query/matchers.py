@@ -781,24 +781,32 @@ async def _(
         await UniMessage.text(
             " 没有可推分的谱面（SSS+ 及以上无边际，BAS/ADV 无定数不入候选）"
         ).finish(at_sender=True)
-    rows = [
-        {
-            "idx": i,
-            "title": it.row.title,
-            "diff_key": it.chart.difficulty.name.lower(),
-            "ds": it.ds,
-            "score": it.score,
-            "rating": it.rating,
-            "target_score": it.target_score,
-            "target_rating": it.target_rating,
-            "gain": it.gain,
-        }
-        for i, it in enumerate(items, 1)
-    ]
+    # 行卡分段形态（舞萌 draw_rise/score_list 同构：C1 行卡 + title_lengthen 段头）
+    from ...core.render.chu import assets as chu_assets
     from ...core.render.chu import tables as chu_tables_render
     from ...core.render.tools import image_to_bytes
+    from ...core.games.chunithm.enums import rank_of_score
 
-    png = chu_tables_render.render_recommend(rows)
+    cards = [
+        {
+            "diff_key": it.chart.difficulty.name.lower(),
+            "jacket": chu_assets.jacket_image(it.row.id),
+            "song_id": str(it.row.id),
+            "title": it.row.title,
+            "score_str": f"{it.score:,}",
+            "ds_str": f"{it.ds:.1f}",
+            "ra_str": f"+{it.gain:.2f}",
+            "rank": rank_of_score(it.score),
+            "fc": None,
+        }
+        for it in items
+    ]
+    png = chu_tables_render.render_card_sections(
+        [("推分推荐（边际 rating 增益）", cards)],
+        title="中二 推分推荐",
+        footer=f"Top {len(cards)} · 增益 = 定数 + 2.15 − 当前 rating",
+        theme=profile.theme or DEFAULT_CHU_THEME,
+    )
     raw = image_to_bytes(png.convert("RGB"))
     await UniMessage.image(raw=raw).finish(at_sender=True)
 
