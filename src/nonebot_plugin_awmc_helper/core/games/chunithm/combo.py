@@ -211,6 +211,9 @@ def _version_keywords() -> "dict[str, tuple[int, str]]":
 
 _VERSION_WORDS = _version_keywords()
 
+VERSION_WORDS = _VERSION_WORDS
+"""版本关键词表公开别名（词 → (码, 规范显示名)；制霸完成表解析复用）。"""
+
 _GENERATION_WORDS: "dict[str, str]" = {
     "旧框": "old",
     "新框": "new",
