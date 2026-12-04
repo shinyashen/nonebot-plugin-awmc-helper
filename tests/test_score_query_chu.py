@@ -120,6 +120,7 @@ async def chu_env(tmp_path, monkeypatch):
     async def _fake_render(result, *, catalog=None, service="lxns", theme="mint"):
         rendered.append(
             {
+                "kind": "b50",
                 "player_name": result.player_name,
                 "rating": result.rating,
                 "service": service,
@@ -129,7 +130,33 @@ async def chu_env(tmp_path, monkeypatch):
         )
         return _FAKE_PNG
 
+    async def _fake_combo_render(
+        result,
+        *,
+        player=None,
+        player_name="PLAYER",
+        qqid=None,
+        catalog=None,
+        service="lxns",
+        theme="mint",
+    ):
+        rendered.append(
+            {
+                "kind": "combo",
+                "title": result.title,
+                "flat": result.flat,
+                "n": len(result.scores),
+                "total": result.total_rating,
+                "player_name": player_name,
+                "service": service,
+                "theme": theme,
+                "qqid": qqid,
+            }
+        )
+        return _FAKE_PNG
+
     monkeypatch.setattr(chu_b50_render, "chu_b50_bytes", _fake_render)
+    monkeypatch.setattr(chu_b50_render, "chu_combo_bytes", _fake_combo_render)
     yield rendered
     store.set_db_file(None)
 
@@ -341,3 +368,150 @@ async def test_chu_b50_explicit_prefix_and_zhong_er_50(app: App, chu_env):
         ctx.receive_event(bot, ev)
         _expect_session_api(ctx, 30001, 87654321)
         ctx.should_pass_rule()
+
+
+_LX_SCORES = [
+    {
+        "id": 2816,
+        "song_name": "RE Aoharu",
+        "level": "13",
+        "level_index": 3,
+        "score": 1009500,
+        "rating": 17.05,
+        "full_combo": "alljustice",
+        "clear": "absolute",
+        "rank": "sssp",
+    },
+    {
+        "id": 3,
+        "song_name": "B.B.K.K.B.K.K.",
+        "level": "12+",
+        "level_index": 3,
+        "score": 1007600,
+        "rating": 15.55,
+        "rank": "sss",
+    },
+]
+
+
+def _mock_scores_apis(m) -> None:
+    """个人 API 玩家资料 + 全量成绩双端点（条件50 并行拉取）。"""
+    m.get("https://maimai.lxns.net/api/v0/user/chunithm/player").respond(
+        json={"success": True, "code": 200, "data": _LX_PLAYER}
+    )
+    m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+        json={"success": True, "code": 200, "data": _LX_SCORES}
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_combo50_split_and_flat(app: App, chu_env):
+    """中二条件组合查询端到端（C3 §6.20）：
+    - ``AJ50``（纯成绩类）→ 拆分旧30+新20 满卡、称号条条件口径；
+    - ``新曲50``（含谱面类）→ flat 平铺版式；
+    - ``AJ50`` 成绩过滤：AJ 徽章命中、无徽章成绩不入选。
+    """
+    import nonebot
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+
+    b = await binding_service.ensure("OneBot V11", "40001")
+    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+
+    # 1) AJ50：拆分形态
+    with respx.mock(assert_all_called=True) as m:
+        _mock_scores_apis(m)
+        async with app.test_matcher(score_query.chu_combo50) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(user_id=40001, message=Message("AJ50"))
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 40001)
+            ctx.should_call_send(ev, _img_reply(40001), result=None, bot=bot)
+            ctx.should_finished()
+
+    assert chu_env[-1]["kind"] == "combo"
+    assert chu_env[-1]["title"] == "AJ"
+    assert chu_env[-1]["flat"] is False
+    # AJ 徽章命中 id 2816（新曲侧），id 3 无徽章不入选
+    assert chu_env[-1]["n"] == 1
+    assert chu_env[-1]["total"] == pytest.approx(17.05)
+    assert chu_env[-1]["service"] == "lxns"
+    assert chu_env[-1]["theme"] == "mint"
+
+    # 2) 新曲50：flat 平铺形态
+    with respx.mock(assert_all_called=True) as m:
+        _mock_scores_apis(m)
+        async with app.test_matcher(score_query.chu_combo50) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(user_id=40001, message=Message("新曲50"))
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 40001)
+            ctx.should_call_send(ev, _img_reply(40001), result=None, bot=bot)
+            ctx.should_finished()
+
+    assert chu_env[-1]["kind"] == "combo"
+    assert chu_env[-1]["flat"] is True
+    assert chu_env[-1]["n"] == 1  # 键集只含 2816 谱面（24000 当前批次）
+
+
+@pytest.mark.asyncio
+async def test_chu_combo50_guards(app: App, chu_env):
+    """误触发防护与门禁（§6.20 继承舞萌）：
+    - 纯数字串「1350」静默（零条件不回话、零 API 调用）；
+    - 舞萌态「AJ50」被 CHU_GATE 静默（让给舞萌 combo50，D13）；
+    - 群关中二 → 静默（D9）。
+    """
+    import nonebot
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+    from nonebot_plugin_awmc_helper.core.games.registry import CHUNITHM_SWITCH_FEATURE
+
+    b = await binding_service.ensure("OneBot V11", "41001")
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+
+    # 1) 纯数字静默：无 API 路由（触网即失败）、不回话
+    with respx.mock(assert_all_called=True):
+        async with app.test_matcher(score_query.chu_combo50) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(user_id=41001, message=Message("1350"))
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 41001)
+            ctx.should_finished()
+
+    assert not [r for r in chu_env if r["kind"] == "combo"]
+
+    # 2) 舞萌态：CHU_GATE 静默
+    await binding_service.set_active_game(b, "maimai")
+    async with app.test_matcher(score_query.chu_combo50) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ev = fake_group_message_event_v11(user_id=41001, message=Message("AJ50"))
+        ctx.receive_event(bot, ev)
+        _expect_session_api(ctx, 41001)
+        ctx.should_not_pass_rule()
+
+    # 3) 群关中二 → 静默（D9；active_game=chunithm 被降级回舞萌）
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+    await store_set_group_switch_off(CHUNITHM_SWITCH_FEATURE)
+    async with app.test_matcher(score_query.chu_combo50) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ev = fake_group_message_event_v11(user_id=41001, message=Message("AJ50"))
+        ctx.receive_event(bot, ev)
+        _expect_session_api(ctx, 41001)
+        ctx.should_not_pass_rule()
+
+
+async def store_set_group_switch_off(feature: str) -> None:
+    from nonebot_plugin_awmc_helper.core import store
+
+    await store.set_group_switch("87654321", feature, False)

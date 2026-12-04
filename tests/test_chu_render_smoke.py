@@ -177,13 +177,12 @@ async def test_chu_combo_smoke(chu_assets_ready, monkeypatch):
     import chu_fixtures
 
     from nonebot_plugin_awmc_helper.config import plugin_config
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
     from nonebot_plugin_awmc_helper.core.games.chunithm import combo
+    from nonebot_plugin_awmc_helper.core.render.chu.b50 import chu_combo_bytes
     from nonebot_plugin_awmc_helper.core.games.chunithm.models import (
-        ChuBests,
         ChuScore,
     )
-    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
-    from nonebot_plugin_awmc_helper.core.render.chu.b50 import chu_combo_bytes
 
     monkeypatch.setattr(plugin_config, "awmc_assets_online", False)
 

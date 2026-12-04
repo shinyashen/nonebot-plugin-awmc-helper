@@ -98,6 +98,10 @@ class ChunithmSongService:
 
     # -- 生命周期 ----------------------------------------------------------
 
+    def is_loaded(self) -> bool:
+        """曲库是否已就绪（谱师词表注入等非阻塞窥探用；不触发加载）。"""
+        return self._ready.is_set() and self._catalog is not None
+
     async def ensure_loaded(self) -> dict[int, ChuSongData]:
         """等待曲库就绪并返回并集 catalog（指纹失效时重建）。"""
         fp = self._current_fingerprint()

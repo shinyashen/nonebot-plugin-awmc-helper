@@ -1,5 +1,7 @@
-"""查分指令入口：b50 / b40 / ap50 / minfo / ginfo。"""
+"""查分指令入口：b50 / b40 / ap50 / minfo / ginfo / 中二条件50。"""
 
+import asyncio
+from typing import TYPE_CHECKING
 from dataclasses import replace
 
 from nonebot import on_regex, on_command
@@ -62,6 +64,10 @@ from ...core.binding import (
     resolve_session_query,
     resolve_query_binding_game,
 )
+
+if TYPE_CHECKING:
+    from ...core.store import UserGameProfile
+from ...core.songdb import ongeki_titles, ensure_ongeki_titles
 from ...core.maxbest import max_bests, prefetch_covers
 from ...core.sources import (
     Capability,
@@ -72,6 +78,7 @@ from ...core.sources import (
 from ...core.net_score import net_best50_card
 from ...core.render.chu import b50 as chu_b50_render
 from ...core.chunithm_songs import chu_song_service
+from ...core.games.chunithm import combo as chu_combo
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 from ...core.games.registry import (
     CHU_GATE,
@@ -130,6 +137,12 @@ star7_cmd = on_command(
 # block，杜绝被本 matcher 吞掉）
 combo50 = on_regex(
     at_tolerant(r"^(.+?)(40|50)$"), block=True, priority=5, rule=MAI_GATE
+)
+# 中二条件组合查询（C3 §6.20）：`^(.+?)(50)$` 松匹配 + CHU_GATE（对位舞萌
+# combo50——只收 50 尾缀，中二无旧系数 b40 语义）；「中二50/中二b50」裸 b50
+# 由 chu_50_cmd（priority 1）先命中不进 combo，AJ50 = aj 条件 + 50 旗舰形态
+chu_combo50 = on_regex(
+    at_tolerant(r"^(.+?)(50)$"), block=True, priority=5, rule=CHU_GATE
 )
 minfo = on_command(
     "minfo",
@@ -705,6 +718,83 @@ async def _(
     await _combo_query(parsed, binding, output, suffix)
 
 
+async def _ensure_chu_designer_rules() -> None:
+    """中二谱师实名词表注入（复用舞萌 designer 注册机制，§6.21）：实名取
+    并集曲库全谱面 ``note_designer``（CN/JP 并集，两视图谱师差异小、一次
+    覆盖）。曲库未就绪时跳过（非阻塞窥探——冷启动窗口谱师词暂不生效，与
+    舞萌 ``ensure_designer_rules`` 同规）；不在闲聊路径上触发曲库加载。"""
+    if not chu_song_service.is_loaded():
+        return
+    catalog = await chu_song_service.ensure_loaded()
+    designers = {
+        c.note_designer
+        for row in catalog.values()
+        for c in row.charts
+        if c.note_designer
+    }
+    chu_combo.set_designer_rules(chu_combo.designer_rules_of(designers))
+
+
+async def _chu_combo_query(
+    parsed, binding: UserBinding, profile: "UserGameProfile"
+) -> None:
+    """中二条件查询共享收尾（§6.20/§6.26）：成绩+玩家并行拉取 → 执行 →
+    出图（拆分 30+20 / flat top50 双版式装配在渲染层单源）。"""
+    src = source_for(GAME_CHUNITHM, profile.service)
+    if not isinstance(src, ChuSourceBase):
+        raise UserScoreError("当前中二数据源暂不支持条件查询")
+    notify_slow = slow_notice()
+    catalog = await chu_song_service.ensure_loaded()
+    scores, player = await asyncio.gather(
+        src.chu_scores_all(binding, profile, notify_slow=notify_slow),
+        src.chu_player(binding, profile, notify_slow=notify_slow),
+    )
+    rows = [r for r in catalog.values() if r.is_cn]
+    result = chu_combo.run_chu_combo(parsed, rows, scores)
+    if isinstance(result, chu_combo.ChuComboEmpty):
+        await UniMessage.text(f" {result.message}").finish(at_sender=True)
+    png = await chu_b50_render.chu_combo_bytes(
+        result,
+        player=player,
+        player_name=player.name if player is not None else "PLAYER",
+        qqid=binding_service.qq_of(binding),
+        catalog=catalog,
+        service=profile.service,
+        theme=profile.theme or DEFAULT_CHU_THEME,
+    )
+    await UniMessage.image(raw=png).finish(at_sender=True)
+
+
+@chu_combo50.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    groups: tuple = RegexGroup(),
+):
+    """中二条件组合查询（解析/执行全在 core.games.chunithm.combo 纯库）：
+
+    出图（含谱面类条件平铺 top50 / 纯成绩类拆分 30+20）/ 谱面集空文案 /
+    静默（零条件、纯数字串、含未识别汉字——松匹配下以 50 结尾的闲聊不是
+    查询，绝不回话防刷屏）。@代查经 resolve_query_binding_game（D11：
+    发起人已由 CHU_GATE 定为中二态，目标只读不建行）。
+    """
+    await _ensure_chu_designer_rules()
+    await ensure_ongeki_titles()  # 音击/舞萌侧别谓词集合前置加载（幂等）
+    chu_combo.set_ongeki_titles(ongeki_titles())
+    cond_text = strip_at_segments(groups[0]).strip()
+    parsed = chu_combo.parse_chu_combo(cond_text)
+    if parsed is None:
+        return
+    binding, profile = await resolve_query_binding_game(
+        session,
+        event,
+        GAME_CHUNITHM,
+        unbound_hint="对方尚未绑定中二查分器，无法代查",
+    )
+    await _chu_combo_query(parsed, binding, profile)
+
+
 @minfo.handle()
 @handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
 async def _(
@@ -892,6 +982,28 @@ help_registry.declare(
                 "输出：尾缀 50=b50、40=旧系数 b40（25+15，头部含段位分 2100）；"
                 "裸 b40=无条件全量旧系数卡\n"
                 "例：东方50、雪辉dx50、紫谱将50、dx2024b50、拟合理想50、nb40"
+            ),
+        ),
+        CommandSpec(
+            games=_CHU_GAMES,
+            matcher=chu_combo50,
+            name="中二条件50",
+            capability=Capability.SCORES_ALL,
+            brief="中二版条件组合查分：AJ50 / 东方50 / 寸50 / 新曲50 等（@某人=代查）",
+            detail=(
+                "格式：<条件串>50，条件可任意叠加（同类「或」、跨类「且」），"
+                "末尾以 50 结尾即触发（中二态专属；仅收 50 尾缀，无旧系数 b40）。\n"
+                "谱面：版本（sun/new+/xverse/lost…由国服版本表推导）、旧框/新框/新曲/无印、"
+                "分类（原创/东方/niconico/术力口/流行动漫/二次元/其他游戏/游戏）、"
+                "音击/舞萌（音击舞萌大类拆侧别）、绿/黄/红/紫/黑、"
+                "basic~ultima、裸数字标级（13/13+）、裸小数定数（14.5）、谱师名、we\n"
+                "成绩：fc/全连、aj、ajc、天地/绝/絶/绝对/勇/hard、"
+                "sss+~d 十四档、纯<档>/仅<档>、寸、名刀\n"
+                "输出：含谱面类条件=平铺 top50 满卡（有多少成就列多少）；"
+                "纯成绩类=拆分旧曲 top30+新曲 top20（b50 同构）\n"
+                "寸/名刀：判定线 百万/SSS+/理论值，线宽 100 分；\n"
+                "寸=分数降序、名刀=超出量升序\n"
+                "例：AJ50、东方50、新曲50、紫sss+50、寸50、sun xverse50"
             ),
         ),
         CommandSpec(
