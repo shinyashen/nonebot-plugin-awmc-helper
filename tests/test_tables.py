@@ -1716,20 +1716,36 @@ async def test_combo_ds_table_inapplicable(app: App, db, songs):
 
 
 @pytest.fixture
-async def chu_env(tmp_path):
-    """中二态环境：独立库 + 快照 catalog 注入 + active_game=chunithm 绑定行。"""
+async def chu_env(tmp_path, monkeypatch):
+    """中二态环境：独立库 + 快照 catalog 注入 + active_game=chunithm 绑定行。
+
+    C3 起定数表/完成表/进度带成绩染色——``_score_map_of`` 打桩为可变
+    score_map（用例内按键 ``{(id, level_index): ChuScore}`` 填充；真实
+    数据源链路由 test_score_query_chu 覆盖，本文件只测文本装配）。"""
     import chu_fixtures
 
     from nonebot_plugin_awmc_helper.core import store
     from nonebot_plugin_awmc_helper.core import binding as binding_mod
     from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.plugins.tables import chu as chu_table_mod
 
     store.set_db_file(tmp_path / "awmc.db")
     await store.init_db()
     await chu_song_service.inject(chu_fixtures.make_chu_catalog())
     binding = await binding_mod.binding_service.ensure("OneBot V11", "12345678")
     await binding_mod.binding_service.set_active_game(binding, "chunithm")
-    yield
+    # C3 成绩染色门禁：默认中二源=落雪需凭据（好友码即过 has_game_credentials；
+    # 成绩本体走 _score_map_of 桩，不触 API）
+    profile = await binding_mod.binding_service.profile_of(binding, "chunithm")
+    await binding_mod.binding_service.bind_chunithm_friend_code(profile, 1234567890123)
+
+    score_map: dict = {}
+
+    async def _fake_score_map(_binding, _profile):
+        return score_map
+
+    monkeypatch.setattr(chu_table_mod, "_score_map_of", _fake_score_map)
+    yield score_map
     chu_song_service._catalog = None
     chu_song_service._fingerprint = None
     chu_song_service._alias_index = {}
@@ -1783,9 +1799,32 @@ async def test_chu_ds_table_active_game(app: App, chu_env):
         plugin.progress_cmd,
         "13定数表",
         "中二 标级 13 定数表（3 谱面，按定数降序）\n"
-        "13.3｜2605｜優勝Princess♡｜MASTER\n"
-        "13.2｜2816｜RE Aoharu｜MASTER\n"
-        "13.1｜6｜Reach For The Stars｜MASTER",
+        "13.3｜2605｜優勝Princess♡｜MASTER｜未游玩\n"
+        "13.2｜2816｜RE Aoharu｜MASTER｜未游玩\n"
+        "13.1｜6｜Reach For The Stars｜MASTER｜未游玩",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_ds_table_score_tinting(app: App, chu_env):
+    """中二定数表成绩染色（C3）：有成绩行追加达成标（CLEAR 徽章汉字优先，
+    缺席回落评级档）。"""
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuClearType
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuScore
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+
+    chu_env[(2605, 3)] = ChuScore(
+        id=2605, level_index=3, score=1009100, clear=ChuClearType.ABSOLUTE
+    )
+    chu_env[(2816, 3)] = ChuScore(id=2816, level_index=3, score=1007600)
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "13定数表",
+        "中二 标级 13 定数表（3 谱面，按定数降序）\n"
+        "13.3｜2605｜優勝Princess♡｜MASTER｜绝\n"
+        "13.2｜2816｜RE Aoharu｜MASTER｜SSS\n"
+        "13.1｜6｜Reach For The Stars｜MASTER｜未游玩",
     )
 
 
@@ -1803,9 +1842,9 @@ async def test_chu_ds_table_prefix_penetrates(app: App, chu_env):
         plugin.chunithm_ds_table_cmd,
         "chu 13定数表",
         "中二 标级 13 定数表（3 谱面，按定数降序）\n"
-        "13.3｜2605｜優勝Princess♡｜MASTER\n"
-        "13.2｜2816｜RE Aoharu｜MASTER\n"
-        "13.1｜6｜Reach For The Stars｜MASTER",
+        "13.3｜2605｜優勝Princess♡｜MASTER｜未游玩\n"
+        "13.2｜2816｜RE Aoharu｜MASTER｜未游玩\n"
+        "13.1｜6｜Reach For The Stars｜MASTER｜未游玩",
     )
 
 
@@ -1870,4 +1909,51 @@ def test_progress_cmd_rule_keeps_maimai_genre_forms():
     )
     assert not asyncio.run(
         _not_chu_game_prefixed(fake_group_message_event_v11(message="Chunithm 定数表"))
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_sheet_and_version_progress(app: App, chu_env):
+    """中二完成表 / 版本进度（C3）：条件谱面集盖章与 CN 批次分区统计
+    （13级 = 快照锚 3 谱面：2605/2816/6，真实值对拍）。"""
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuClearType
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuScore
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+
+    chu_env[(2605, 3)] = ChuScore(
+        id=2605, level_index=3, score=1009100, clear=ChuClearType.ABSOLUTE
+    )
+
+    # 1) 标级完成表：按 (id, difficulty) 排序、CLEAR 徽章盖章
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "13完成表",
+        "中二 完成表（13级）：1/3（33.3%）\n"
+        "MASTER 13｜6｜Reach For The Stars｜未游玩\n"
+        "MASTER 13｜2605｜優勝Princess♡｜绝\n"
+        "MASTER 13｜2816｜RE Aoharu｜未游玩",
+    )
+
+    # 2) 版本进度（条件化 13）：CN 批次分区、码降序
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "13进度",
+        "中二 版本进度（13级）：1/3（33.3%）\n"
+        "CHUNITHM X-VERSE（24000）0/1（0.0%）\n"
+        "CHUNITHM LUMINOUS PLUS（22500）1/1（100.0%）\n"
+        "CHUNITHM（10000）0/1（0.0%）",
+    )
+
+    # 3) 盖章后 X-VERSE 批次计数推进（2816 MASTER 达成）
+    chu_env[(2816, 3)] = ChuScore(id=2816, level_index=3, score=1009500)
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "13进度",
+        "中二 版本进度（13级）：2/3（66.7%）\n"
+        "CHUNITHM X-VERSE（24000）1/1（100.0%）\n"
+        "CHUNITHM LUMINOUS PLUS（22500）1/1（100.0%）\n"
+        "CHUNITHM（10000）0/1（0.0%）",
     )

@@ -42,6 +42,7 @@ from ...core.plates import (
 from ...core.binding import (
     SessionQueryBinding,
     at_tolerant,
+    strip_at_segments,
     resolve_query_binding_game,
 )
 from ...core.sources import Capability
@@ -105,13 +106,21 @@ update_plate = on_command(
 
 @chunithm_ds_table_cmd.handle()
 @handle_errors()
-async def _(session: Session = UniSession(), groups: tuple = RegexGroup()):
-    """中二定数表穿透：显式 chu/chunithm 前缀按中二执行（D3），双态一致。"""
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    groups: tuple = RegexGroup(),
+):
+    """中二定数表穿透：显式 chu/chunithm 前缀按中二执行（D3），双态一致
+    （C3 起带成绩染色——绑定解析经 resolve_query_binding_game）。"""
     level, page_raw = groups
     page = parse_page(page_raw)
     if level is None:
         await UniMessage.text(chu_table.USAGE).finish(at_sender=True)
-    await chu_table.chunithm_ds_table(level, page)
+    binding, profile = await resolve_query_binding_game(
+        session, event, GAME_CHUNITHM, unbound_hint="对方尚未绑定中二查分器，无法代查"
+    )
+    await chu_table.chunithm_ds_table(level, page, binding, profile)
 
 
 @chu_score_list_cmd.handle()
@@ -141,10 +150,19 @@ async def _(
     await chu_table.chunithm_score_list(conds, page, binding, profile)
 
 
+def _parse_chu_cond(cond_text: str):
+    """中二表格条件解析（中文尾缀语境：裸数字/裸小数即条件）；静默口径与
+    条件50一致（None = 零条件/纯数字外闲聊）。"""
+    return chu_combo.parse_chu_combo(
+        strip_at_segments(cond_text).strip(), numeric_level=True
+    )
+
+
 @progress_cmd.handle()
 @handle_errors("生成表格失败", except_with_message=(UserScoreError,))
 async def _(
     bot: Bot,
+    event: Event | None = None,
     binding: UserBinding = SessionQueryBinding(),
     groups: tuple = RegexGroup(),
     session: Session = UniSession(),
@@ -160,11 +178,30 @@ async def _(
 
     cond_text, category, suffix, page_raw = groups
     page = parse_page(page_raw)
-    # 复用指令按当前游戏分派（D3/D5）：中二态仅定数表分支可用（文本版
-    # 曲库表，C3 接成绩染色），完成表/进度/牌子为成绩域 C2/C3 前静默
+    # 复用指令按当前游戏分派（D3/D5）：中二态定数表（C3 成绩染色）/完成表/
+    # 版本进度；牌子为舞萌语义中二静默（牌子组合回认仅舞萌分支）
     if await resolve_session_game(session, None) == GAME_CHUNITHM:
+        binding, profile = await resolve_query_binding_game(
+            session,
+            event,
+            GAME_CHUNITHM,
+            unbound_hint="对方尚未绑定中二查分器，无法代查",
+        )
         if suffix == "定数表":
-            await chu_table.chunithm_ds_table(cond_text, page)
+            await chu_table.chunithm_ds_table(cond_text, page, binding, profile)
+        elif suffix == "完成表":
+            conds = _parse_chu_cond(cond_text)
+            if conds is not None:
+                await chu_table.chunithm_sheet(conds, page, binding, profile)
+        elif suffix == "进度":
+            clean = strip_at_segments(cond_text).strip()
+            conds = (
+                []  # 「版本进度/全进度」= 全库分区
+                if clean in ("版本", "全", "chu", "chunithm")
+                else _parse_chu_cond(cond_text)
+            )
+            if conds is not None:
+                await chu_table.chunithm_progress(conds, binding, profile)
         return
     await ensure_designer_rules()
 
@@ -330,8 +367,8 @@ help_registry.declare(
             capability=Capability.SCORES_ALL,
             brief="条件化进度/完成表/定数表（@某人=代查）",
             detail=(
-                "格式：<条件串>进度|完成表|定数表 [页]，条件同条件50"
-                "（辉/东方/中二/音击/13级/紫谱/fc…）。\n"
+                "格式：<条件串>进度|完成表|定数表 [页]，条件同条件50。\n"
+                "【舞萌】条件同舞萌条件50（辉/东方/13级/紫谱/fc…）；"
                 "进度可加类别：已完成|未完成|未游玩（如 13fc进度 2、"
                 "东方未完成进度），无达标条件按达成率 ≥80% 盖章；\n"
                 "完成表同款盖章（如 13fc完成表、东方完成表；"
@@ -341,7 +378,11 @@ help_registry.declare(
                 "牌组合（真极完成表/樱极进度/舞舞进度等）走牌子专用渲染"
                 "（牌种按各代真实牌表校验，如真代无极将、霸仅者），"
                 "达成条件见「牌子条件」；日服领先牌（丸/回，及占位字「未」"
-                "指日服现行版本）国服可查完成表预览、不计达成标志。"
+                "指日服现行版本）国服可查完成表预览、不计达成标志。\n"
+                "【中二】条件同中二条件50（sun/新曲/紫/sss+…，标级裸数字即"
+                "条件）：完成表全量清单 + 天地/绝/勇/hard/clear/rank 盖章；"
+                "版本进度 = CN 批次分区（版本进度/全进度 = 全库）；"
+                "定数表行尾附成绩染色。"
             ),
         ),
         CommandSpec(
@@ -377,8 +418,9 @@ help_registry.declare(
             brief="中二标级定数表（文本版，仅曲库不依赖成绩）",
             detail=(
                 "格式：chu <标级>定数表 [页]（如 chu 14定数表 / chu 13+定数表 2）\n"
-                "中二曲库 EXPERT/MASTER/ULTIMA 谱面按标级过滤、定数降序；\n"
-                "中二态下直接发送「<标级>定数表」同效；成绩染色随 C3 接入。"
+                "中二曲库 EXPERT/MASTER/ULTIMA 谱面按标级过滤、定数降序，"
+                "行尾附个人成绩染色（达成标/CLEAR 徽章汉字）；\n"
+                "中二态下直接发送「<标级>定数表」同效。"
             ),
             example="chu 14定数表 / chu 13+定数表 2",
         ),

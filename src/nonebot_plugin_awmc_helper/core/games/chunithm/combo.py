@@ -885,8 +885,14 @@ def _assemble(tokens: "list[Token]") -> "list[ChuCond] | None":
     return deduped or None
 
 
-def parse_chu_combo(text: str) -> "list[ChuCond] | None":
+def parse_chu_combo(
+    text: str, *, numeric_level: bool = False
+) -> "list[ChuCond] | None":
     """条件串 → 条件表 / None（零条件或含未识别汉字——静默不回话）。
+
+    ``numeric_level``：中文尾缀语境（完成表/进度等，尾缀本身排除纯数字
+    闲聊）下裸数字（13/13+）解析为标级、裸小数（14.5）解析为定数——
+    对齐舞萌 ``parse_combo`` 同名口径（数字尾缀 50 语境默认 False）。
 
     中二词表无舞萌式歧义字（紫在侧即难度、无白无宴版本二义），四态收敛为
     两态：出图 / 静默（§6.20 误触发防护继承舞萌：整串锚定 + 纯数字整串
@@ -897,7 +903,16 @@ def parse_chu_combo(text: str) -> "list[ChuCond] | None":
     if not text:
         return None
     if _PURE_NUMBER.fullmatch(text):
-        return None
+        # 纯数字整串：50 尾缀语境一律静默（「1350」不是查询）；中文尾缀
+        # 语境（完成表/进度等，numeric_level=True）排除纯数字闲聊后裸数字
+        # 即条件——标级域 1–16 外（「2024」类年份）静默
+        if not numeric_level:
+            return None
+        if "." in text:
+            return [_ds_cond(float(text.rstrip("+")))]
+        if not 1 <= int(text.rstrip("+")) <= 16:
+            return None
+        return [_level_cond(text)]
     tokens = tokenize(text)
     covered = [False] * len(text)
     for t in tokens:
@@ -972,6 +987,56 @@ def _version_map_of(
     return ver_map
 
 
+def _walk_charts(
+    conds: "list[ChuCond]",
+    rows: "list[ChuSongData]",
+    has_we: bool,
+    chart_groups: "dict[ChuCondType, list[ChuCond]]",
+) -> "list[tuple[ChuSongData, ChuChartData]]":
+    """CN 视图表集上游走命中谱面（同型 OR/跨型 AND + WE 口径）；键集过滤
+    （filter_chu_scores）与谱面集枚举（chart_chu_entries）共用单源。"""
+    out: "list[tuple[ChuSongData, ChuChartData]]" = []
+    for row in rows:
+        if not row.is_cn:
+            continue
+        for chart in row.charts:
+            if chart.version_cn is None:
+                continue  # CN 视图表集（otoge 先发谱面不混入）
+            if chart.is_we != has_we:
+                continue  # WE 默认排除 / we 条件在场 = 仅 WE
+            if all(
+                any(c.chart(row, chart) for c in group if c.chart)
+                for group in chart_groups.values()
+            ):
+                out.append((row, chart))
+    return out
+
+
+def chart_chu_entries(
+    conds: "list[ChuCond]",
+    rows: "list[ChuSongData]",
+) -> "list[tuple[ChuSongData, ChuChartData]] | ChuComboEmpty":
+    """条件 → 谱面集（完成表/进度消费；不收缩不选代表，全量命中）。
+
+    ``conds`` 为空 → CN 视图全库谱面（WE 默认排除）；谱面集空 →
+    :class:`ChuComboEmpty`（可点破矛盾同 :func:`filter_chu_scores`）。
+    """
+    chart_groups = _group_by_type(conds, "chart")
+    has_we = any(c.ctype is ChuCondType.WE for c in conds)
+    if not chart_groups:
+        return [
+            (row, chart)
+            for row in rows
+            if row.is_cn
+            for chart in row.charts
+            if chart.version_cn is not None and chart.is_we == has_we
+        ]
+    entries = _walk_charts(conds, rows, has_we, chart_groups)
+    if not entries:
+        return ChuComboEmpty(_empty_message(conds))
+    return entries
+
+
 def filter_chu_scores(
     conds: "list[ChuCond]",
     rows: "list[ChuSongData]",
@@ -991,21 +1056,11 @@ def filter_chu_scores(
     keys: "set[tuple[int, int]] | None" = None
     if chart_groups:
         keys = set()
-        for row in rows:
-            if not row.is_cn:
-                continue
-            for chart in row.charts:
-                if chart.version_cn is None:
-                    continue  # CN 视图表集（otoge 先发谱面不混入）
-                if chart.is_we != has_we:
-                    continue  # WE 默认排除 / we 条件在场 = 仅 WE
-                if all(
-                    any(c.chart(row, chart) for c in group if c.chart)
-                    for group in chart_groups.values()
-                ):
-                    keys.add(_chart_key(row, chart))
-                    if chart.is_we:
-                        keys.add((row.id, chart.difficulty.value))
+        for row, chart in _walk_charts(conds, rows, has_we, chart_groups):
+            keys.add(_chart_key(row, chart))
+            if chart.is_we:
+                # WE 宿主 id 双注册（成绩 id 的 WE 语义以落雪下发为准）
+                keys.add((row.id, chart.difficulty.value))
         if not keys:
             return ChuComboEmpty(_empty_message(conds))
 
