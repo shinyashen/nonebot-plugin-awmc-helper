@@ -40,3 +40,21 @@ def cn_rows_of(catalog: "dict[int, ChuSongData]") -> "list[ChuSongData]":
     """CN 视图曲行（run_chu_combo / filter_chu_scores 消费口径：is_cn 行
     全量，含 WE 挂宿主行——WE 键在执行器内按 we_id/宿主双注册）。"""
     return [r for r in catalog.values() if r.is_cn]
+
+
+_ZH_HEADS = ("中二节奏", "中二")
+
+
+def strip_chu_cond_head(text: str) -> str:
+    """条件串剥「中二/中二节奏」头（Q70 字面语义分派覆盖条件面）。
+
+    仅**中二态分支**调用——舞萌态保留「中二」类别 combo 语义（D13/C1
+    边界：registry.GAME_PREFIX_HEADS 的「中二」头在 matcher 层不剥，正因
+    舞萌侧是既有条件词）；与 :func:`core.games.registry.strip_game_prefix`
+    不同：余部可为空（「中二成绩列表」剥头后为空 → 调用方按全量/静默口径
+    自行收口）。中二侧词表无「中二」条件词（那是舞萌 genre_sub），剥离
+    无误伤。"""
+    for head in _ZH_HEADS:
+        if text.startswith(head):
+            return text[len(head) :].lstrip()
+    return text

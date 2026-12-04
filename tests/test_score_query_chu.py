@@ -491,6 +491,26 @@ async def test_chu_combo50_split_and_flat(app: App, chu_env):
     assert chu_env[-1]["flat"] is True
     assert chu_env[-1]["n"] == 1  # 键集只含 2816 谱面（24000 当前批次）
 
+    # 3) 「中二新曲50」剥「中二」头同口径（Q70 条件面覆盖，2026-12-04 修复）
+    with respx.mock(assert_all_called=True) as m:
+        _mock_scores_apis(m)
+        async with app.test_matcher(score_query.chu_combo50) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=40001, message=Message("中二新曲50")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 40001)
+            ctx.should_call_send(ev, _img_reply(40001), result=None, bot=bot)
+            ctx.should_finished()
+
+    assert chu_env[-1]["kind"] == "combo"
+    assert chu_env[-1]["title"] == "新曲"
+    assert chu_env[-1]["flat"] is True
+    assert chu_env[-1]["n"] == 1
+
 
 @pytest.mark.asyncio
 async def test_chu_combo50_guards(app: App, chu_env):

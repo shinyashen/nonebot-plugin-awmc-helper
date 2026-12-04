@@ -78,7 +78,11 @@ from ...core.sources import (
 from ...core.net_score import net_best50_card
 from ...core.render.chu import b50 as chu_b50_render
 from ...core.render.chu import score_info as chu_score_info
-from ...core.chunithm_score import cn_rows_of, prepare_chu_combo_env
+from ...core.chunithm_score import (
+    cn_rows_of,
+    strip_chu_cond_head,
+    prepare_chu_combo_env,
+)
 from ...core.chunithm_songs import CHU_DIFF_DISPLAY, chu_song_service
 from ...core.games.chunithm import combo as chu_combo
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
@@ -808,7 +812,9 @@ async def _(
     发起人已由 CHU_GATE 定为中二态，目标只读不建行）。
     """
     await prepare_chu_combo_env()  # 谱师词表 + 音击侧别集注入（幂等，core 单源）
-    cond_text = strip_at_segments(groups[0]).strip()
+    # 中二态「中二东方50」字面语义（Q70）：剥「中二/中二节奏」头（舞萌态
+    # 的「中二50」由 MAI_GATE combo50 承接，不经本 matcher）
+    cond_text = strip_chu_cond_head(strip_at_segments(groups[0])).strip()
     parsed = chu_combo.parse_chu_combo(cond_text)
     if parsed is None:
         return

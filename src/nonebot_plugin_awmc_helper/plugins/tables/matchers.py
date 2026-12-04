@@ -47,7 +47,7 @@ from ...core.binding import (
 )
 from ...core.sources import Capability
 from ...core.render.tools import text_image_bytes
-from ...core.chunithm_score import prepare_chu_combo_env
+from ...core.chunithm_score import strip_chu_cond_head, prepare_chu_combo_env
 from ...core.games.chunithm import combo as chu_combo
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 from ...core.games.registry import (
@@ -136,8 +136,8 @@ async def _(
     回话）；@代查经 resolve_query_binding_game（D11）。"""
     cond_text, page_raw = groups
     page = parse_page(page_raw)
-    clean = cond_text.strip()
-    if clean in ("chu", "chunithm"):  # 穿透形态 = 全量列表
+    clean = strip_chu_cond_head(cond_text).strip()
+    if clean in ("", "chu", "chunithm"):  # 「chu/中二 成绩列表」穿透 = 全量
         conds = []
     else:
         await prepare_chu_combo_env()
@@ -181,6 +181,9 @@ async def _(
     # 复用指令按当前游戏分派（D3/D5）：中二态定数表（C3 成绩染色）/完成表/
     # 版本进度；牌子为舞萌语义中二静默（牌子组合回认仅舞萌分支）
     if await resolve_session_game(session, None) == GAME_CHUNITHM:
+        # 中二态「中二15定数表」字面语义（Q70 分派原则覆盖条件面）：剥
+        # 「中二/中二节奏」头按中二执行；舞萌态保留类别 combo 语义（D13）
+        chu_text = strip_chu_cond_head(cond_text)
         binding, profile = await resolve_query_binding_game(
             session,
             event,
@@ -188,17 +191,17 @@ async def _(
             unbound_hint="对方尚未绑定中二查分器，无法代查",
         )
         if suffix == "定数表":
-            await chu_table.chunithm_ds_table(cond_text, page, binding, profile)
+            await chu_table.chunithm_ds_table(chu_text, page, binding, profile)
         elif suffix == "完成表":
-            conds = _parse_chu_cond(cond_text)
+            conds = _parse_chu_cond(chu_text)
             if conds is not None:
                 await chu_table.chunithm_sheet(conds, page, binding, profile)
         elif suffix == "进度":
-            clean = strip_at_segments(cond_text).strip()
+            clean = strip_at_segments(chu_text).strip()
             conds = (
-                []  # 「版本进度/全进度」= 全库分区
-                if clean in ("版本", "全", "chu", "chunithm")
-                else _parse_chu_cond(cond_text)
+                []  # 「版本进度/全进度/中二进度」= 全库分区
+                if clean in ("", "版本", "全", "chu", "chunithm")
+                else _parse_chu_cond(chu_text)
             )
             if conds is not None:
                 await chu_table.chunithm_progress(conds, binding, profile)

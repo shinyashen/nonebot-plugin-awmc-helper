@@ -1957,3 +1957,37 @@ async def test_chu_sheet_and_version_progress(app: App, chu_env):
         "CHUNITHM LUMINOUS PLUS（22500）1/1（100.0%）\n"
         "CHUNITHM（10000）0/1（0.0%）",
     )
+
+
+@pytest.mark.asyncio
+async def test_chu_zhonger_head_strip_tables(app: App, chu_env):
+    """中二态「中二<标级>定数表 / 中二<标级>完成表」剥「中二」头按中二执行
+    （Q70 分派原则覆盖条件面，2026-12-04 真机缺口修复——此前静默吞消息）；
+    舞萌态语义零改动（D13，由 maimai 分支承接）。"""
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "中二13定数表",
+        "中二 标级 13 定数表（3 谱面，按定数降序）\n"
+        "13.3｜2605｜優勝Princess♡｜MASTER｜未游玩\n"
+        "13.2｜2816｜RE Aoharu｜MASTER｜未游玩\n"
+        "13.1｜6｜Reach For The Stars｜MASTER｜未游玩",
+    )
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuClearType
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuScore
+
+    chu_env[(2605, 3)] = ChuScore(
+        id=2605, level_index=3, score=1009100, clear=ChuClearType.ABSOLUTE
+    )
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "中二节奏13完成表",
+        "中二 完成表（13级）：1/3（33.3%）\n"
+        "MASTER 13｜6｜Reach For The Stars｜未游玩\n"
+        "MASTER 13｜2605｜優勝Princess♡｜绝\n"
+        "MASTER 13｜2816｜RE Aoharu｜未游玩",
+    )
