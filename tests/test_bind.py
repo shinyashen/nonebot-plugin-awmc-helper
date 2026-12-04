@@ -891,9 +891,10 @@ async def test_lxns_bind_syncs_chunithm_profile(app: App, db, monkeypatch):
             "已绑定落雪个人 Token（仅存于本机数据库）",
             user_id=22334455,
         )
-    assert await binding_service.get_profile(
-        "OneBot V11", "22334455", GAME_CHUNITHM
-    ) is not None  # best-effort 同步已建档，仅好友码未落
+    assert (
+        await binding_service.get_profile("OneBot V11", "22334455", GAME_CHUNITHM)
+        is not None
+    )  # best-effort 同步已建档，仅好友码未落
 
 
 @pytest.mark.asyncio
