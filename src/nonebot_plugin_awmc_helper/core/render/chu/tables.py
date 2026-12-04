@@ -393,6 +393,18 @@ def _render_cell(
         anchor="mm",
     )
     td.text((62.5 * S, 7.5 * S), song_id, font=f_num(10 * S), fill=WHITE, anchor="mm")
+    if ds_text:
+        # 左上定数小标（与右上耳标对称位、同规格）
+        td.text(
+            (22.5 * S + 1, 7.5 * S + 1),
+            ds_text,
+            font=f_num(10 * S),
+            fill=shadow,
+            anchor="mm",
+        )
+        td.text(
+            (22.5 * S, 7.5 * S), ds_text, font=f_num(10 * S), fill=WHITE, anchor="mm"
+        )
     return Image.alpha_composite(im, tl.resize((s, s), Image.Resampling.LANCZOS))
 
 
@@ -900,10 +912,13 @@ __all__ = [
 # design.png 页脚署名；进度未游玩段用 border 封面网格）
 # ---------------------------------------------------------------------------
 
-_CARD_W, _CARD_H = 264, 109
-_CARD_STEP_X, _CARD_STEP_Y = 272, 114
+_CARD_STEP_X, _CARD_STEP_Y = 276, 114
+"""行卡网格（舞萌 table_layout.SCORE_ROW_COL_STEP/GAP：276/114 步进）。"""
+
+_CARD_START_X = 16
 _CARD_COLS = 5
-_SECTION_HEAD = 118
+_SECTION_HEAD = 140
+"""段头高（舞萌 draw_score_list：段头条 y+20、行卡自 y+140 起）。"""
 
 
 def _card_section_height(n: int) -> int:
@@ -916,20 +931,22 @@ def render_card_sections(
     *,
     title: str,
     footer: str,
-    prelude: "int" = 0,
     service: "str | None" = None,
     theme: str = kit.DEFAULT_CHU_THEME,
 ) -> Image.Image:
-    """行卡分段页：``sections`` = [(段头文案, 行卡 dict 列表)]。
+    """行卡分段页（舞萌 ``draw_score_list`` 逐项同构）：
 
-    行卡 dict 直传 ``b50.render_score_card``（diff_key/jacket/song_id/title/
-    score_str/ds_str/ra_str/rank/fc）。``prelude``：段前额外高度（进度页的
-    未游玩封面网格预留在段后，见 render_progress_sections）。
+    - 段头：C5 ``title_lengthen.png``（450×100）**1:1** 贴 (475, y+20)，
+      文案 f_title 28 居中 (700, y+67)；行卡自 y+140 起；
+    - 行卡网格：``SCORE_ROW_START_X=16`` / ``COL_STEP=276`` / ``GAP=114``
+      （舞萌 table_layout 同源）5 列 × N 行 = 20/段；
+    - 页脚：C5 ``design.png``（1000×90）**1:1** (200, height−153) + 文案
+      f_title 25 (700, height−110) + 署名 f_title 25 (700, height−35) 描边 2。
     """
     from .b50 import render_score_card
 
-    total_h = prelude + sum(_card_section_height(len(rows)) for _, rows in sections)
-    height = 160 + total_h + 150
+    content_end = 160 + sum(_card_section_height(len(r)) for _, r in sections)
+    height = content_end + 180  # design.png 贴 height-153，须留出其下 90 高
     im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
     draw_ss_text(
         im,
@@ -944,52 +961,31 @@ def render_card_sections(
     )
     cards_bg = {dk: theme_img(f"b50_score_{dk}.png", theme) for dk in kit.DIFF_KEYS_5}
     cards_bg["worlds_end"] = theme_img("b50_score_worlds_end.png", theme)
-    y = 160 + prelude
+    bar = theme_img("title_lengthen.png", theme)  # C5 450×100 1:1，勿缩放
+    y = 160
     for head, rows in sections:
-        bar = theme_img("title_lengthen.png", theme)
-        bar = bar.resize((500, 76), Image.Resampling.LANCZOS)
-        im.alpha_composite(bar, (450, y + 18))
-        draw_ss_text(
-            im,
-            (700, y + 56),
-            head,
-            f_title,
-            24,
-            WHITE,
-            anchor="mm",
-            stroke_width=3,
-            stroke_fill=kit.TITLE_STROKE,
-        )
+        im.alpha_composite(bar, (475, y + 20))
+        draw_ss_text(im, (700, y + 67), head, f_title, 28, DARK_TEXT, anchor="mm")
         for i, item in enumerate(rows):
             r, c = divmod(i, _CARD_COLS)
             card = render_score_card(cards_bg[item["diff_key"]], idx_num=0, **item)
             im.alpha_composite(
-                card, (24 + c * _CARD_STEP_X, y + _SECTION_HEAD + r * _CARD_STEP_Y)
+                card,
+                (
+                    _CARD_START_X + c * _CARD_STEP_X,
+                    y + _SECTION_HEAD + r * _CARD_STEP_Y,
+                ),
             )
         y += _card_section_height(len(rows))
-    des = theme_img_optional("design.png", theme)
-    if des is not None:
-        im.alpha_composite(
-            des.resize((920, 68), Image.Resampling.LANCZOS), (240, height - 148)
-        )
+    im.alpha_composite(theme_img("design.png", theme), (200, height - 153))
+    draw_ss_text(im, (700, height - 110), footer, f_title, 25, DARK_TEXT, anchor="mm")
     draw_ss_text(
         im,
-        (700, height - 108),
-        footer,
-        f_title,
-        22,
-        WHITE,
-        anchor="mm",
-        stroke_width=3,
-        stroke_fill=kit.TITLE_STROKE,
-    )
-    draw_ss_text(
-        im,
-        (700, height - 40),
+        (700, height - 35),
         chu_credit_text(service),
-        f_main,
-        16,
-        TEXT_MINT,
+        f_title,
+        25,
+        DARK_TEXT,
         anchor="mm",
         stroke_width=2,
         stroke_fill=WHITE,
@@ -1007,19 +1003,21 @@ def render_progress_sections(
     service: "str | None" = None,
     theme: str = kit.DEFAULT_CHU_THEME,
 ) -> Image.Image:
-    """进度三段总览（舞萌 ``draw_plan`` 同构）：已完成/未完成 = 行卡段，
-    未游玩 = border 封面网格段；页脚汇总剩余数。"""
+    """进度三段总览（舞萌 ``draw_plan`` 逐项同构）：
+
+    - 段头：``_section_title`` 同构——C5 ``title_lengthen`` 1:1 贴
+      (475, y−47)、文案 f_title 25 居中 (700, y)；行卡自 y+63 起；
+    - 已完成/未完成 = C1 行卡段（5 列 276/114 网格）；
+    - 未游玩 = ``_while_pic`` 同构封面小卡：20 列 × 步距 65、起点 x=55，
+      曲绘 55×55、难度框外扩 4px（border_* 缩 63）、id 小字 (x+36, y+3)；
+    - 页脚：design.png 1:1 + 剩余数文案 + 署名（舞萌 _footer 坐标）。
+    """
     from .b50 import render_score_card
 
     comp, unf = completed[:30], unfinished[:30]
-    n_rows = (-(-len(notplayed) // _COLS)) if notplayed else 0
-    grid_h = 96 + n_rows * _GRID_STEP_Y
-    sections = [
-        (f"已完成谱面「{len(completed)}」个", comp),
-        (f"未完成谱面「{len(unfinished)}」个", unf),
-    ]
-    prelude = 0
-    height = 160 + sum(_card_section_height(len(r)) for _, r in sections) + grid_h + 150
+    n_rows = (-(-len(notplayed) // 20)) if notplayed else 0
+    grid_h = 63 + n_rows * 65 + 20
+    height = 160 + sum(_card_section_height(len(r)) for r in (comp, unf)) + grid_h + 160
     im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
     draw_ss_text(
         im,
@@ -1034,86 +1032,120 @@ def render_progress_sections(
     )
     cards_bg = {dk: theme_img(f"b50_score_{dk}.png", theme) for dk in kit.DIFF_KEYS_5}
     cards_bg["worlds_end"] = theme_img("b50_score_worlds_end.png", theme)
-    y = 160 + prelude
-    for head, rows in sections:
-        bar = theme_img("title_lengthen.png", theme).resize(
-            (500, 76), Image.Resampling.LANCZOS
-        )
-        im.alpha_composite(bar, (450, y + 18))
-        draw_ss_text(
-            im,
-            (700, y + 56),
-            head,
-            f_title,
-            24,
-            WHITE,
-            anchor="mm",
-            stroke_width=3,
-            stroke_fill=kit.TITLE_STROKE,
-        )
+    bar = theme_img("title_lengthen.png", theme)
+
+    def _section(y: int, text: str) -> None:
+        im.alpha_composite(bar, (475, y - 47))
+        draw_ss_text(im, (700, y), text, f_title, 25, DARK_TEXT, anchor="mm")
+
+    y = 77
+    for head, rows in (
+        (f"已完成谱面「{len(completed)}」个", comp),
+        (f"未完成谱面「{len(unfinished)}」个", unf),
+    ):
+        _section(y, head)
         for i, item in enumerate(rows):
             r, c = divmod(i, _CARD_COLS)
             card = render_score_card(cards_bg[item["diff_key"]], idx_num=0, **item)
             im.alpha_composite(
-                card, (24 + c * _CARD_STEP_X, y + _SECTION_HEAD + r * _CARD_STEP_Y)
+                card,
+                (_CARD_START_X + c * _CARD_STEP_X, y + 63 + r * _CARD_STEP_Y),
             )
         y += _card_section_height(len(rows))
-    # 未游玩段：封面网格（border_* 85×85）
-    bar = theme_img("title_lengthen.png", theme).resize(
-        (500, 76), Image.Resampling.LANCZOS
-    )
-    im.alpha_composite(bar, (450, y + 18))
-    draw_ss_text(
-        im,
-        (700, y + 56),
-        f"未游玩谱面「{len(notplayed)}」个",
-        f_title,
-        24,
-        WHITE,
-        anchor="mm",
-        stroke_width=3,
-        stroke_fill=kit.TITLE_STROKE,
-    )
+    _section(y, f"未游玩谱面「{len(notplayed)}」个")
     for i, cell in enumerate(notplayed):
-        r, c = divmod(i, _COLS)
-        x = _START_X + c * _GRID_STEP_X
-        yy = y + 96 + r * _GRID_STEP_Y
+        r, c = divmod(i, 20)
+        x = 55 + c * 65
+        yy = y + 63 + r * 65
         cover = chu_assets.jacket_image(cell["song_id"], theme=theme)
+        im.alpha_composite(cover.resize((55, 55), Image.Resampling.LANCZOS), (x, yy))
         border = theme_img(f"border_{cell['diff_key']}.png", theme)
-        im.alpha_composite(
-            _render_cell(
-                border,
-                diff_key=cell["diff_key"],
-                jacket=cover,
-                song_id=str(cell["song_id"]),
-                mode="plain",
-            ),
-            (x, yy),
+        b = border.resize((63, 63), Image.Resampling.LANCZOS)
+        im.alpha_composite(b, (x - 4, yy - 4))
+        draw_ss_text(
+            im,
+            (x + 36, yy + 3),
+            str(cell["song_id"]),
+            f_num,
+            12,
+            _diff_accent(cell["diff_key"]),
+            anchor="mm",
         )
-    des = theme_img_optional("design.png", theme)
-    if des is not None:
-        im.alpha_composite(
-            des.resize((920, 68), Image.Resampling.LANCZOS), (240, height - 148)
-        )
+    im.alpha_composite(theme_img("design.png", theme), (200, height - 153))
     remaining = len(unfinished) + len(notplayed)
     draw_ss_text(
         im,
-        (700, height - 108),
+        (700, height - 110),
         f"剩余「{remaining}」个谱面未完成「{goal}」",
         f_title,
-        22,
-        WHITE,
+        25,
+        DARK_TEXT,
         anchor="mm",
-        stroke_width=3,
-        stroke_fill=kit.TITLE_STROKE,
     )
     draw_ss_text(
         im,
-        (700, height - 40),
+        (700, height - 35),
         chu_credit_text(service),
-        f_main,
-        16,
-        TEXT_MINT,
+        f_title,
+        25,
+        DARK_TEXT,
+        anchor="mm",
+        stroke_width=2,
+        stroke_fill=WHITE,
+    )
+    return im
+
+
+def render_rise_sections(
+    old_cards: "list[dict]",
+    new_cards: "list[dict]",
+    *,
+    footer: str,
+    service: "str | None" = None,
+    theme: str = kit.DEFAULT_CHU_THEME,
+) -> Image.Image:
+    """推分推荐（舞萌 ``draw_rise`` 同构：旧/新两栏各 5 行）：
+
+    - 栏头：C5 ``title.png``（341×100）缩至 273×80 贴 (314,30)/(814,30)，
+      文案 f_title 18 居中 (450,68)/(950,68)——与舞萌 ``draw_rise`` 逐值一致；
+    - 行卡：C1 行卡自 (200,120)/(700,120) 起、步距 140；
+    - 页脚：免责文案 f_title 25 (700,height−84) + 署名 f_title 18
+      (700,height−36) 描边 2。
+    """
+    from .b50 import render_score_card
+
+    content_end = 120 + max(len(old_cards), len(new_cards)) * 140
+    height = content_end + 160
+    im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
+    # 无居中大标题（舞萌 draw_rise 契约：仅两栏 title.png 栏头）
+    cards_bg = {dk: theme_img(f"b50_score_{dk}.png", theme) for dk in kit.DIFF_KEYS_5}
+    cards_bg["worlds_end"] = theme_img("b50_score_worlds_end.png", theme)
+    cap = theme_img("title.png", theme).resize((273, 80), Image.Resampling.LANCZOS)
+    for base_x, cap_x, cap_cx, label, cards in (
+        (200, 314, 450, "旧版本谱面推荐", old_cards),
+        (700, 814, 950, "新版本谱面推荐", new_cards),
+    ):
+        im.alpha_composite(cap, (cap_x, 30))
+        draw_ss_text(im, (cap_cx, 68), label, f_title, 18, DARK_TEXT, anchor="mm")
+        for i, item in enumerate(cards[:5]):
+            card = render_score_card(cards_bg[item["diff_key"]], idx_num=0, **item)
+            im.alpha_composite(card, (base_x, 120 + i * 140))
+    draw_ss_text(
+        im,
+        (700, height - 84),
+        "「谱面推荐不使用任何算法，仅供参考」",
+        f_title,
+        25,
+        DARK_TEXT,
+        anchor="mm",
+    )
+    draw_ss_text(
+        im,
+        (700, height - 36),
+        chu_credit_text(service),
+        f_title,
+        18,
+        DARK_TEXT,
         anchor="mm",
         stroke_width=2,
         stroke_fill=WHITE,

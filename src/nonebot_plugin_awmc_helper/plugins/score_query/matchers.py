@@ -781,14 +781,15 @@ async def _(
         await UniMessage.text(
             " 没有可推分的谱面（SSS+ 及以上无边际，BAS/ADV 无定数不入候选）"
         ).finish(at_sender=True)
-    # 行卡分段形态（舞萌 draw_rise/score_list 同构：C1 行卡 + title_lengthen 段头）
+    # 双栏推荐（舞萌 draw_rise 同构：旧/新版本各 5 行；title.png 栏头）
     from ...core.render.chu import assets as chu_assets
     from ...core.render.chu import tables as chu_tables_render
     from ...core.render.tools import image_to_bytes
+    from ...core.games.chunithm.combo import CN_CURRENT_VERSION
     from ...core.games.chunithm.enums import rank_of_score
 
-    cards = [
-        {
+    def _card_of(it) -> dict:
+        return {
             "diff_key": it.chart.difficulty.name.lower(),
             "jacket": chu_assets.jacket_image(it.row.id),
             "song_id": str(it.row.id),
@@ -799,12 +800,19 @@ async def _(
             "rank": rank_of_score(it.score),
             "fc": None,
         }
-        for it in items
+
+    old_cards = [
+        _card_of(it) for it in items if it.chart.version_cn != CN_CURRENT_VERSION
     ]
-    png = chu_tables_render.render_card_sections(
-        [("推分推荐（边际 rating 增益）", cards)],
-        title="中二 推分推荐",
-        footer=f"Top {len(cards)} · 增益 = 定数 + 2.15 − 当前 rating",
+    new_cards = [
+        _card_of(it) for it in items if it.chart.version_cn == CN_CURRENT_VERSION
+    ]
+    png = chu_tables_render.render_rise_sections(
+        old_cards,
+        new_cards,
+        footer=f"B30 {len(old_cards)} 条 · N20 {len(new_cards)} 条 · "
+        f"增益 = 定数 + 2.15 − 当前 rating",
+        service=profile.service,
         theme=profile.theme or DEFAULT_CHU_THEME,
     )
     raw = image_to_bytes(png.convert("RGB"))

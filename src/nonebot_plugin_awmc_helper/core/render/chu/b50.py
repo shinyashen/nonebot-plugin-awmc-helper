@@ -32,6 +32,7 @@ from .kit import (
     DEFAULT_CHU_THEME,
     f_num,
     f_main,
+    f_title,
     theme_img,
     ink_x_shift,
     truncate_px,
@@ -688,7 +689,7 @@ def build_player_card(
     if trophy_text:
         tr_layer = Image.new("RGBA", (426 * S, 50 * S), (0, 0, 0, 0))
         trd = ImageDraw.Draw(tr_layer)
-        f_tr = f_main(17 * S)
+        f_tr = (f_main if trophy_text.isascii() else f_title)(17 * S)
         tr_show = truncate_px(trophy_text, f_tr, 370 * S)
         trd.text(
             (213 * S, 25 * S), tr_show, font=f_tr, fill=(32, 36, 52, 255), anchor="mm"
@@ -852,7 +853,7 @@ def draw_center_rating_panel(
     td.text(
         (20 * S, 60 * S),
         sub_left_line,
-        font=f_main(12 * S),
+        font=(f_main if sub_left_line.isascii() else f_title)(12 * S),
         fill=GRAY_TEXT,
         anchor="lm",
     )
@@ -1427,7 +1428,7 @@ async def chu_combo_bytes(
         raw_scores = [s.score for s in result.old_scores]
         rating_avg = sum(ratings) / len(ratings) if ratings else 0.0
         score_avg = sum(raw_scores) / len(raw_scores) if raw_scores else 0.0
-        rating_note = f"{max(ratings):.2f} - {min(ratings):.2f}" if ratings else "0/50"
+        rating_note = f"{len(ratings)} Charts"
         score_note = f"{len(result.old_scores)} Charts"
         img = draw_b50_flat_page(
             player_card=player_card,
@@ -1444,8 +1445,12 @@ async def chu_combo_bytes(
             theme=theme,
         )
     else:
-        b30_avg, b30_note = _pool_stats(result.old_scores, 30)
-        n20_avg, n20_note = _pool_stats(result.new_scores, 20)
+        old_ratings = [float(s.rating or 0.0) for s in result.old_scores]
+        new_ratings = [float(s.rating or 0.0) for s in result.new_scores]
+        b30_avg = sum(old_ratings) / len(old_ratings) if old_ratings else 0.0
+        n20_avg = sum(new_ratings) / len(new_ratings) if new_ratings else 0.0
+        b30_note = f"{len(old_ratings)} Charts"
+        n20_note = f"{len(new_ratings)} Charts"
         img = draw_b50_page(
             player_card=player_card,
             total_rating=result.total_rating,

@@ -768,6 +768,11 @@ async def test_chu_recommend(app: App, chu_env, monkeypatch):
         "render_card_sections",
         lambda *a, **k: PILImage.new("RGB", (100, 100)),
     )
+    monkeypatch.setattr(
+        chu_tables_render,
+        "render_rise_sections",
+        lambda *a, **k: PILImage.new("RGB", (100, 100)),
+    )
     stub_png = image_to_bytes(PILImage.new("RGB", (100, 100)))
 
     def _stub_img_reply(user_id: int) -> Message:
