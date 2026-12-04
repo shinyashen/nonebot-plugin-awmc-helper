@@ -659,3 +659,279 @@ async def chunithm_progress(
     ]
     text = head + "\n" + "\n".join(lines)
     await UniMessage.text(" " + text).finish(at_sender=True)
+
+
+# ---------------------------------------------------------------------------
+# 版本制霸完成表 / 进度总览（C3 补做：定稿场景②——官方牌页头 + 批次谱面
+# 按所选档盖章；银/将 = 评级字三态，神 = AJ/AJC 圆章；范围 MASTER 及以下）
+# ---------------------------------------------------------------------------
+
+_DIFF_SHORT: "dict[str, str]" = {
+    "BASIC": "BAS",
+    "ADVANCED": "ADV",
+    "EXPERT": "EXP",
+    "MASTER": "MAS",
+}
+"""进度总览难度节标签短码（定稿节标签槽 130px 宽度约束）。"""
+
+
+def _conquest_header_of(query) -> "dict | None":
+    """制霸页头 dict（定稿场景②：牌素材相对路径 / 版本 Logo 代序 / 条件行 /
+    四难度格留待调用方填计数）；官方牌未出（未知代）→ None 走纯文本。"""
+    if query.plate_rel is None:
+        return None
+    return {
+        "plate_rel": query.plate_rel,
+        "logo_nn": query.gen.gen_no if query.gen is not None else None,
+        "cond_text": query.cond_text,
+        "diff_stats": [],
+    }
+
+
+async def chunithm_conquest(
+    query, page: int, binding: UserBinding, profile: UserGameProfile
+) -> None:
+    """中二版本制霸完成表（定稿场景②，舞萌牌单完成表同构）：**每曲一槽**
+    ——排列/分组/盖章代表取 MASTER 槽，格 = base 中性框 + MASTER 达标
+    白罩章（银/将评级字、神 AJ/AJC 圆章）+ 四难度达成点；页头 = 官方牌 +
+    四难度逐谱面计数格。
+
+    曲口径 = 官方 MASTER 及以下四难度（ULTIMA/WE 不参与）；头部达成数 =
+    四难度全达标曲数（官方制霸语义）。批次无曲（国服未实装）点破终止。
+    """
+    from ...core.render.chu import assets as chu_assets
+    from ...core.chunithm_score import cn_rows_of
+    from ...core.games.chunithm import conquest as chu_conquest
+
+    tier_key = query.tier.key
+    catalog = await chu_song_service.ensure_loaded()
+    songs = chu_conquest.conquest_song_entries(cn_rows_of(catalog), query.code)
+    songs.sort(
+        key=lambda rc: (-(rc[1][ChuDifficulty.MASTER].level_value or 0.0), rc[0].id)
+    )
+    if not songs:
+        await UniMessage.text(
+            f" 国服曲库没有 {query.version_display} 批次的谱面，无法统计制霸进度"
+        ).finish(at_sender=True)
+    score_map = await _score_map_of(binding, profile)
+    achieved_songs = 0
+    bucket: "dict[str, list[dict]]" = {}
+    warm: "list[tuple[int, str | None]]" = []
+    for row, charts in songs:
+        master = charts[ChuDifficulty.MASTER]
+        dots = chu_conquest.song_conquest_dots(
+            charts, lambda c: _score_of(score_map, row, c), tier_key
+        )
+        if len(dots) == len(charts) == 4:
+            achieved_songs += 1
+        master_score = _score_of(score_map, row, master)
+        stamp: "dict[str, object]"
+        if master_score is None:
+            stamp = {"mode": "plain", "rank_key": None, "circle_key": None}
+        elif tier_key == "legend":
+            circle = chu_conquest.legend_circle_key(master_score)
+            stamp = (
+                {"mode": "circle_pass", "rank_key": None, "circle_key": circle}
+                if circle
+                else {"mode": "plain", "rank_key": None, "circle_key": None}
+            )
+        else:
+            stamp = {
+                "mode": "rank_pass",
+                "rank_key": _rank_file_of(master_score),
+                "circle_key": None,
+            }
+        bucket.setdefault(master.level or "-", []).append(
+            {
+                "song_id": row.id,
+                "diff_key": "master",
+                "base_frame": True,
+                "dots": dots,
+                **stamp,
+                "ds": master.level_value,
+            }
+        )
+        warm.append((row.id, row.image))
+    head = (
+        f"中二 {query.version_display}{query.tier.char}完成表"
+        f"（{query.tier.label} OF）：{achieved_songs}/{len(songs)}"
+        f"（{achieved_songs / len(songs):.1%}）"
+    )
+
+    # 封面网格：MASTER 标级降序分组（组内 MASTER 定数降序）→ pack → 按页
+    # 渲染 + 定稿场景②页头（四难度格 = 逐谱面计数，官方口径）
+    groups = [
+        (lv, sorted(cells, key=lambda c: (-(c["ds"] or 0.0), c["song_id"])))
+        for lv, cells in sorted(
+            bucket.items(), key=lambda kv: _lv_key(kv[0]), reverse=True
+        )
+    ]
+    pages = _tables_render().pack_groups(groups)
+    pg = min(max(page, 1), len(pages))
+    header = _conquest_header_of(query)
+    if header is not None:
+        from ...core.render.chu.tables import _CONQUEST_PROG_COLORS
+
+        diff_stats = []
+        for diff in (
+            ChuDifficulty.BASIC,
+            ChuDifficulty.ADVANCED,
+            ChuDifficulty.EXPERT,
+            ChuDifficulty.MASTER,
+        ):
+            pairs = [(r, cs[diff]) for r, cs in songs if diff in cs]
+            ach = sum(
+                1
+                for r, c in pairs
+                if chu_conquest.conquest_achieved(_score_of(score_map, r, c), tier_key)
+            )
+            diff_stats.append(
+                (
+                    diff.name,
+                    f"{ach}/{len(pairs)}",
+                    _CONQUEST_PROG_COLORS[diff.name.lower()],
+                )
+            )
+        header["diff_stats"] = diff_stats
+        await chu_assets.ensure_jackets(warm)
+        png = _try_render(
+            _tables_render().render_cover_grid,
+            pages[pg - 1],
+            title="",
+            footer=f"第 {pg}/{len(pages)} 页 · 共 {len(songs)} 曲 · "
+            f"{query.tier.char}制霸 {achieved_songs}/{len(songs)}"
+            f"（{achieved_songs / len(songs):.1%}）",
+            header=header,
+            service=profile.service,
+            theme=_default_theme(profile),
+        )
+        if png is not None:
+            await UniMessage.image(raw=_png_bytes(png)).finish(at_sender=True)
+
+    lines = []
+    for row, charts in songs:
+        master = charts[ChuDifficulty.MASTER]
+        master_score = _score_of(score_map, row, master)
+        dots = chu_conquest.song_conquest_dots(
+            charts, lambda c: _score_of(score_map, row, c), tier_key
+        )
+        mark = "未游玩" if master_score is None else f"{len(dots)}/4"
+        lines.append(f"MASTER {master.level or '-'}｜{row.id}｜{row.title}｜{mark}")
+    start = max(page - 1, 0) * PER_PAGE
+    shown = lines[start : start + PER_PAGE]
+    text = head + "\n" + "\n".join(shown)
+    if len(lines) > PER_PAGE:
+        text += f"\n第 {page} 页，可带页码翻页"
+    await UniMessage.text(" " + text).finish(at_sender=True)
+
+
+async def chunithm_conquest_progress(
+    query, binding: UserBinding, profile: UserGameProfile
+) -> None:
+    """中二版本制霸进度总览（舞萌牌单 DrawPlateProgress 同构）：官方牌页头
+    + 四难度分节（标签 = 难度 已达成/总数）+ 未达成谱面纯封面网格。
+
+    难度节 MASTER→BASIC 殿后序（舞萌牌单 Re:MASTER→Basic 同向）；全部
+    达成 → 点破贺辞终止。
+    """
+    from ...core.render.chu import assets as chu_assets
+    from ...core.chunithm_score import cn_rows_of
+    from ...core.games.chunithm import conquest as chu_conquest
+
+    tier_key = query.tier.key
+    catalog = await chu_song_service.ensure_loaded()
+    entries = chu_conquest.conquest_entries(cn_rows_of(catalog), query.code)
+    if not entries:
+        await UniMessage.text(
+            f" 国服曲库没有 {query.version_display} 批次的谱面，无法统计制霸进度"
+        ).finish(at_sender=True)
+    score_map = await _score_map_of(binding, profile)
+    diff_order = (
+        ChuDifficulty.MASTER,
+        ChuDifficulty.EXPERT,
+        ChuDifficulty.ADVANCED,
+        ChuDifficulty.BASIC,
+    )
+    achieved = sum(
+        1
+        for row, chart in entries
+        if chu_conquest.conquest_achieved(_score_of(score_map, row, chart), tier_key)
+    )
+    head = (
+        f"中二 {query.version_display}{query.tier.char}进度"
+        f"（{query.tier.label} OF）：{achieved}/{len(entries)}"
+        f"（{achieved / len(entries):.1%}）"
+    )
+    if achieved == len(entries):
+        await UniMessage.text(
+            f" {head} —— {query.version_display} 已全{query.tier.char}制霸！"
+        ).finish(at_sender=True)
+
+    header = _conquest_header_of(query)
+    if header is not None:
+        from ...core.render.chu.tables import _CONQUEST_PROG_COLORS
+
+        diff_stats = []
+        groups: "list[tuple[str, list[dict]]]" = []
+        warm: "list[tuple[int, str | None]]" = []
+        for diff in diff_order:
+            charts = [(r, c) for r, c in entries if c.difficulty == diff]
+            total = len(charts)
+            ach = sum(
+                1
+                for r, c in charts
+                if chu_conquest.conquest_achieved(_score_of(score_map, r, c), tier_key)
+            )
+            diff_stats.append(
+                (diff.name, f"{ach}/{total}", _CONQUEST_PROG_COLORS[diff.name.lower()])
+            )
+            remaining = [
+                {
+                    "song_id": r.id,
+                    "diff_key": _diff_key(c.difficulty),
+                    "base_frame": True,
+                    "ds": c.level_value,
+                }
+                for r, c in sorted(
+                    charts, key=lambda rc: (-(rc[1].level_value or 0.0), rc[0].id)
+                )
+                if not chu_conquest.conquest_achieved(
+                    _score_of(score_map, r, c), tier_key
+                )
+            ]
+            # 节标签用难度短码（全名+计数在页头四难度格；定稿标签槽 130px
+            # 容不下 "MASTER 0/8" 全名形态）
+            groups.append((_DIFF_SHORT[diff.name], remaining))
+            warm.extend((r.id, r.image) for r, _ in charts)
+        header["diff_stats"] = diff_stats
+        await chu_assets.ensure_jackets(warm)
+        png = _try_render(
+            _tables_render().render_cover_grid,
+            groups,
+            title="",
+            footer=f"共 {len(entries)} 谱面 · {query.tier.char}达成 "
+            f"{achieved}/{len(entries)}（{achieved / len(entries):.1%}）",
+            header=header,
+            service=profile.service,
+            theme=_default_theme(profile),
+        )
+        if png is not None:
+            await UniMessage.image(raw=_png_bytes(png)).finish(at_sender=True)
+
+    lines = []
+    for diff in diff_order:
+        charts = [(r, c) for r, c in entries if c.difficulty == diff]
+        ach = sum(
+            1
+            for r, c in charts
+            if chu_conquest.conquest_achieved(_score_of(score_map, r, c), tier_key)
+        )
+        lines.append(f"{CHU_DIFF_DISPLAY[diff]} {ach}/{len(charts)}")
+        lines.extend(
+            f"  {c.level or '-'}｜{r.id}｜{r.title}"
+            for r, c in sorted(
+                charts, key=lambda rc: (-(rc[1].level_value or 0.0), rc[0].id)
+            )
+            if not chu_conquest.conquest_achieved(_score_of(score_map, r, c), tier_key)
+        )
+    await UniMessage.text(" " + head + "\n" + "\n".join(lines)).finish(at_sender=True)

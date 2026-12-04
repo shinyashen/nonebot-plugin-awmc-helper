@@ -49,6 +49,7 @@ from ...core.sources import Capability
 from ...core.render.tools import text_image_bytes
 from ...core.chunithm_score import strip_chu_cond_head, prepare_chu_combo_env
 from ...core.games.chunithm import combo as chu_combo
+from ...core.games.chunithm import conquest as chu_conquest
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 from ...core.games.registry import (
     CHU_GATE,
@@ -193,10 +194,18 @@ async def _(
         if suffix == "定数表":
             await chu_table.chunithm_ds_table(chu_text, page, binding, profile)
         elif suffix == "完成表":
+            # 制霸形状回认（版本字必带，如「X-VERSE银完成表」）；未命中走
+            # 既有条件链（「13sss完成表」等零回归）
+            query = chu_conquest.parse_conquest_query(strip_at_segments(chu_text))
+            if query is not None:
+                await chu_table.chunithm_conquest(query, page, binding, profile)
             conds = _parse_chu_cond(chu_text)
             if conds is not None:
                 await chu_table.chunithm_sheet(conds, page, binding, profile)
         elif suffix == "进度":
+            query = chu_conquest.parse_conquest_query(strip_at_segments(chu_text))
+            if query is not None:
+                await chu_table.chunithm_conquest_progress(query, binding, profile)
             clean = strip_at_segments(chu_text).strip()
             conds = (
                 []  # 「版本进度/全进度/中二进度」= 全库分区
@@ -385,7 +394,12 @@ help_registry.declare(
                 "【中二】条件同中二条件50（sun/新曲/紫/sss+…，标级裸数字即"
                 "条件）：完成表全量清单 + 天地/绝/勇/hard/clear/rank 盖章；"
                 "版本进度 = CN 批次分区（版本进度/全进度 = 全库）；"
-                "定数表行尾附成绩染色。"
+                "定数表行尾附成绩染色；\n"
+                "【中二制霸表】<版本><银|将|神|金|彩|S|SSS|AJ>完成表/进度"
+                "（版本字必带，如 X-VERSE银完成表、verse神进度）：官方版本"
+                "制霸称号（银=全S/将=全SSS/神=全AJ，MASTER 及以下四难度），"
+                "每曲一槽 base 框 + 四难度达成点 + MASTER 达标白罩章，"
+                "进度 = 四难度分节未达成清单。"
             ),
         ),
         CommandSpec(

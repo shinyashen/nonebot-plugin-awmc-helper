@@ -1993,3 +1993,175 @@ async def test_chu_zhonger_head_strip_tables(app: App, chu_env):
         "MASTER 13｜2605｜優勝Princess♡｜绝\n"
         "MASTER 13｜2816｜RE Aoharu｜未游玩",
     )
+
+
+# ---------------------------------------------------------------------------
+# 版本制霸完成表 / 进度总览（C3 补做，定稿场景②）：形状回认 + 文本装配
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_chu_conquest_sheet(app: App, chu_env):
+    """「中二xverse银完成表」→ 24000 批次每曲一槽（锚 id 2816 RE Aoharu
+    恰为该批次独曲）MASTER 排列文本链；行尾 n/4 = 四难度达成点数。"""
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuScore
+
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "中二xverse银完成表",
+        "中二 X-VERSE银完成表（SPIRIT OF）：0/1（0.0%）\n"
+        "MASTER 13｜2816｜RE Aoharu｜未游玩",
+    )
+
+    chu_env[(2816, 3)] = ChuScore(id=2816, level_index=3, score=1_007_600)
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "中二xverse银完成表",
+        "中二 X-VERSE银完成表（SPIRIT OF）：0/1（0.0%）\n"
+        "MASTER 13｜2816｜RE Aoharu｜1/4",
+    )
+
+    # 四难度全达标 → 官方制霸语义计数 1/1
+    for li, sc in ((0, 980_000), (1, 985_000), (2, 990_000)):
+        chu_env[(2816, li)] = ChuScore(id=2816, level_index=li, score=sc)
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "中二xverse银完成表",
+        "中二 X-VERSE银完成表（SPIRIT OF）：1/1（100.0%）\n"
+        "MASTER 13｜2816｜RE Aoharu｜4/4",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_conquest_progress_and_empty_batch(app: App, chu_env):
+    """「中二xverse神进度」四难度分节剩余清单（MAS→BAS）；空批次（SUN
+    21000 快照缺席）点破终止。"""
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import (
+        ChuClearType,
+        ChuFullComboType,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuScore
+
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "中二sun银完成表",
+        "国服曲库没有 SUN 批次的谱面，无法统计制霸进度",
+    )
+
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "中二xverse神进度",
+        "中二 X-VERSE神进度（LEGEND OF）：0/4（0.0%）\n"
+        "MASTER 0/1\n"
+        "  13｜2816｜RE Aoharu\n"
+        "EXPERT 0/1\n"
+        "  10｜2816｜RE Aoharu\n"
+        "ADVANCED 0/1\n"
+        "  6｜2816｜RE Aoharu\n"
+        "BASIC 0/1\n"
+        "  2｜2816｜RE Aoharu",
+    )
+
+    for li in range(4):
+        chu_env[(2816, li)] = ChuScore(
+            id=2816,
+            level_index=li,
+            score=1_010_200,
+            full_combo=ChuFullComboType.AJC,
+            clear=ChuClearType.CATASTROPHY,
+        )
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "中二xverse神进度",
+        "中二 X-VERSE神进度（LEGEND OF）：4/4（100.0%） —— X-VERSE 已全神制霸！",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_conquest_routing(app: App, chu_env, monkeypatch):
+    """制霸形状回认优先级（版本字必带）：「X-VERSE银完成表」进制霸、「中二
+    xverse神进度」进制霸进度；「13sss完成表」「aj完成表」落回条件链零回归。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot_plugin_alconna.uniseg import UniMessage
+
+    from nonebot_plugin_awmc_helper.plugins.tables import chu as chu_table_mod
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+
+    calls: "list[tuple]" = []
+
+    async def _fake_conquest(query, page, binding, profile):
+        calls.append(("conquest", query.code, query.tier.key))
+        await UniMessage.text(" 制霸").finish(at_sender=True)
+
+    async def _fake_sheet(conds, page, binding, profile):
+        calls.append(("sheet", len(conds)))
+        await UniMessage.text(" 条件").finish(at_sender=True)
+
+    async def _fake_conquest_progress(query, binding, profile):
+        calls.append(("conquest_progress", query.tier.key))
+        await UniMessage.text(" 制霸进度").finish(at_sender=True)
+
+    monkeypatch.setattr(chu_table_mod, "chunithm_conquest", _fake_conquest)
+    monkeypatch.setattr(chu_table_mod, "chunithm_sheet", _fake_sheet)
+    monkeypatch.setattr(
+        chu_table_mod, "chunithm_conquest_progress", _fake_conquest_progress
+    )
+
+    async def _send(text: str, reply: str) -> None:
+        event = fake_group_message_event_v11(message=text)
+        async with app.test_matcher(plugin.progress_cmd) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ctx.receive_event(bot, event)
+            ctx.should_call_api(
+                "get_group_info",
+                {"group_id": 87654321},
+                result={
+                    "group_id": 87654321,
+                    "group_name": "g",
+                    "member_count": 1,
+                    "max_member_count": 10,
+                },
+            )
+            ctx.should_call_api(
+                "get_group_member_info",
+                {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+                result={
+                    "user_id": 12345678,
+                    "role": "member",
+                    "card": "",
+                    "nickname": "t",
+                },
+            )
+            ctx.should_call_send(
+                event,
+                Message([MessageSegment.at(12345678), MessageSegment.text(reply)]),
+                result=None,
+                bot=bot,
+            )
+            ctx.should_finished()
+
+    await _send("中二xverse银完成表", " 制霸")
+    assert calls[-1] == ("conquest", 24000, "spirit")
+    await _send("中二verse金完成表", " 制霸")
+    assert calls[-1] == ("conquest", 23000, "tribute")
+    await _send("中二xverse神进度", " 制霸进度")
+    assert calls[-1] == ("conquest_progress", "legend")
+    n = len(calls)
+    await _send("中二13sss完成表", " 条件")
+    assert calls[-1][0] == "sheet"
+    await _send("中二aj完成表", " 条件")
+    assert calls[-1][0] == "sheet"
+    assert all(c[0] == "sheet" for c in calls[n:])
