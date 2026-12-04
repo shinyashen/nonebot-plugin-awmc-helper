@@ -2155,13 +2155,87 @@ async def test_chu_conquest_routing(app: App, chu_env, monkeypatch):
 
     await _send("中二xverse银完成表", " 制霸")
     assert calls[-1] == ("conquest", 24000, "spirit")
+    await _send("中二xvx银完成表", " 制霸")
+    assert calls[-1] == ("conquest", 24000, "spirit")
     await _send("中二verse金完成表", " 制霸")
     assert calls[-1] == ("conquest", 23000, "tribute")
     await _send("中二xverse神进度", " 制霸进度")
     assert calls[-1] == ("conquest_progress", "legend")
+    # 日服领先代 = 预览查询（code=None，同 handler 入口）
+    await _send("中二xversex银完成表", " 制霸")
+    assert calls[-1] == ("conquest", None, "spirit")
     n = len(calls)
     await _send("中二13sss完成表", " 条件")
     assert calls[-1][0] == "sheet"
     await _send("中二aj完成表", " 条件")
     assert calls[-1][0] == "sheet"
     assert all(c[0] == "sheet" for c in calls[n:])
+
+
+@pytest.mark.asyncio
+async def test_chu_conquest_jp_preview(app: App, chu_env):
+    """日服领先代预览（舞萌「未」牌同构，2026-12-04 用户拍板）：
+    「mate银完成表」→ 预览提示 + 日服视图 0 完成清单（锚 3024 SOMA TONE =
+    Mate 代 JP-only）；「xversex银完成表」夹具无该代曲 → 点破。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+
+    event = fake_group_message_event_v11(message="中二mate银完成表")
+    async with app.test_matcher(plugin.progress_cmd) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
+        )
+        ctx.should_call_send(
+            event,
+            Message(
+                [
+                    MessageSegment.at(12345678),
+                    MessageSegment.text(
+                        " 「Mate」（日服现行世代）官方制霸牌尚未发放"
+                        "（牌随版本完结隔代发放），图为日服口径预览、不计达成标志"
+                    ),
+                ]
+            ),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_call_send(
+            event,
+            Message(
+                [
+                    MessageSegment.at(12345678),
+                    MessageSegment.text(
+                        " 中二 Mate银完成表（SPIRIT OF · 预览）：1 曲\n"
+                        "MASTER 14｜3024｜SOMA TONE｜预览"
+                    ),
+                ]
+            ),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_finished()
+
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "中二xversex银完成表",
+        "日服曲库也没有 X-VERSE-X 的谱面（世代尚未实装）",
+    )

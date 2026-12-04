@@ -102,12 +102,28 @@ def test_parse_conquest_query_rejects(text):
     assert conquest.parse_conquest_query(text) is None
 
 
-def test_parse_unknown_version_rejected():
-    """版本词查不到（日服领先代 X-VERSE-X 无国服码不在词表）不命中。"""
+def test_parse_preview_gens():
+    """日服领先代（xversex = Mate 前代 / mate = 现行）→ **预览查询**
+    （code=None + 日服代序/状态，版本名确定故无舞萌式占位代替字）；
+    连字符归一后命中（xverse-x ≡ xversex）。"""
     from nonebot_plugin_awmc_helper.core.games.chunithm import conquest
 
-    assert conquest.parse_conquest_query("xverse-x银") is None
-    assert conquest.parse_conquest_query("mate银") is None
+    q = conquest.parse_conquest_query("xverse-x银")
+    assert q is not None
+    assert q.is_preview
+    assert q.code is None
+    assert q.version_display == "X-VERSE-X"
+    assert q.tier.key == "spirit"
+    assert q.logo_nn == 21
+    assert q.jp_status == "前代"
+    assert q.plate_rel is None  # 官方牌未发放（隔代发放）
+    q2 = conquest.parse_conquest_query("mate神")
+    assert q2 is not None
+    assert q2.is_preview
+    assert q2.version_display == "Mate"
+    assert q2.logo_nn == 22
+    assert q2.jp_status == "现行"
+    assert q2.tier.key == "legend"
 
 
 def test_query_plate_and_cond_text():

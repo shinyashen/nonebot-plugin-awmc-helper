@@ -482,3 +482,114 @@ async def test_chu_conquest_grid_smoke(chu_assets_ready, monkeypatch, tmp_path):
     )
     assert image_to_bytes(im3.convert("RGB"))[:4] == b"\x89PNG"
     assert ChuRankType.SSSP is not None  # 评级键命名守护（SSSp 文件名映射）
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_chu_conquest_preview_title_smoke(
+    chu_assets_ready, monkeypatch, tmp_path
+):
+    """日服领先代预览页（牌未发放 → 色字纯文本称号）：银单色 / 金单色 /
+    彩三色渐变三形态出图（2026-12-04 用户拍板）。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.config import plugin_config
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.core.render.chu import tables as chu_tables
+    from nonebot_plugin_awmc_helper.core.render.tools import image_to_bytes
+    from nonebot_plugin_awmc_helper.core.games.chunithm import conquest
+    from nonebot_plugin_awmc_helper.core.render.chu.tables import (
+        _CONQUEST_PROG_COLORS,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+
+    monkeypatch.setattr(plugin_config, "awmc_assets_online", False)
+
+    async def _no_net(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(chu_assets, "ensure_jackets", _no_net)
+
+    catalog = chu_fixtures.make_chu_catalog()
+    rows = [
+        r for r in catalog.values() if r.is_jp and not any(c.is_we for c in r.charts)
+    ]
+    # 构造扩充（真实曲目 + 合理值）：借 3024 SOMA TONE（Mate JP-only）
+    # 之外再取若干 JP 行并作预览网格观感
+    cell_rows = rows[:16]
+    assert cell_rows
+    groups = []
+    warm = []
+    for row in cell_rows:
+        master = next(
+            (c for c in row.charts if c.difficulty is ChuDifficulty.MASTER),
+            None,
+        )
+        if master is None:
+            continue
+        groups.append(
+            (
+                master.level or "-",
+                [
+                    {
+                        "song_id": row.id,
+                        "diff_key": "master",
+                        "base_frame": True,
+                        "mode": "plain",
+                        "ds": master.level_value,
+                    }
+                ],
+            )
+        )
+        warm.append((row.id, row.image))
+    query = conquest.parse_conquest_query("xversex银")
+    assert query is not None
+    assert query.is_preview
+    header = {
+        "plate_text": f"{query.tier.label} OF {query.version_display}",
+        "plate_tier": query.tier.key,
+        "logo_nn": query.logo_nn,
+        "cond_text": (
+            f"{query.version_display} 全曲 BASIC~MASTER 谱面 "
+            f"RANK {query.tier.official_rank}（牌未发放 · 预览不计达成）"
+        ),
+        "diff_stats": [
+            (diff.name, "待实装", _CONQUEST_PROG_COLORS[diff.name.lower()])
+            for diff in (
+                ChuDifficulty.BASIC,
+                ChuDifficulty.ADVANCED,
+                ChuDifficulty.EXPERT,
+                ChuDifficulty.MASTER,
+            )
+        ],
+    }
+    await chu_assets.ensure_jackets(warm)
+    im = chu_tables.render_cover_grid(
+        groups,
+        title="",
+        footer=f"预览 · 共 {len(groups)} 曲（不计达成标志）",
+        header=header,
+    )
+    assert im.size[0] == 1400
+    data = image_to_bytes(im.convert("RGB"))
+    assert data[:4] == b"\x89PNG"
+    assert len(data) > 100_000
+    im.convert("RGB").save(tmp_path / "chu_conquest_preview.png")
+
+    # 金 / 彩两档称号色形态
+    for tier_key, qtext in (("tribute", "mate将"), ("legend", "mate彩")):
+        q = conquest.parse_conquest_query(qtext)
+        assert q is not None
+        assert q.is_preview
+        im2 = chu_tables.render_cover_grid(
+            groups[:4],
+            title="",
+            footer="预览 · 不计达成标志",
+            header={
+                **header,
+                "plate_text": f"{q.tier.label} OF {q.version_display}",
+                "plate_tier": q.tier.key,
+                "cond_text": q.cond_text,
+            },
+        )
+        assert image_to_bytes(im2.convert("RGB"))[:4] == b"\x89PNG"

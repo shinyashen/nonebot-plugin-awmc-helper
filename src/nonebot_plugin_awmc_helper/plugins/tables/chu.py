@@ -12,12 +12,16 @@ matchers 中二分支——中二态按中二执行、舞萌态保留类别 comb
 """
 
 import re
+from typing import TYPE_CHECKING
 
 from nonebot_plugin_alconna.uniseg import UniMessage
 
 from ...core.store import UserBinding, UserGameProfile
 from ...core.chunithm_songs import CHU_DIFF_DISPLAY, chu_song_service
 from ...core.games.chunithm import combo as chu_combo
+
+if TYPE_CHECKING:
+    from ...core.games.chunithm.fusion import ChuSongData, ChuChartData
 from ...core.games.chunithm.enums import (
     ChuClearType,
     ChuDifficulty,
@@ -682,10 +686,158 @@ def _conquest_header_of(query) -> "dict | None":
         return None
     return {
         "plate_rel": query.plate_rel,
-        "logo_nn": query.gen.gen_no if query.gen is not None else None,
+        "logo_nn": query.logo_nn,
         "cond_text": query.cond_text,
         "diff_stats": [],
     }
+
+
+async def _conquest_preview(query, profile: UserGameProfile, *, mode: str) -> None:
+    """日服领先代制霸预览（舞萌「未」牌同构，2026-12-04 用户拍板）：国服
+    零内容 → 日服视图 **0 完成状态**（不取成绩、不盖达成标志），页头以
+    色字纯文本称号（银/金/彩）替代未发放的官方牌。
+
+    中二版本名确定，无需舞萌式占位代替字；先发预览提示再出图。
+    """
+    from ...core.render.chu import assets as chu_assets
+    from ...core.games.chunithm import conquest as chu_conquest
+    from ...core.render.chu.tables import _CONQUEST_PROG_COLORS
+
+    jp_rows = await chu_song_service.jp_rows()
+    songs: "list[tuple[ChuSongData, dict[ChuDifficulty, ChuChartData]]]" = []
+    for row in jp_rows:
+        # version_jp = 曲初登场代（歌级，otoge join 口径；谱面级仅 CN 码）
+        if row.version_jp != query.version_display:
+            continue
+        charts = {
+            c.difficulty: c
+            for c in row.charts
+            if not c.is_we and c.difficulty in chu_conquest.MASTER_AND_BELOW
+        }
+        if ChuDifficulty.MASTER in charts:
+            songs.append((row, charts))
+    if not songs:
+        await UniMessage.text(
+            f" 日服曲库也没有 {query.version_display} 的谱面（世代尚未实装）"
+        ).finish(at_sender=True)
+    songs.sort(
+        key=lambda rc: (-(rc[1][ChuDifficulty.MASTER].level_value or 0.0), rc[0].id)
+    )
+    label = "完成表" if mode == "sheet" else "进度"
+    head = (
+        f"中二 {query.version_display}{query.tier.char}{label}"
+        f"（{query.tier.label} OF · 预览）：{len(songs)} 曲"
+    )
+    notice = (
+        f" 「{query.version_display}」（日服{query.jp_status}世代）官方制霸牌"
+        "尚未发放（牌随版本完结隔代发放），图为日服口径预览、不计达成标志"
+    )
+    await UniMessage.text(notice).send(at_sender=True)
+
+    warm: "list[tuple[int, str | None]]" = []
+    if mode == "sheet":
+        # 每曲一槽 MASTER 标级分组（与正牌表同构，无章无点纯预览）
+        bucket: "dict[str, list[dict]]" = {}
+        for row, charts in songs:
+            master = charts[ChuDifficulty.MASTER]
+            bucket.setdefault(master.level or "-", []).append(
+                {
+                    "song_id": row.id,
+                    "diff_key": "master",
+                    "base_frame": True,
+                    "mode": "plain",
+                    "ds": master.level_value,
+                }
+            )
+            warm.append((row.id, row.image))
+        groups = [
+            (lv, sorted(cells, key=lambda c: (-(c["ds"] or 0.0), c["song_id"])))
+            for lv, cells in sorted(
+                bucket.items(), key=lambda kv: _lv_key(kv[0]), reverse=True
+            )
+        ]
+    else:
+        # 四难度分节（MAS→BAS 短码）全量谱面清单
+        groups = []
+        for diff in (
+            ChuDifficulty.MASTER,
+            ChuDifficulty.EXPERT,
+            ChuDifficulty.ADVANCED,
+            ChuDifficulty.BASIC,
+        ):
+            pairs = [
+                (r, c) for r, cs in songs for c in cs.values() if c.difficulty == diff
+            ]
+            pairs.sort(key=lambda rc: (-(rc[1].level_value or 0.0), rc[0].id))
+            groups.append(
+                (
+                    _DIFF_SHORT[diff.name],
+                    [
+                        {
+                            "song_id": r.id,
+                            "diff_key": _diff_key(c.difficulty),
+                            "base_frame": True,
+                            "ds": c.level_value,
+                        }
+                        for r, c in pairs
+                    ],
+                )
+            )
+            warm.extend((r.id, r.image) for r, _ in pairs)
+    header = {
+        "plate_text": f"{query.tier.label} OF {query.version_display}",
+        "plate_tier": query.tier.key,
+        "logo_nn": query.logo_nn,
+        "cond_text": (
+            f"{query.version_display} 全曲 BASIC~MASTER 谱面 "
+            f"RANK {query.tier.official_rank}（牌未发放 · 预览不计达成）"
+        ),
+        "diff_stats": [
+            (diff.name, "待实装", _CONQUEST_PROG_COLORS[diff.name.lower()])
+            for diff in (
+                ChuDifficulty.BASIC,
+                ChuDifficulty.ADVANCED,
+                ChuDifficulty.EXPERT,
+                ChuDifficulty.MASTER,
+            )
+        ],
+    }
+    await chu_assets.ensure_jackets(warm)
+    png = _try_render(
+        _tables_render().render_cover_grid,
+        groups,
+        title="",
+        footer=f"预览 · 共 {len(songs)} 曲（不计达成标志）",
+        header=header,
+        service=profile.service,
+        theme=_default_theme(profile),
+    )
+    if png is not None:
+        await UniMessage.image(raw=_png_bytes(png)).finish(at_sender=True)
+    lines = []
+    if mode == "sheet":
+        for row, charts in songs:
+            master = charts[ChuDifficulty.MASTER]
+            lines.append(f"MASTER {master.level or '-'}｜{row.id}｜{row.title}｜预览")
+    else:
+        for diff in (
+            ChuDifficulty.MASTER,
+            ChuDifficulty.EXPERT,
+            ChuDifficulty.ADVANCED,
+            ChuDifficulty.BASIC,
+        ):
+            pairs = sorted(
+                (
+                    (r, c)
+                    for r, cs in songs
+                    for c in cs.values()
+                    if c.difficulty == diff
+                ),
+                key=lambda rc: (-(rc[1].level_value or 0.0), rc[0].id),
+            )
+            lines.append(f"{CHU_DIFF_DISPLAY[diff]} {len(pairs)} 面")
+            lines.extend(f"  {c.level or '-'}｜{r.id}｜{r.title}" for r, c in pairs)
+    await UniMessage.text(" " + head + "\n" + "\n".join(lines)).finish(at_sender=True)
 
 
 async def chunithm_conquest(
@@ -697,12 +849,15 @@ async def chunithm_conquest(
     四难度逐谱面计数格。
 
     曲口径 = 官方 MASTER 及以下四难度（ULTIMA/WE 不参与）；头部达成数 =
-    四难度全达标曲数（官方制霸语义）。批次无曲（国服未实装）点破终止。
+    四难度全达标曲数（官方制霸语义）。日服领先代（code=None）走
+    :func:`_conquest_preview`；批次无曲（国服未实装）点破终止。
     """
     from ...core.render.chu import assets as chu_assets
     from ...core.chunithm_score import cn_rows_of
     from ...core.games.chunithm import conquest as chu_conquest
 
+    if query.is_preview:
+        await _conquest_preview(query, profile, mode="sheet")
     tier_key = query.tier.key
     catalog = await chu_song_service.ensure_loaded()
     songs = chu_conquest.conquest_song_entries(cn_rows_of(catalog), query.code)
@@ -838,6 +993,8 @@ async def chunithm_conquest_progress(
     from ...core.chunithm_score import cn_rows_of
     from ...core.games.chunithm import conquest as chu_conquest
 
+    if query.is_preview:
+        await _conquest_preview(query, profile, mode="progress")
     tier_key = query.tier.key
     catalog = await chu_song_service.ensure_loaded()
     entries = chu_conquest.conquest_entries(cn_rows_of(catalog), query.code)

@@ -80,8 +80,10 @@ def test_version_keywords_derived_from_enum():
     assert words["luminous+"] == (22500, "LUMINOUS PLUS")
     # PARADISE LOST：lost / paradiselost 双词同码
     assert words["lost"] == (15500, "PARADISE LOST") == words["paradiselost"]
-    # X-VERSE 可达（x-verse 剥连字符归一 xverse）
+    # X-VERSE 可达（x-verse 剥连字符归一 xverse；xvx = 社区简称
+    # 2026-12-04 真机缺口收录）
     assert words["xverse"] == (24000, "X-VERSE")
+    assert words["xvx"] == (24000, "X-VERSE")
     # 无印（初代剥前缀为空）与裸 plus（CHUNITHM PLUS）不收
     assert "" not in words
     assert "plus" not in words

@@ -158,6 +158,10 @@ class ChunithmSongService:
             if (row.is_cn if view == "cn" else row.is_jp) and not is_we_only(row)
         ]
 
+    async def jp_rows(self) -> "list[ChuSongData]":
+        """日服视图曲行（制霸领先代预览等 JP 口径消费；WE-only 独立行不入）。"""
+        return await self._view("jp")
+
     # -- 查询 ----------------------------------------------------------
 
     async def by_id(self, song_id: int, view: str = "cn") -> "ChuSongData | None":

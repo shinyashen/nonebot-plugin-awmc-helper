@@ -194,9 +194,11 @@ async def _(
         if suffix == "定数表":
             await chu_table.chunithm_ds_table(chu_text, page, binding, profile)
         elif suffix == "完成表":
-            # 制霸形状回认（版本字必带，如「X-VERSE银完成表」）；未命中走
-            # 既有条件链（「13sss完成表」等零回归）
-            query = chu_conquest.parse_conquest_query(strip_at_segments(chu_text))
+            # 制霸形状回认（版本字必带，如「X-VERSE银完成表」；日服领先代
+            # xversex/mate = 预览查询）；未命中走既有条件链（「13sss完成表」
+            # 等零回归）
+            chu_clean = strip_at_segments(chu_text)
+            query = chu_conquest.parse_conquest_query(chu_clean)
             if query is not None:
                 await chu_table.chunithm_conquest(query, page, binding, profile)
             conds = _parse_chu_cond(chu_text)
@@ -396,10 +398,12 @@ help_registry.declare(
                 "版本进度 = CN 批次分区（版本进度/全进度 = 全库）；"
                 "定数表行尾附成绩染色；\n"
                 "【中二制霸表】<版本><银|将|神|金|彩|S|SSS|AJ>完成表/进度"
-                "（版本字必带，如 X-VERSE银完成表、verse神进度）：官方版本"
-                "制霸称号（银=全S/将=全SSS/神=全AJ，MASTER 及以下四难度），"
-                "每曲一槽 base 框 + 四难度达成点 + MASTER 达标白罩章，"
-                "进度 = 四难度分节未达成清单。"
+                "（版本字必带，支持社区简称 xvx，如 X-VERSE银完成表、xvx将"
+                "进度、verse神进度）：官方版本制霸称号（银=全S/将=全SSS/"
+                "神=全AJ，MASTER 及以下四难度），每曲一槽 base 框 + 四难度"
+                "达成点 + MASTER 达标白罩章，进度 = 四难度分节未达成清单；"
+                "日服领先代（xversex/mate，官方牌未出）出日服视图预览"
+                "（不计达成，称号框 + 文本代替牌）。"
             ),
         ),
         CommandSpec(
