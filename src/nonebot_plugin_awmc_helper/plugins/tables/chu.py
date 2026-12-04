@@ -19,6 +19,7 @@ from ...core.store import UserBinding, UserGameProfile
 from ...core.chunithm_songs import CHU_DIFF_DISPLAY, chu_song_service
 from ...core.games.chunithm import combo as chu_combo
 from ...core.games.chunithm.enums import (
+    ChuClearType,
     ChuDifficulty,
     ChuFullComboType,
     rank_of_score,
@@ -217,6 +218,40 @@ def _stamp_of(score) -> str:
     return chu_combo.RATE_DISPLAY.get(rank, "已游玩")
 
 
+def _sheet_stamp_of(score) -> "dict[str, object]":
+    """完成表盖章（舞萌评级完成表同构：**恒画评级等第字**，如 AAA/SSS，
+    用官方 Result_Rank 立体字）：
+
+    - 无成绩 ``plain``（封面原样）；
+    - 已通关（clear ≠ FAILED，或水鱼无 clear 字段）→ ``rank_pass``
+      白罩 + 评级字；
+    - FAILED → ``rank_fail`` 黑罩 + 评级字（未达标态；此前把 "failed"
+      当评级文件名导致空罩无章，真机 881 案例）。
+    """
+    if score is None:
+        return {"mode": "plain", "rank_key": None, "circle_key": None}
+    failed = score.clear == ChuClearType.FAILED
+    return {
+        "mode": "rank_fail" if failed else "rank_pass",
+        "rank_key": _rank_file_of(score),
+        "circle_key": None,
+    }
+
+
+def _rank_file_of(score) -> str:
+    """成绩 → Result_Rank 文件后缀（SSS+→SSSp / SS+→SSp / S+→Sp，其余原名）。"""
+    rank = score.rank or rank_of_score(score.score)
+    display = chu_combo.RATE_DISPLAY.get(rank, "")
+    return _RANK_FILE_KEY.get(display, display)
+
+
+_RANK_FILE_KEY: "dict[str, str]" = {
+    "SSS+": "SSSp",
+    "SS+": "SSp",
+    "S+": "Sp",
+}
+
+
 async def chunithm_ds_table(
     cond_text: str, page: int, binding: UserBinding, profile: UserGameProfile
 ) -> None:
@@ -257,13 +292,14 @@ async def chunithm_ds_table(
     cells_by_ds: "dict[str, list[dict]]" = {}
     warm: "list[tuple[int, str | None]]" = []
     for value, song_id, title, diff in rows:
-        score = score_map.get((song_id, diff_enum[diff].value))
         cells_by_ds.setdefault(f"{value:.1f}", []).append(
             {
                 "song_id": song_id,
                 "diff_key": _diff_key(diff_enum[diff]),
-                "played": score is not None,
-                "stamp": _stamp_of(score) if score else "",
+                # 纯定数表态（C2 v3 demo：无盖章覆盖——盖章语义在完成表）
+                "mode": "plain",
+                "rank_key": None,
+                "circle_key": None,
                 "ds": value,
             }
         )
@@ -386,8 +422,7 @@ async def chunithm_sheet(
                 {
                     "song_id": row.id,
                     "diff_key": _diff_key(chart.difficulty),
-                    "played": score is not None,
-                    "stamp": _stamp_of(score) if score else "",
+                    **_sheet_stamp_of(score),
                     "ds": chart.level_value,
                     "kanji": kanji,
                 },

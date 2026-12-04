@@ -88,21 +88,6 @@ _PANEL_X = (34, 1366)
 _FOOTER_PANEL = (240, -58, 1160, -16)
 """页脚署名磨砂条（demo (240,1284,1160,1326) 的相对底边形态）。"""
 
-_STAMP_CIRCLE: "dict[str, str]" = {
-    "天地": "CATASTROPHY",
-    "绝": "ABSOLUTE",
-    "勇": "BRAVE",
-    "hard": "HARD",
-}
-"""中二章法 CLEAR 徽章 → 官方 badges_circle 圆章（C2 盖章形态）。"""
-
-_STAMP_RANK_FILE: "dict[str, str]" = {
-    "SSS+": "SSSp",
-    "SS+": "SSp",
-    "S+": "Sp",
-}
-"""评级档显示名 → Result_Rank 立体字文件后缀（其余 SSS/AA/… 原样）。"""
-
 _STAMP_COLORS: "dict[str, tuple[int, int, int]]" = {
     "天地": (151, 86, 219),
     "绝": (66, 158, 226),
@@ -646,17 +631,11 @@ def render_cover_grid(
             x = _START_X + c * _GRID_STEP_X
             y = cur + r * _GRID_STEP_Y
             cover = chu_assets.jacket_image(cell["song_id"], theme=theme)
-            stamp: str = cell.get("stamp") or ""
-            mode, rank_key, circle_key = "plain", None, None
-            if cell.get("played"):
-                if stamp in _STAMP_CIRCLE:
-                    mode, circle_key = "circle_pass", _STAMP_CIRCLE[stamp]
-                elif stamp:
-                    mode, rank_key = (
-                        "rank_pass",
-                        _STAMP_RANK_FILE.get(stamp, stamp if stamp.isascii() else "")
-                        or None,
-                    )
+            # 盖章三态由调用方显式给出（舞萌评级完成表同构：恒画评级字，
+            # 白罩=达标 / 黑罩=未达标；定数表 = plain 纯封面，C2 demo 同款）
+            mode = cell.get("mode", "plain")
+            rank_key = cell.get("rank_key")
+            circle_key = cell.get("circle_key")
             border = theme_img(f"border_{cell['diff_key']}.png", theme)
             im.alpha_composite(
                 _render_cell(

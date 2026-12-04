@@ -316,20 +316,22 @@ async def test_chu_cover_grid_smoke(chu_assets_ready, monkeypatch):
             for chart in row.charts:
                 if chart.is_we or chart.level != "13":
                     continue
-                played = row.id in (2605, 2816, 6)
-                stamp = ""
+                # 完成表盖章（舞萌评级完成表同构）：恒评级字，白罩达标/黑罩未达标
                 if row.id == 2605:
-                    stamp = "绝"
+                    mode, rank_key = "rank_pass", "SSS"
                 elif row.id == 2816:
-                    stamp = "hard"
+                    mode, rank_key = "rank_fail", "Sp"
                 elif row.id == 6:
-                    stamp = "SS+"
+                    mode, rank_key = "rank_pass", "AAA"
+                else:
+                    mode, rank_key = "plain", None
                 cells.append(
                     {
                         "song_id": row.id,
                         "diff_key": chart.difficulty.name.lower(),
-                        "played": played,
-                        "stamp": stamp,
+                        "mode": mode,
+                        "rank_key": rank_key,
+                        "circle_key": None,
                         "ds": chart.level_value or 0.0,
                     }
                 )
@@ -341,8 +343,9 @@ async def test_chu_cover_grid_smoke(chu_assets_ready, monkeypatch):
         {
             "song_id": 3,
             "diff_key": "worlds_end",
-            "played": True,
-            "stamp": "SSS+",
+            "mode": "rank_pass",
+            "rank_key": "SSSp",
+            "circle_key": None,
             "kanji": "戻☆4",
             "ds": 0.0,
         }
