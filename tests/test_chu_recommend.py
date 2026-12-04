@@ -22,9 +22,7 @@ def rows():
 def _score(song_id: int, level_index: int, score: int, rating: "float | None" = None):
     from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuScore
 
-    return ChuScore(
-        id=song_id, level_index=level_index, score=score, rating=rating
-    )
+    return ChuScore(id=song_id, level_index=level_index, score=score, rating=rating)
 
 
 def test_bonus_of_official_tiers():

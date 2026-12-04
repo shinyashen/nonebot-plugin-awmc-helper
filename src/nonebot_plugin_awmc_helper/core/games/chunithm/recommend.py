@@ -107,9 +107,7 @@ def recommend_score_up(
         if chart.level_value is None:
             continue
         ds = chart.level_value
-        rating = (
-            s.rating if s.rating is not None else chart_rating_of(ds, s.score)
-        )
+        rating = s.rating if s.rating is not None else chart_rating_of(ds, s.score)
         gain = ds + 2.15 - rating
         if gain <= 0:
             continue
