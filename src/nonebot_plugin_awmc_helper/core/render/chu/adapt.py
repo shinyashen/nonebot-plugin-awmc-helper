@@ -26,10 +26,14 @@ def _charts_by_diff(row: ChuSongData) -> "dict[ChuDifficulty, ChuChartData]":
 
 
 def lv_str_of(chart: "ChuChartData | None") -> "str | None":
-    """难度槽的标级行（``13+ (13.7)``；无具体定数 fallback 标级下限）。"""
+    """难度槽的标级行（``13+ (13.7)``；无具体定数 fallback 标级下限；
+    标级都无（异常数据）只显标级串，不出 ``x (None)``）。"""
     if chart is None or not chart.level:
         return None
-    return f"{chart.level} ({format_const(const_of(chart))})"
+    const = const_of(chart)
+    if const is None:
+        return chart.level
+    return f"{chart.level} ({format_const(const)})"
 
 
 def const_of(chart: "ChuChartData | None") -> "float | None":

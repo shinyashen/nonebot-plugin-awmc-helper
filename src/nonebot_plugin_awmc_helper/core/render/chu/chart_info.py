@@ -485,14 +485,15 @@ def build_chart_info_v3(
             )
         draw_diff_cell_v2(im, bx0, ry, left_w - 2, r_bh, dk, dlabel)
 
-        if not ch.get("has_chart", True):
-            # 无该谱面（老曲无 ULTIMA 等）：画难度块后占位收行（参照物 =
-            # 难度块右侧内容区，与 Ra/容错数字列同域）。定数缺失不出占位：
-            # 适配层 fallback 标级下限（3→3.0、7+→7.5，用户口径）恒供数
+        if not ch.get("has_chart", True) or ch.get("const") is None:
+            # 无该谱面（老曲无 ULTIMA 等）或定数未公布且无标级下限可推
+            # （异常数据防御）：画难度块后占位收行（参照物 = 难度块右侧
+            # 内容区，与 Ra/容错数字列同域）
+            label = "没有该谱面" if not ch.get("has_chart", True) else "定数未公布"
             draw_ss_text(
                 im,
                 ((bx0 + left_w + bx1) / 2, row_cy),
-                "没有该谱面",
+                label,
                 f_title,
                 22,
                 (152, 166, 182, 255),
@@ -500,7 +501,10 @@ def build_chart_info_v3(
             )
             continue
 
-        tot = ch["notes"]["total"]
+        # 物量缺失（JP-only 曲 otoge 谱面 notes 为空，2026-12-04 线上实测
+        # TypeError）：容错无法计算（依赖 TOTAL）→ 该列取 0 走 "-"；Ra 表与
+        # AJC OP 只依赖定数，照常渲染
+        tot = (ch.get("notes") or {}).get("total") or 0
         rt = chu_rating_table(float(ch["const"]))
         for ci, (tkey, max_loss) in enumerate(tier_specs):
             x0, x1, col = bot_cols[ci][1], bot_cols[ci][2], bot_cols[ci][3]

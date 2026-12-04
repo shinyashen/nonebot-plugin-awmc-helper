@@ -245,3 +245,44 @@ async def test_chu_combo_smoke(chu_assets_ready, monkeypatch):
     )
     assert png[:4] == b"\x89PNG"
     assert len(png) > 150_000
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_chu_chart_info_notes_missing(chu_assets_ready, tmp_path):
+    """物量缺失谱面不崩（2026-12-04 线上 TypeError 回归）：JP-only 曲
+    otoge 谱面 notes=None → 容错列取 '-'、Ra/AJC OP 照常；无定数且无
+    标级下限的槽走占位。"""
+
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core.render.chu import adapt
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.core.render.chu.chart_info import render_chart_info
+
+    catalog = chu_fixtures.make_chu_catalog()
+    row = catalog[2490]  # ALIVE（JP-only）
+    for c in row.charts:
+        c.notes = None  # 模拟 otoge 缺物量
+    jacket = chu_assets.jacket_image(row.id, theme="mint")
+    d = adapt.detail_dict(row, jacket, chu_assets.version_logo_image(row))
+    # lv_str 不出现 "(None)"
+    assert all("None" not in (ch["lv_str"] or "") for ch in d["diffs"])
+    im = render_chart_info(d)
+    out = tmp_path / "chu_notes_missing.png"
+    im.convert("RGB").save(out)
+    assert out.read_bytes()[:4] == b"\x89PNG"
+
+
+def test_lv_str_of_without_const():
+    """lv_str_of：无定数且无法推标级下限（无 level）→ None；有 level 无
+    定数 → 只显标级串（不出 ``(None)``）。"""
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chu.adapt import lv_str_of
+
+    assert lv_str_of(None) is None
+    ch = SimpleNamespace(level="", level_value=None)
+    assert lv_str_of(ch) is None
+    ch = SimpleNamespace(level="?", level_value=None)
+    assert lv_str_of(ch) == "?"
