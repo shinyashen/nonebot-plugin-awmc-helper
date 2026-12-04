@@ -577,6 +577,7 @@ def render_cover_grid(
     footer: str,
     stats: "dict[str, str] | None" = None,
     show_ds: bool = False,
+    service: "str | None" = None,
     theme: str = kit.DEFAULT_CHU_THEME,
 ) -> Image.Image:
     """封面网格页拼装（C2 v3 实战 demo 场景①契约）：
@@ -597,7 +598,7 @@ def render_cover_grid(
     )
     grid_top = 320
     grid_bottom = grid_top + gh + 18
-    height = grid_bottom + 74
+    height = grid_bottom + 108
     im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
     # 页头无 Logo/立绘（C2 v3 demo 契约：标题 + 统计栏裸排，顶部装饰交由
     # 动态底的顶饰/星光自然承担；b50 的 286 Logo 是名片卡专属）
@@ -673,6 +674,20 @@ def render_cover_grid(
             )
         cur += _group_rows(cells) * _GRID_STEP_Y + _GROUP_GAP
 
+    # 页码信息行（网格下方一行）+ 署名磨砂条（demo (240,1284,1160,1326)
+    # 契约：条内 = chu_credit_text(service)、f_main 按定稿——署名恒 ASCII
+    # （NICKNAME 部署值 furina）；页码含中文走 f_title）
+    draw_ss_text(
+        im,
+        (700, grid_bottom + 30),
+        footer,
+        f_title,
+        22,
+        WHITE,
+        anchor="mm",
+        stroke_width=3,
+        stroke_fill=kit.TITLE_STROKE,
+    )
     fp = _FOOTER_PANEL
     im = draw_rect_frosted_panel(
         im,
@@ -682,10 +697,12 @@ def render_cover_grid(
         shadow_alpha=32,
     )
     tl = Image.new("RGBA", (920 * 2, 42 * 2), (0, 0, 0, 0))
-    # 页脚含中文页码/谱面计数 → f_title（Rodin 无简中字形，chart_info 同规；
-    # 定稿 demo 页脚为纯 ASCII credit 故用 f_main，此处语义扩展随内容选字）
     ImageDraw.Draw(tl).text(
-        (460 * 2, 21 * 2), footer, font=f_title(15 * 2), fill=TEXT_MINT, anchor="mm"
+        (460 * 2, 21 * 2),
+        chu_credit_text(service),
+        font=f_main(15 * 2),
+        fill=TEXT_MINT,
+        anchor="mm",
     )
     im.alpha_composite(
         tl.resize((920, 42), Image.Resampling.LANCZOS), (fp[0], height + fp[1])

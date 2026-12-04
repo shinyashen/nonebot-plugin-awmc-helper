@@ -295,6 +295,7 @@ async def chunithm_ds_table(
         title=f"Level. {level} 定数表",
         footer=f"第 {pg}/{len(pages)} 页 · 共 {len(rows)} 谱面",
         show_ds=True,
+        service=profile.service,
         theme=_default_theme(profile),
     )
     if png is not None:
@@ -424,6 +425,7 @@ async def chunithm_sheet(
         footer=f"第 {pg}/{len(pages)} 页 · 共 {len(entries)} 谱面 · "
         f"{played}/{len(entries)}（{played / len(entries):.1%}）",
         stats=_sheet_counts(entries, score_map),
+        service=profile.service,
         theme=_default_theme(profile),
     )
     if png is not None:
