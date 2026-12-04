@@ -716,3 +716,83 @@ async def test_chu_score_list(app: App, chu_env):
             ctx.receive_event(bot, ev)
             _expect_session_api(ctx, 51001)
             ctx.should_finished()
+
+
+_REC_SCORES = [
+    {
+        "id": 3,
+        "song_name": "B.B.K.K.B.K.K.",
+        "level": "13+",
+        "level_index": 4,
+        "score": 1005000,
+        "rank": "ssp",
+    }
+]
+
+
+@pytest.mark.asyncio
+async def test_chu_recommend(app: App, chu_env, monkeypatch):
+    """中二推分推荐（C3）：边际增益候选出文本图；全部无边际 → 提示文本。"""
+    import nonebot
+
+    from nonebot_plugin_awmc_helper.core.render import tools as render_tools
+
+    monkeypatch.setattr(render_tools, "text_image_bytes", lambda _text: _FAKE_PNG)
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+
+    b = await binding_service.ensure("OneBot V11", "52001")
+    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+
+    # 1) ULTIMA 13.7 @ 1005000（无 rating → 公式回算 15.20）→ 增益 0.65
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+            json={"success": True, "code": 200, "data": _REC_SCORES}
+        )
+        async with app.test_matcher(score_query.chu_recommend_cmd) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=52001, message=Message("中二推分")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 52001)
+            ctx.should_call_send(ev, _img_reply(52001), result=None, bot=bot)
+            ctx.should_finished()
+
+    # 2) 全员无边际（AJC 封顶）→ 提示文本
+    ajc_scores = [
+        {"id": 3, "level_index": 4, "score": 1010000, "rating": 15.85},
+    ]
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+            json={"success": True, "code": 200, "data": ajc_scores}
+        )
+        async with app.test_matcher(score_query.chu_recommend_cmd) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=52001, message=Message("中二推分")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 52001)
+            ctx.should_call_send(
+                ev,
+                Message(
+                    [
+                        MessageSegment.at(52001),
+                        MessageSegment.text(
+                            " 没有可推分的谱面"
+                            "（SSS+ 及以上无边际，BAS/ADV 无定数不入候选）"
+                        ),
+                    ]
+                ),
+                result=None,
+                bot=bot,
+            )
+            ctx.should_finished()

@@ -79,7 +79,7 @@ from ...core.net_score import net_best50_card
 from ...core.render.chu import b50 as chu_b50_render
 from ...core.render.chu import score_info as chu_score_info
 from ...core.chunithm_score import cn_rows_of, prepare_chu_combo_env
-from ...core.chunithm_songs import chu_song_service
+from ...core.chunithm_songs import CHU_DIFF_DISPLAY, chu_song_service
 from ...core.games.chunithm import combo as chu_combo
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 from ...core.games.registry import (
@@ -88,6 +88,7 @@ from ...core.games.registry import (
     session_game,
     group_game_enabled,
 )
+from ...core.games.chunithm.recommend import recommend_score_up
 
 # b50 双游戏复用（C2，D5/D11）：handler 按发起人会话生效游戏分派
 # （舞萌 B35+B15 ↔ 中二 B30+N20），绝不跨游戏返回；其余查分族暂维持
@@ -145,6 +146,11 @@ combo50 = on_regex(
 # 由 chu_50_cmd（priority 1）先命中不进 combo，AJ50 = aj 条件 + 50 旗舰形态
 chu_combo50 = on_regex(
     at_tolerant(r"^(.+?)(50)$"), block=True, priority=5, rule=CHU_GATE
+)
+# 中二推分推荐（C3）：按「定数×分数增量对 rating 的边际」推荐候选谱面
+# （纯库 core/games/chunithm/recommend）；推分 = 推到 SSS+（rating 封顶点）
+chu_recommend_cmd = on_command(
+    "中二推分", aliases={"chu推分", "chunithm推分"}, block=True, rule=CHU_GATE
 )
 minfo = on_command(
     "minfo",
@@ -748,6 +754,45 @@ async def _chu_combo_query(
     await UniMessage.image(raw=png).finish(at_sender=True)
 
 
+@chu_recommend_cmd.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+):
+    """中二推分推荐（C3）：全量成绩 × CN 曲库 → 边际增益 top10 出文本图。
+
+    边际 = 推到 SSS+ 的 rating 增益（定数 + 2.15 − 当前 rating）；候选
+    装配在纯库 recommend_score_up，子插件只消费结果（硬规则 1/2）。"""
+    binding, profile = await resolve_query_binding_game(session, event, GAME_CHUNITHM)
+    src = source_for(GAME_CHUNITHM, profile.service)
+    if not isinstance(src, ChuSourceBase):
+        raise UserScoreError("当前中二数据源暂不支持推分推荐")
+    scores, catalog = await asyncio.gather(
+        src.chu_scores_all(binding, profile, notify_slow=slow_notice()),
+        chu_song_service.ensure_loaded(),
+    )
+    items = recommend_score_up(scores, cn_rows_of(catalog))
+    if not items:
+        await UniMessage.text(
+            " 没有可推分的谱面（SSS+ 及以上无边际，BAS/ADV 无定数不入候选）"
+        ).finish(at_sender=True)
+    lines = []
+    for i, it in enumerate(items, 1):
+        diff = CHU_DIFF_DISPLAY.get(it.chart.difficulty, it.diff_name)
+        lines.append(
+            f"{i}. {it.row.title}｜{diff} {it.ds:.1f}｜"
+            f"{it.score:,}（{it.rating:.2f}）→ SSS+ {it.target_score:,}"
+            f"（{it.target_rating:.2f}）＋{it.gain:.2f}"
+        )
+    head = f"中二 推分推荐（按边际 rating 增益 Top {len(items)}）"
+    from ...core.render.tools import text_image_bytes
+
+    await UniMessage.image(raw=text_image_bytes(head + "\n" + "\n".join(lines))).finish(
+        at_sender=True
+    )
+
+
 @chu_combo50.handle()
 @handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
 async def _(
@@ -1052,6 +1097,19 @@ help_registry.declare(
                 "寸/名刀：判定线 百万/SSS+/理论值，线宽 100 分；\n"
                 "寸=分数降序、名刀=超出量升序\n"
                 "例：AJ50、东方50、新曲50、紫sss+50、寸50、sun xverse50"
+            ),
+        ),
+        CommandSpec(
+            games=_CHU_GAMES,
+            matcher=chu_recommend_cmd,
+            name="中二推分",
+            capability=Capability.SCORES_ALL,
+            brief="推分推荐：定数×分数增量对 rating 的边际 Top10（@某人=代查）",
+            detail=(
+                "格式：中二推分（chu推分 同效）\n"
+                "边际 = 推到 SSS+（1,009,000）的 rating 增益（定数 +2.15 封顶"
+                "−当前 rating），按增益降序推荐；\n"
+                "SSS+ 及以上无边际、BAS/ADV 无定数不入候选。"
             ),
         ),
         CommandSpec(

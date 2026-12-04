@@ -1726,8 +1726,8 @@ async def chu_env(tmp_path, monkeypatch):
 
     from nonebot_plugin_awmc_helper.core import store
     from nonebot_plugin_awmc_helper.core import binding as binding_mod
-    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
     from nonebot_plugin_awmc_helper.plugins.tables import chu as chu_table_mod
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
 
     store.set_db_file(tmp_path / "awmc.db")
     await store.init_db()
@@ -1809,9 +1809,9 @@ async def test_chu_ds_table_active_game(app: App, chu_env):
 async def test_chu_ds_table_score_tinting(app: App, chu_env):
     """中二定数表成绩染色（C3）：有成绩行追加达成标（CLEAR 徽章汉字优先，
     缺席回落评级档）。"""
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
     from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuClearType
     from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuScore
-    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     chu_env[(2605, 3)] = ChuScore(
         id=2605, level_index=3, score=1009100, clear=ChuClearType.ABSOLUTE
@@ -1916,9 +1916,9 @@ def test_progress_cmd_rule_keeps_maimai_genre_forms():
 async def test_chu_sheet_and_version_progress(app: App, chu_env):
     """中二完成表 / 版本进度（C3）：条件谱面集盖章与 CN 批次分区统计
     （13级 = 快照锚 3 谱面：2605/2816/6，真实值对拍）。"""
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
     from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuClearType
     from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuScore
-    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     chu_env[(2605, 3)] = ChuScore(
         id=2605, level_index=3, score=1009100, clear=ChuClearType.ABSOLUTE
