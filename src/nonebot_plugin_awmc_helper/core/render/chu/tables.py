@@ -88,6 +88,47 @@ _PANEL_X = (34, 1366)
 _FOOTER_PANEL = (240, -58, 1160, -16)
 """页脚署名磨砂条（demo (240,1284,1160,1326) 的相对底边形态）。"""
 
+# --- 版本制覇表页头（定稿场景②，tune_c2_borders_v3.py 逐行同构）-----------
+# demo 面板上缘 594 → 本页 136（对齐①系标题墨迹上沿）；以下纵距均为相对
+# 面板上缘的定稿 delta：Logo +16 / 牌 +20 / 条件行 +84 / 进度格 +22 /
+# 栏内分隔线 +118 / 网格首行 +134（demo 分隔线→行 +16）。
+_CONQUEST_PANEL_TOP = 136
+
+_CONQUEST_LOGO_POS = (58, 16)
+_CONQUEST_LOGO_BOX = (156, 98)
+"""版本 Logo（demo thumbnail((156, 98)) 贴 (58, 610)=面板+16）。"""
+
+_CONQUEST_PLATE_BOX = (490, 58)
+_CONQUEST_PLATE_POS = (228, 20)
+"""官方制霸牌 608×72 → 定稿缩放 490×58，贴 (228, 614)=面板+20。"""
+
+_CONQUEST_COND_POS = (232, 84)
+"""条件行 500×26（f_title 12.5 GRAY_TEXT，demo (232, 678)=面板+84）。"""
+
+_CONQUEST_PROG_POS_X = 744
+_CONQUEST_PROG_POS_Y = 22
+_CONQUEST_PROG_STEP = 148
+_CONQUEST_PROG_BOX = (138, 76)
+_CONQUEST_PROG_BAND_H = 22
+_CONQUEST_PROG_COLORS = {
+    "basic": (46, 188, 138),
+    "advanced": (242, 154, 46),
+    "expert": (232, 86, 105),
+    "master": (151, 86, 219),
+}
+"""四难度进度格（demo `px0 = 744 + pi * 148`，138×76，头带 22px；配色
+BASIC 绿 / ADVANCED 橙 / EXPERT 红 / MASTER 紫——定稿逐项同值）。"""
+
+_CONQUEST_SEP_Y = 118
+"""栏内分隔线（demo `d2.line([(56,712),(1344,712)])` = 面板+118，2px 薄荷）。"""
+
+_CONQUEST_ROW_OFF = 134
+"""网格首行纵距（分隔线 +16，demo 824）。"""
+
+_DIFF_SLOT_KEYS: "tuple[str, ...]" = ("basic", "advanced", "expert", "master")
+"""制霸达成点槽序（BAS→MAS，色取 :data:`_CONQUEST_PROG_COLORS`）。"""
+
+
 _STAMP_COLORS: "dict[str, tuple[int, int, int]]" = {
     "天地": (151, 86, 219),
     "绝": (66, 158, 226),
@@ -332,6 +373,7 @@ def _render_cell(
     circle_key: "str | None" = None,
     kanji: "str | None" = None,
     ds_text: "str | None" = None,
+    dots: "list[int] | None" = None,
 ) -> Image.Image:
     """85×85 单元格（定稿 ``render_cell_v3`` 逐行同构）：曲绘 77×77 @ (4,4)
     → 白罩/黑罩 @ (5,5) 75×75 → 立体字（白罩下冷靛影）或圆章严格居中
@@ -339,7 +381,9 @@ def _render_cell(
     （同色系深阴影 + 白字）。``kanji``：WE 汉字标附加于左下（定稿无此
     要素——中二 WE 谱的 kanji☆star 语境扩展，白字深描边）。``ds_text``：
     左上定数小标 (22.5,7.5)（与耳标对称位、同规格——定数表连续网格形态
-    的定数信息位，替代分节标签）。"""
+    的定数信息位，替代分节标签）。``dots``：难度达成点槽位（制霸表，舞萌
+    牌单完成表同构——达标的每个难度槽一枚色点，⌀17 缝 2 底行撑满内窗，
+    槽序 BAS→MAS，色 = 页头四难度格同源配色）。"""
     from PIL import ImageFilter
 
     s = 85
@@ -388,6 +432,18 @@ def _render_cell(
     S = 2
     tl = Image.new("RGBA", (s * S, s * S), (0, 0, 0, 0))
     td = ImageDraw.Draw(tl)
+    if dots:
+        # 难度达成点（舞萌牌单同构：14×14 圆点、槽序 BAS→MAS、白描边；
+        # 内窗底行 y 63..77，色与页头四难度格同源）
+        for slot in dots:
+            # ⌀17 / 缝 2：四点撑满内窗宽 74/75、底缘贴窗底（用户定：密集观感）
+            x0 = round((5.5 + 19 * slot) * S)
+            td.ellipse(
+                [x0, 62 * S, x0 + 17 * S - 1, 62 * S + 17 * S - 1],
+                fill=(*_CONQUEST_PROG_COLORS[_DIFF_SLOT_KEYS[slot]], 255),
+                outline=(*WHITE[:3], 235),
+                width=S,
+            )
     shadow = kit.DIFF_SPECS[diff_key]["shadow"]
     td.text(
         (62.5 * S + 1, 7.5 * S + 1),
@@ -571,6 +627,95 @@ def _complete_stats_bar(stats: "dict[str, str] | None" = None) -> Image.Image:
     return Image.alpha_composite(im, tl.resize((W, H), Image.Resampling.LANCZOS))
 
 
+def _conquest_header(im: Image.Image, header: dict) -> None:
+    """版本制覇表页头（定稿场景②逐行同构，绘制于磨砂面板内）：
+
+    版本 Logo ≤156×98 @(58,+16)（thumbnail 等比，素材缺失跳过——宁缺勿错
+    代）→ 官方制霸牌 608×72 定稿缩放 490×58 @(228,+20) → 条件行 500×26
+    f_title(12.5) GRAY_TEXT @(232,+84) → 四难度进度格 138×76（白底
+    (242,252,250,245) + 档色描边 2px + 档色头带 22px，label f_num(10) 白字
+    @(69,11) / 计数 f_num(19) 墨色 (44,56,72) @(69,49)）→ 栏内分隔线
+    (56..1344,+118) 2px (192,234,226)。牌缺失抛 FileNotFoundError（调用方
+    文本降级链）。
+    """
+    plate = _ui_sprite(header["plate_rel"])
+    if plate is None:
+        raise FileNotFoundError(f"chu/ui/{header['plate_rel']} 缺失")
+    plate = plate.resize(_CONQUEST_PLATE_BOX, Image.Resampling.LANCZOS)
+    im.alpha_composite(
+        plate,
+        (_CONQUEST_PLATE_POS[0], _CONQUEST_PANEL_TOP + _CONQUEST_PLATE_POS[1]),
+    )
+    logo = chu_assets.version_logo_by_nn(header.get("logo_nn"))
+    if logo is not None:
+        logo.thumbnail(_CONQUEST_LOGO_BOX, Image.Resampling.LANCZOS)
+        im.alpha_composite(
+            logo,
+            (_CONQUEST_LOGO_POS[0], _CONQUEST_PANEL_TOP + _CONQUEST_LOGO_POS[1]),
+        )
+    S = 2
+    tl = Image.new("RGBA", (500 * S, 26 * S), (0, 0, 0, 0))
+    ImageDraw.Draw(tl).text(
+        (4 * S, 13 * S),
+        header["cond_text"],
+        font=f_title(12.5 * S),
+        fill=GRAY_TEXT,
+        anchor="lm",
+    )
+    im.alpha_composite(
+        tl.resize((500, 26), Image.Resampling.LANCZOS),
+        (_CONQUEST_COND_POS[0], _CONQUEST_PANEL_TOP + _CONQUEST_COND_POS[1]),
+    )
+    d = ImageDraw.Draw(im)
+    for pi, (dlbl, cnt_s, col) in enumerate(header["diff_stats"]):
+        px0 = _CONQUEST_PROG_POS_X + pi * _CONQUEST_PROG_STEP
+        py0 = _CONQUEST_PANEL_TOP + _CONQUEST_PROG_POS_Y
+        d.rectangle(
+            [px0, py0, px0 + _CONQUEST_PROG_BOX[0], py0 + _CONQUEST_PROG_BOX[1]],
+            fill=(242, 252, 250, 245),
+            outline=(*col, 220),
+            width=2,
+        )
+        d.rectangle(
+            [px0, py0, px0 + _CONQUEST_PROG_BOX[0], py0 + _CONQUEST_PROG_BAND_H],
+            fill=(*col, 245),
+        )
+        tl_p = Image.new(
+            "RGBA",
+            (_CONQUEST_PROG_BOX[0] * S, _CONQUEST_PROG_BOX[1] * S),
+            (0, 0, 0, 0),
+        )
+        tpd = ImageDraw.Draw(tl_p)
+        tpd.text(
+            (69 * S, 11 * S),
+            dlbl,
+            font=f_num(10 * S),
+            fill=WHITE,
+            anchor="mm",
+        )
+        tpd.text(
+            (69 * S, 49 * S),
+            cnt_s,
+            font=f_num(19 * S),
+            fill=(44, 56, 72, 255),
+            anchor="mm",
+        )
+        im.alpha_composite(
+            tl_p.resize(
+                (_CONQUEST_PROG_BOX[0], _CONQUEST_PROG_BOX[1]), Image.Resampling.LANCZOS
+            ),
+            (px0, py0),
+        )
+    d.line(
+        [
+            (56, _CONQUEST_PANEL_TOP + _CONQUEST_SEP_Y),
+            (1344, _CONQUEST_PANEL_TOP + _CONQUEST_SEP_Y),
+        ],
+        fill=(192, 234, 226, 255),
+        width=2,
+    )
+
+
 def render_cover_grid(
     page: "list[tuple[str, list[dict]]]",
     *,
@@ -578,6 +723,7 @@ def render_cover_grid(
     footer: str,
     stats: "dict[str, str] | None" = None,
     show_ds: bool = False,
+    header: "dict | None" = None,
     service: "str | None" = None,
     theme: str = kit.DEFAULT_CHU_THEME,
 ) -> Image.Image:
@@ -587,6 +733,11 @@ def render_cover_grid(
     - ``stats`` 提供时贴 940×146 统计栏（(230,136)，分隔线 y=294）；
     - ``show_ds``：定数表连续网格形态——不分节（标签空段整段铺满），每格
       左上角标定数小标（稀疏节免横向留白）；
+    - ``header``（版本制覇表，demo 场景②契约）：制霸页头替代标题/统计栏
+      ——版本 Logo ≤156×98 @(58,+16) + 官方牌 608×72→490×58 @(228,+20) +
+      条件行 (232,+84) + 四难度进度格 138×76 @(744+i·148,+22) + 栏内分隔
+      线 (56..1344,+118)，网格首行 +134（面板上缘 136，对齐①系标题墨迹
+      上沿）；键 ``plate_rel``/``logo_nn``/``cond_text``/``diff_stats``；
     - 磨砂面板 (34..1366, top_bar) + 节标签（f_num 30 TEXT_MINT，与节首行
       上下居中）+ 12 列网格（步距 97/96）；
     - cell 组装见 :func:`_render_cell`（stamp → rank_pass/circle_pass/plain
@@ -598,30 +749,37 @@ def render_cover_grid(
         + max(0, len(page) - 1) * _GROUP_GAP
     )
     pad = _GROUP_GAP  # 面板内上下留白 = 等级节间距（30px，对称，用户定）
-    grid_top = 350 + pad
-    grid_bottom = grid_top + pad + gh + pad
+    if header is not None:
+        grid_top = _CONQUEST_PANEL_TOP
+        row_off = _CONQUEST_ROW_OFF
+    else:
+        grid_top = 350 + pad
+        row_off = pad
+    grid_bottom = grid_top + row_off + gh + pad
     height = grid_bottom + 128  # 页码行 + 署名条 + 底缘（随 grid_top 同步 +20）
     im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
-    # 页头无 Logo/立绘（C2 v3 demo 契约：标题 + 统计栏裸排，顶部装饰交由
-    # 动态底的顶饰/星光自然承担；b50 的 286 Logo 是名片卡专属）
-    draw_ss_text(
-        im,
-        (700, 138),
-        title,
-        f_title,
-        40,
-        WHITE,
-        anchor="mm",
-        stroke_width=5,
-        stroke_fill=kit.TITLE_STROKE,
-    )
-    if stats is not None:
-        bar_off = grid_top - 340
-        im.alpha_composite(_complete_stats_bar(stats), (230, _BAR_POS[1] + bar_off))
-        sep = theme_img("separator.png", theme)
-        im.alpha_composite(
-            sep.resize((1332, 18), Image.Resampling.LANCZOS), (34, _SEP_Y + bar_off)
+    if header is None:
+        # 页头无 Logo/立绘（C2 v3 demo 契约：标题 + 统计栏裸排，顶部装饰交由
+        # 动态底的顶饰/星光自然承担；b50 的 286 Logo 是名片卡专属）
+        draw_ss_text(
+            im,
+            (700, 138),
+            title,
+            f_title,
+            40,
+            WHITE,
+            anchor="mm",
+            stroke_width=5,
+            stroke_fill=kit.TITLE_STROKE,
         )
+        if stats is not None:
+            bar_off = grid_top - 340
+            im.alpha_composite(_complete_stats_bar(stats), (230, _BAR_POS[1] + bar_off))
+            sep = theme_img("separator.png", theme)
+            im.alpha_composite(
+                sep.resize((1332, 18), Image.Resampling.LANCZOS),
+                (34, _SEP_Y + bar_off),
+            )
     im = draw_rect_frosted_panel(
         im,
         (_PANEL_X[0], grid_top, _PANEL_X[1], grid_bottom),
@@ -630,7 +788,9 @@ def render_cover_grid(
         top_bar=True,
         shadow_alpha=38,
     )
-    cur = grid_top + pad
+    if header is not None:
+        _conquest_header(im, header)
+    cur = grid_top + row_off
     for label, cells in page:
         if label:  # 定数表连续网格形态以空标签整段铺满（稀疏节免留白）
             tl = Image.new("RGBA", (130 * 2, 85 * 2), (0, 0, 0, 0))
@@ -654,7 +814,13 @@ def render_cover_grid(
             mode = cell.get("mode", "plain")
             rank_key = cell.get("rank_key")
             circle_key = cell.get("circle_key")
-            border = theme_img(f"border_{cell['diff_key']}.png", theme)
+            # 制霸表单格 = base 中性框（舞萌牌单完成表同构，diff_key 取代表
+            # 难度 master 仅供耳标阴影配色）
+            border = (
+                theme_img("border_table_base.png", theme)
+                if cell.get("base_frame")
+                else theme_img(f"border_{cell['diff_key']}.png", theme)
+            )
             im.alpha_composite(
                 _render_cell(
                     border,
@@ -666,6 +832,7 @@ def render_cover_grid(
                     circle_key=circle_key,
                     kanji=cell.get("kanji"),
                     ds_text=f"{cell['ds']:.1f}" if show_ds and cell.get("ds") else None,
+                    dots=cell.get("dots"),
                 ),
                 (x, y),
             )

@@ -175,6 +175,15 @@ def version_logo_image(
     return Image.open(path).convert("RGBA") if path.exists() else None
 
 
+def version_logo_by_nn(nn: "int | None") -> "Image.Image | None":
+    """按代序号直取版本 Logo（制霸表页头用——页头代来自指令解析而非曲行；
+    素材缺失返回 None，渲染跳过贴图，宁缺勿错代）。"""
+    if nn is None:
+        return None
+    path = Path(plugin_config.awmc_static_path) / "chu" / "version" / f"{nn:02d}.png"
+    return Image.open(path).convert("RGBA") if path.exists() else None
+
+
 # ---------------------------------------------------------------------------
 # 收藏品（角色/名牌）本地缓存 + 批量曲绘预热 + QQ 头像回退（C2 b50 名片用）
 # ---------------------------------------------------------------------------

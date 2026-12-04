@@ -389,3 +389,96 @@ async def test_chu_cover_grid_smoke(chu_assets_ready, monkeypatch):
     data2 = image_to_bytes(im2.convert("RGB"))
     assert data2[:4] == b"\x89PNG"
     assert len(data2) > 150_000
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_chu_conquest_grid_smoke(chu_assets_ready, monkeypatch, tmp_path):
+    """版本制霸表（定稿场景②页头 + 舞萌牌单同构格）：**每曲一槽**——
+    base 中性框 + MASTER 达标白罩章（银/将评级字、神 AJ 圆章）+ 四难度
+    达成点（14×14 @ (6+19·槽, 63)，槽色同页头四难度格）。锚：24000 批次
+    = id 2816 RE Aoharu 独曲四难度。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.config import plugin_config
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.core.render.chu import tables as chu_tables
+    from nonebot_plugin_awmc_helper.core.render.tools import image_to_bytes
+    from nonebot_plugin_awmc_helper.core.chunithm_score import cn_rows_of
+    from nonebot_plugin_awmc_helper.core.games.chunithm import conquest
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import (
+        ChuRankType,
+        ChuDifficulty,
+    )
+
+    monkeypatch.setattr(plugin_config, "awmc_assets_online", False)
+
+    async def _no_net(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(chu_assets, "ensure_jackets", _no_net)
+
+    catalog = chu_fixtures.make_chu_catalog()
+    rows = cn_rows_of(catalog)
+    query = conquest.parse_conquest_query("xverse银")
+    assert query is not None
+    songs = conquest.conquest_song_entries(rows, query.code)
+    assert len(songs) == 1  # 锚：RE Aoharu 独曲（BAS/ADV/EXP/MAS 无 ULTIMA）
+    row, charts = songs[0]
+    master = charts[ChuDifficulty.MASTER]
+
+    def _mk_cell(*, mode, rank_key=None, circle_key=None, dots):
+        return {
+            "song_id": row.id,
+            "diff_key": "master",
+            "base_frame": True,
+            "mode": mode,
+            "rank_key": rank_key,
+            "circle_key": circle_key,
+            "dots": dots,
+            "ds": master.level_value or 0.0,
+        }
+
+    # 银档：MASTER 达标白罩评级字 + 全点；神档：AJC 圆章 + 前两难度点
+    spirit_cell = _mk_cell(mode="rank_pass", rank_key="SSS", dots=[0, 1, 2, 3])
+    legend_cell = _mk_cell(mode="circle_pass", circle_key="AJC", dots=[0, 1])
+    groups = [(master.level or "-", [spirit_cell])]
+    diff_stats = [
+        (diff.name, "1/1", chu_tables._CONQUEST_PROG_COLORS[diff.name.lower()])
+        for diff in ChuDifficulty
+        if diff
+        in (
+            ChuDifficulty.BASIC,
+            ChuDifficulty.ADVANCED,
+            ChuDifficulty.EXPERT,
+            ChuDifficulty.MASTER,
+        )
+    ]
+    header = {
+        "plate_rel": query.plate_rel,
+        "logo_nn": query.gen.gen_no,
+        "cond_text": query.cond_text,
+        "diff_stats": diff_stats,
+    }
+    im = chu_tables.render_cover_grid(
+        groups,
+        title="",
+        footer="第 1/1 页 · 共 1 曲 · 银制霸 1/1（100.0%）",
+        header=header,
+    )
+    assert im.size[0] == 1400
+    data = image_to_bytes(im.convert("RGB"))
+    assert data[:4] == b"\x89PNG"
+    assert len(data) > 150_000
+    im.convert("RGB").save(tmp_path / "chu_conquest_sheet.png")
+
+    legend = conquest.parse_conquest_query("xverse神")
+    assert legend is not None
+    im3 = chu_tables.render_cover_grid(
+        [(master.level or "-", [legend_cell])],
+        title="",
+        footer="共 1 曲 · 神达成 0/1（0.0%）",
+        header={**header, "plate_rel": legend.plate_rel, "cond_text": legend.cond_text},
+    )
+    assert image_to_bytes(im3.convert("RGB"))[:4] == b"\x89PNG"
+    assert ChuRankType.SSSP is not None  # 评级键命名守护（SSSp 文件名映射）
