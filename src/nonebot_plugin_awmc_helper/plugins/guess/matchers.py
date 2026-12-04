@@ -10,16 +10,15 @@ from nonebot_plugin_alconna.uniseg import UniMessage
 from .game import GUESS_FEATURE, _games, _reveal, _game_of, _start_game, _handle_answer
 from ...core.help import CommandSpec, help_registry
 from ...core.utils import NoTail, group_id_of, handle_errors, apply_group_switch
-from ...core.games.protocol import GAME_MAIMAI
-from ...core.games.registry import MAI_GATE
+from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 
-# 猜歌族为舞萌曲池（中二池随 C4，届时改复用分派）：MAI_GATE 中二态
-# 静默（D3）；guess_answer 不挂——答案拦截是对局状态机的一部分，
-# 不受游戏切换影响（局内锁开局者游戏归 C4，D4）
-guess = on_command("猜歌", block=True, rule=MAI_GATE)
-guess_pic = on_command("猜曲绘", block=True, rule=MAI_GATE)
-guess_reset = on_command("重置猜歌", block=True, rule=MAI_GATE)
-guess_switch = on_regex(r"^(开启|关闭)mai猜歌$", block=True, rule=MAI_GATE)
+# 猜歌族为跨游戏复用指令（C4/D5）：撤游戏门禁，开局按发起人 active_game
+# 分池（D4 锁开局者游戏——对局状态机存 game，开局文案标明游戏，答题只
+# 匹配该局）；guess_answer 不挂——答案拦截是对局状态机的一部分，游戏无关
+guess = on_command("猜歌", block=True)
+guess_pic = on_command("猜曲绘", block=True)
+guess_reset = on_command("重置猜歌", block=True)
+guess_switch = on_regex(r"^(开启|关闭)(?:mai|中二)?猜歌$", block=True)
 
 
 async def _is_guess_answer(bot: Bot, event: Event) -> bool:
@@ -105,43 +104,44 @@ async def _(
 
 # ---------------------------------------------------------------- 帮助声明
 
-_MAI_GAMES = frozenset({GAME_MAIMAI})
-"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+_MULTI_GAMES = frozenset({GAME_MAIMAI, GAME_CHUNITHM})
+"""猜歌族为跨游戏复用指令（D5/C4）：开局按发起人 active_game 分池（D4）。"""
 
 help_registry.declare(
     plugin="awmc.guess",
     title="猜歌",
     category="fun",
-    description="群内猜歌游戏（按群开关）",
+    description="群内猜歌游戏（按群开关；舞萌/中二按开局者游戏分池）",
     commands=[
         CommandSpec(
-            games=_MAI_GAMES,
+            games=_MULTI_GAMES,
             matcher=guess,
             name="猜歌",
-            brief="开启猜歌对局（特征提示逐轮递进，超时揭晓）",
+            brief="开启猜歌对局（按发起人游戏分池，特征提示逐轮递进）",
             detail=(
-                "发送「猜歌」开启对局："
+                "发送「猜歌」开启对局：曲池随发起人当前游戏（开局文案标明），"
                 "6 条特征提示逐轮递进 + 曲绘裁剪，猜中或超时揭晓答案。"
+                "对局期间群内切游戏不影响该局（答题只匹配该局游戏）。"
             ),
         ),
         CommandSpec(
-            games=_MAI_GAMES,
+            games=_MULTI_GAMES,
             matcher=guess_pic,
             name="猜曲绘",
-            brief="开启猜曲绘对局（直接发裁剪曲绘）",
+            brief="开启猜曲绘对局（直接发裁剪曲绘，按发起人游戏分池）",
         ),
         CommandSpec(
-            games=_MAI_GAMES,
+            games=_MULTI_GAMES,
             matcher=guess_reset,
             name="重置猜歌",
             brief="强制结束当前对局并揭晓答案",
         ),
         CommandSpec(
-            games=_MAI_GAMES,
             matcher=guess_switch,
             name="开启/关闭mai猜歌",
+            aliases=("开启中二猜歌",),
             scope="群管",
-            brief="本群猜歌开关（关闭时终止进行中对局）",
+            brief="本群猜歌开关（舞萌/中二共用，关闭时终止进行中对局）",
         ),
     ],
 )

@@ -18,6 +18,39 @@ async def songs(tmp_path):
     store.set_db_file(None)
 
 
+@pytest.fixture
+async def chu_songs(tmp_path):
+    """隔离 DB + 注入中二快照 catalog（猜歌中二池用例，C4）。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    store.set_db_file(tmp_path / "awmc.db")
+    await store.init_db()
+    await chu_song_service.inject(chu_fixtures.make_chu_catalog())
+    yield
+    chu_song_service._ready.clear()
+    chu_song_service._catalog = None
+    store.set_db_file(None)
+
+
+def _session(user_id: str, group_id: str = "g1", platform: str = "OneBot V11"):
+    """直驱 game 层的 uninfo Session 构造（platform 须与绑定行一致）。"""
+    from nonebot_plugin_uninfo import User, Scene, Session, SceneType
+
+    return Session(
+        self_id="test",
+        adapter="OneBot V11",
+        scope="qq_client",
+        scene=Scene(id=group_id, type=SceneType.GROUP),
+        user=User(id=user_id),
+        member=None,
+        operator=None,
+        platform=platform,
+    )
+
+
 @pytest.mark.asyncio
 async def test_guess_crop_smoke(songs):
     """FFT 裁剪冒烟：输入输出尺寸正确。"""
@@ -237,3 +270,178 @@ async def test_guess_cmd_bare_starts(app, songs, monkeypatch):
 
     await _run_one(app, matchers.guess, "猜歌", finished=False)
     assert started == [False]
+
+
+# ---------------------------------------------------------------------------
+# C4 娱乐复用：中二曲池 + 锁开局者游戏（D4）双游戏混切回归
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_guess_chu_pool(chu_songs, monkeypatch):
+    """中二池口径：CN 视图排 WE-only 独立行；答案含落雪别名；提示走中二
+    特征；猜曲绘素材走中二曲绘链。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import (
+        chu_song_service,
+        is_we_only,
+    )
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.plugins.guess import chu as guess_chu
+    from nonebot_plugin_awmc_helper.plugins.guess import game as guess_game
+
+    # 落雪别名入库（快照真实别名：id 3 = bbkkbkk/bk）→ 服务索引热更新
+    await store.save_chu_aliases("lxns", {3: ["bbkkbkk", "bk"]})
+    await chu_song_service.reload_aliases()
+
+    song = await guess_game._pick_song(GAME_CHUNITHM)
+    assert song is not None
+    assert song.is_cn and not is_we_only(song)  # WE-only 独立行不入池
+
+    aliases = await guess_chu.aliases_of(song)
+    game = guess_game.GuessGame(
+        song,
+        pic_mode=False,
+        group_id="c1",
+        bot=None,
+        event=None,
+        game=GAME_CHUNITHM,
+        aliases=aliases,
+    )
+    assert game.game == GAME_CHUNITHM
+    assert str(song.id) in game.answers
+    assert song.title.lower() in game.answers
+    if song.id == 3:
+        assert game.match("bbkkbkk")  # 落雪社区别名可作答
+    hints = [game.next_hint() for _ in range(len(game.hints))]
+    assert hints and all(h.startswith("提示") for h in hints)
+    assert game.next_hint() is None  # 提示耗尽后进曲绘阶段
+
+    # 猜曲绘素材：中二曲绘链（下载桩掉，缓存缺失回占位图）FFT 裁剪出图
+    async def _no_download(sid, **kw):
+        from pathlib import Path
+
+        return Path("/nonexistent")
+
+    monkeypatch.setattr(chu_assets, "ensure_jacket", _no_download)
+    png = await guess_chu.cover_hint_bytes(song)
+    assert png.startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_guess_starter_game_lock(songs, chu_songs, monkeypatch):
+    """D4 锁开局者游戏（双游戏混切回归）：
+    - 中二态用户开局 → 该局锁中二、开局文案标明「中二节奏」；
+    - 舞萌态用户再开局 → 提示对局所属（中二节奏），不开新局不换池；
+    - 答题只匹配该局：舞萌曲名不命中、中二曲名命中揭晓（中二卡路径）；
+    - 对局结束舞萌态开局 → 舞萌池 + 文案带「舞萌DX」。
+    """
+    from nonebot.exception import FinishedException
+
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import (
+        GAME_CHUNITHM,
+        GAME_MAIMAI,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chu import adapt as chu_adapt
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.plugins.guess import game as guess_game
+
+    b = await binding_service.ensure("OneBot V11", "10001")
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+
+    sends: list[str] = []
+
+    class _FakeUniMsg:
+        def __init__(self, parts):
+            self.parts = parts
+
+        @staticmethod
+        def text(t):
+            return _FakeUniMsg([t])
+
+        def image(self, **kw):
+            return self
+
+        async def send(self, *a, **kw):
+            sends.append("".join(self.parts))
+
+        async def finish(self, *a, **kw):
+            sends.append("".join(self.parts))
+            raise FinishedException
+
+    monkeypatch.setattr(guess_game, "UniMessage", _FakeUniMsg)
+
+    async def _noop_loop(game_obj):
+        return None
+
+    async def _fake_detail_png(row):
+        return b""
+
+    monkeypatch.setattr(guess_game, "_game_loop", _noop_loop)
+    monkeypatch.setattr(chu_adapt, "detail_png", _fake_detail_png)
+
+    # 1) 中二态用户（10001）开局 → 锁中二 + 文案带游戏名
+    await guess_game._start_game(
+        _session("10001", "mix"), pic_mode=False, bot=None, event=None
+    )
+    assert sends[-1] == " 猜歌开始（中二节奏），直接回复曲目名称/别名/ID 作答"
+    chu_game = guess_game._game_of("mix")
+    assert chu_game is not None and chu_game.game == GAME_CHUNITHM
+
+    # 2) 舞萌态用户（10002，默认态）再开局 → 提示对局所属，不开新局
+    with pytest.raises(FinishedException):
+        await guess_game._start_game(
+            _session("10002", "mix"), pic_mode=False, bot=None, event=None
+        )
+    assert "本群已有进行中的猜歌（中二节奏）" in sends[-1]
+    assert guess_game._game_of("mix") is chu_game
+
+    # 3) 答题只匹配该局：舞萌曲名不命中（互串防护）
+    mai_song = (await song_service.get_all())[0]
+    if mai_song.title.lower() not in chu_game.answers:
+        assert not await guess_game._handle_answer(
+            _session("10002", "mix"), mai_song.title
+        )
+        assert guess_game._game_of("mix") is chu_game
+
+    # 4) 中二曲名命中 → 揭晓并清理（winner=作答者）
+    assert await guess_game._handle_answer(
+        _session("10002", "mix"), chu_game.song.title
+    )
+    assert guess_game._game_of("mix") is None
+    assert any("答案是" in s for s in sends)
+
+    # 5) 对局结束舞萌态开局 → 舞萌池 + 文案带「舞萌DX」
+    await guess_game._start_game(
+        _session("10002", "mix"), pic_mode=False, bot=None, event=None
+    )
+    assert sends[-1] == " 猜歌开始（舞萌DX），直接回复曲目名称/别名/ID 作答"
+    mai_game = guess_game._game_of("mix")
+    assert mai_game is not None and mai_game.game == GAME_MAIMAI
+    assert mai_game.song in await song_service.get_all()
+    await guess_game._reveal(mai_game, "已强制结束。")  # 清理对局防泄漏
+
+
+@pytest.mark.asyncio
+async def test_guess_chu_pic_cover_dispatch(chu_songs, monkeypatch):
+    """猜曲绘开局分派：中二局走中二曲绘链（占位图兜底）FFT 裁剪出图。"""
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.plugins.guess import chu as guess_chu
+    from nonebot_plugin_awmc_helper.plugins.guess import game as guess_game
+
+    async def _no_download(sid, **kw):
+        from pathlib import Path
+
+        return Path("/nonexistent")
+
+    monkeypatch.setattr(chu_assets, "ensure_jacket", _no_download)
+    song = await guess_game._pick_song(GAME_CHUNITHM)
+    assert song is not None
+    game = guess_game.GuessGame(
+        song, pic_mode=True, group_id="c2", bot=None, event=None, game=GAME_CHUNITHM
+    )
+    png = await guess_game._cover_hint_bytes(game)
+    assert png.startswith(b"\x89PNG")

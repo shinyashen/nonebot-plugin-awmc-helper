@@ -17,6 +17,7 @@ D12 区服独立建模）——CN 视图 = ``is_cn`` 行、JP 视图 = ``is_jp``
   落雪单源，经 music_work 继承舞萌别名补交集曲覆盖，D7）。
 """
 
+import random as _random
 import asyncio
 
 from nonebot import logger
@@ -25,7 +26,7 @@ from . import store
 from ..constants import normalize_text, strip_chart_prefix
 from .games.protocol import GAME_MAIMAI, GAME_CHUNITHM, GameId, SongBrief
 from .games.chunithm.enums import ChuDifficulty, cn_version_name
-from .games.chunithm.fusion import ChuSongData
+from .games.chunithm.fusion import ChuSongData, ChuChartData
 
 CHU_DIFF_DISPLAY: dict[ChuDifficulty, str] = {
     ChuDifficulty.BASIC: "BASIC",
@@ -70,6 +71,15 @@ def version_display(row: ChuSongData) -> str:
 def category_display(row: ChuSongData) -> str:
     """行 → 分类显示（CN 中文译名优先，JP-only 显示日文 catname）。"""
     return row.genre_cn or row.genre_jp or "-"
+
+
+def level_summary(row: ChuSongData) -> str:
+    """行 → 推荐曲标级摘要（非 WE 谱 chart_line 连接；纯 WE 行如实展示 WE
+    谱——今日运势对齐舞萌「含宴谱」口径时可随到 WE-only 行）。"""
+    lines = [chart_line(c) for c in row.charts if not c.is_we]
+    if not lines:
+        lines = [chart_line(c) for c in row.charts]
+    return "/".join(lines)
 
 
 def brief_of_row(row: ChuSongData) -> SongBrief:
@@ -168,6 +178,55 @@ class ChunithmSongService:
     async def jp_rows(self) -> "list[ChuSongData]":
         """日服视图曲行（制霸领先代预览等 JP 口径消费；WE-only 独立行不入）。"""
         return await self._view("jp")
+
+    async def cn_rows(self) -> "list[ChuSongData]":
+        """CN 视图曲行（猜歌池等娱乐指令消费；WE-only 独立行不入——
+        与 :meth:`jp_rows` 对称的公开出口）。"""
+        return await self._view("cn")
+
+    async def random(
+        self,
+        *,
+        difficulty: "ChuDifficulty | None" = None,
+        level: "str | None" = None,
+        genre_group: "str | None" = None,
+        include_we: bool = False,
+        rng: "_random.Random | None" = None,
+    ) -> "tuple[ChuSongData, ChuChartData] | None":
+        """随机谱面（CN 视图，组织对齐舞萌 ``SongService.random``）：
+
+        - 按谱面均匀（(曲, 谱面) 对等权抽取），``rng`` 可注入（今日运势
+          「同人同日结果稳定」的种子随机，缺省进程全局随机）；
+        - ``include_we=False``（默认）排 WE 谱——对齐舞萌随机排宴谱口径，
+          WE-only 独立行随之不入池；``True`` 全谱面参与（今日运势对齐舞萌
+          「含宴谱」口径用，WE-only 行随之可入）；
+        - ``genre_group``：combo 分类组名（词表解析在调用方，公开词表
+          ``combo.GENRE_WORDS``）；匹配 = norm(genre_cn or genre_jp) ∈ 组
+          值集，与条件组合查询同源。
+        """
+        from .games.chunithm import combo as chu_combo
+
+        members = chu_combo.genre_group_members(genre_group) if genre_group else None
+        catalog = await self.ensure_loaded()
+        candidates: "list[tuple[ChuSongData, ChuChartData]]" = []
+        for row in catalog.values():
+            if not row.is_cn:
+                continue
+            if (
+                members is not None
+                and chu_combo.norm_text(row.genre_cn or row.genre_jp or "")
+                not in members
+            ):
+                continue
+            for chart in row.charts:
+                if chart.is_we and not include_we:
+                    continue
+                if difficulty is not None and chart.difficulty != difficulty:
+                    continue
+                if level is not None and chart.level != level:
+                    continue
+                candidates.append((row, chart))
+        return (rng or _random).choice(candidates) if candidates else None
 
     # -- 查询 ----------------------------------------------------------
 

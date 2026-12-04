@@ -252,6 +252,15 @@ _GENRE_WORDS: "dict[str, str]" = {
 }
 """分类条件词 → 组名（长词在 tokenizer 的 FMM 同层最长匹配自然先命中）。"""
 
+GENRE_WORDS = _GENRE_WORDS
+"""分类词表公开别名（随机曲「随个<分类>」的词表解析复用，勿另行维护）。"""
+
+
+def genre_group_members(group: str) -> "frozenset[str]":
+    """分类组名 → 归一匹配值集（随机曲按分类过滤复用；未知组名返回空集）。"""
+    return _GENRE_GROUPS.get(group, frozenset())
+
+
 _SIDE_WORDS: "dict[str, str]" = {
     "音击": "ongeki",
     "舞萌": "maimai",

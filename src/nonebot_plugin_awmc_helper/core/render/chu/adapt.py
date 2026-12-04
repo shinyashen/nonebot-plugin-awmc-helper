@@ -145,4 +145,30 @@ def we_label_of(row: ChuSongData) -> str:
     return f"WORLD'S END  {we.we_kanji} {star}".strip()
 
 
-__all__ = ["detail_dict", "format_const", "list_dict", "lv_str_of", "we_label_of"]
+async def detail_png(row: ChuSongData) -> bytes:
+    """行 → mint 详情卡 PNG bytes（曲绘缺失先 ensure，落雪 CDN 本地缓存）。
+
+    猜歌揭晓 / 今日运势 / 随机曲等多个子插件的共享出图出口——子插件之间
+    禁止互相 import（硬规则 2），共享下沉 core 单源（与查歌族
+    ``plugins.music_query.chu._finish_detail`` 同一渲染链）。"""
+    from . import assets as chu_assets
+    from ..tools import image_to_bytes
+    from .chart_info import render_chart_info
+
+    await chu_assets.ensure_jacket(row.id, image_hash=row.image)
+    d = detail_dict(
+        row,
+        chu_assets.jacket_image(row.id),
+        chu_assets.version_logo_image(row),
+    )
+    return image_to_bytes(render_chart_info(d))
+
+
+__all__ = [
+    "detail_dict",
+    "detail_png",
+    "format_const",
+    "list_dict",
+    "lv_str_of",
+    "we_label_of",
+]

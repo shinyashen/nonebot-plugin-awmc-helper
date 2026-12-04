@@ -1,4 +1,9 @@
-"""猜歌对局核心：状态机、提示循环、开局/作答/揭晓编排（不注册 matcher）。"""
+"""猜歌对局核心：状态机、提示循环、开局/作答/揭晓编排（不注册 matcher）。
+
+对局状态机存 ``game``（C4/D4 锁开局者游戏）：开局按发起人 active_game
+分池（舞萌 ↔ 中二），开局文案标明所属游戏，答题只匹配该局——群内双
+游戏并存不互串。中二曲池/提示/曲绘在 :mod:`.chu` 域模块。
+"""
 
 import random
 import asyncio
@@ -8,6 +13,7 @@ from nonebot.adapters import Bot, Event
 from nonebot_plugin_uninfo import Session
 from nonebot_plugin_alconna.uniseg import UniMessage
 
+from . import chu as guess_chu
 from ...core import store
 from ...config import plugin_config
 from ...constants import GENRE_TO_ZH, version_zh
@@ -15,9 +21,13 @@ from ...core.songs import song_service, chart_of_color
 from ...core.types import Song, SongType, LevelIndex
 from ...core.utils import group_id_of
 from ...core.render import song as song_render
+from ...core.render.chu import adapt as chu_adapt
 from ...core.render.cover import crop_cover_randomly
 from ...core.render.tools import image_to_bytes
 from ...core.render.assets import assets
+from ...core.games.protocol import GAME_MAIMAI, GAME_DISPLAY, GAME_CHUNITHM, GameId
+from ...core.games.registry import session_game
+from ...core.games.chunithm.fusion import ChuSongData
 
 HOT_SAMPLE_THRESHOLD = 10000
 GUESS_FEATURE = "guess"
@@ -32,25 +42,34 @@ async def _guess_enabled(group_id: str | None) -> bool:
 
 
 class GuessGame:
-    """一局猜歌/猜曲绘。"""
+    """一局猜歌/猜曲绘（``game`` = 该局所属游戏，开局锁定，D4）。"""
 
     def __init__(
         self,
-        song: Song,
+        song: "Song | ChuSongData",
         *,
         pic_mode: bool,
         group_id: str,
         bot: Bot | None,
         event: Event | None,
+        game: GameId = GAME_MAIMAI,
+        aliases: "list[str] | None" = None,
     ) -> None:
         self.song = song
+        self.game = game
         self.group_id = group_id
         self.pic_mode = pic_mode
         # 提示循环是独立 task，脱离 handler 上下文，须显式携带 bot/event 发送
         self.bot = bot
         self.event = event
         self.answers = {str(song.id), song.title.lower()}
-        self.answers.update(a.lower() for a in song.aliases or [])
+        # 中二题目别名不走曲对象携带（ChuSongData 无 aliases 字段），由
+        # _start_game 取（native + inherited）后注入；舞萌保持原路径
+        if game == GAME_CHUNITHM:
+            self.answers.update(a.lower() for a in aliases or [])
+        else:
+            assert isinstance(song, Song)  # 题目类型随对局游戏（D4）
+            self.answers.update(a.lower() for a in song.aliases or [])
         self.hints = [] if pic_mode else self._build_hints()
         self.hint_index = 0
         self.task: asyncio.Task | None = None
@@ -59,27 +78,33 @@ class GuessGame:
         self.settled = False
 
     def _build_hints(self) -> list[str]:
+        if self.game == GAME_CHUNITHM:
+            song = self.song
+            assert isinstance(song, ChuSongData)  # 题目类型随对局游戏（D4）
+            return guess_chu.build_hints(song)
+        song = self.song
+        assert isinstance(song, Song)  # 舞萌题目恒为 Song（中二题目已在上方分支返回）
         options = [
-            f"它的 Expert 难度是 {self._level(LevelIndex.EXPERT)}",
-            f"它的 Master 难度是 {self._level(LevelIndex.MASTER)}",
-            f"它的分类是 {GENRE_TO_ZH.get(self.song.genre, self.song.genre.value)}",
-            f"它的版本是 {version_zh(self.song.version)}",
-            f"它的曲师是 {self.song.artist}",
-            f"它{'不' if not self._is_dx() else ''}是 DX 谱面",
-            f"它{'没' if not self._has_sd() else ''}有 SD 谱面",
-            f"它的 BPM 是 {self.song.bpm}",
+            f"它的 Expert 难度是 {self._level(song, LevelIndex.EXPERT)}",
+            f"它的 Master 难度是 {self._level(song, LevelIndex.MASTER)}",
+            f"它的分类是 {GENRE_TO_ZH.get(song.genre, song.genre.value)}",
+            f"它的版本是 {version_zh(song.version)}",
+            f"它的曲师是 {song.artist}",
+            f"它{'不' if not self._is_dx(song) else ''}是 DX 谱面",
+            f"它{'没' if not self._has_sd(song) else ''}有 SD 谱面",
+            f"它的 BPM 是 {song.bpm}",
         ]
         random.shuffle(options)
         return random.sample(options, 6)
 
-    def _has_sd(self) -> bool:
-        return bool(self.song.get_difficulties(SongType.STANDARD))
+    def _has_sd(self, song: Song) -> bool:
+        return bool(song.get_difficulties(SongType.STANDARD))
 
-    def _is_dx(self) -> bool:
-        return any(d.type == SongType.DX for d in self.song.get_difficulties())
+    def _is_dx(self, song: Song) -> bool:
+        return any(d.type == SongType.DX for d in song.get_difficulties())
 
-    def _level(self, index: LevelIndex) -> str:
-        d = chart_of_color(self.song, index, prefer=SongType.STANDARD)
+    def _level(self, song: Song, index: LevelIndex) -> str:
+        d = chart_of_color(song, index, prefer=SongType.STANDARD)
         return d.level if d else "无"
 
     def next_hint(self) -> str | None:
@@ -104,8 +129,11 @@ def _game_of(group_id: str | None) -> GuessGame | None:
     return _games.get(group_id) if group_id else None
 
 
-async def _pick_song() -> Song | None:
-    """热门题库（曲线样本和 > 10000），无曲线数据时退化为全曲库。"""
+async def _pick_song(game: GameId = GAME_MAIMAI) -> "Song | ChuSongData | None":
+    """按对局游戏取题（开局发起人游戏分池，D4）：舞萌热门题库（曲线样本
+    和 > 10000）退化全曲库；中二 CN 视图（:mod:`.chu`）。"""
+    if game == GAME_CHUNITHM:
+        return await guess_chu.pick_song()
     songs = await song_service.get_all()
 
     def curve_total(song: Song) -> int:
@@ -119,7 +147,12 @@ async def _pick_song() -> Song | None:
     return random.choice(pool) if pool else None
 
 
-async def _cover_hint_bytes(song: Song) -> bytes:
+async def _cover_hint_bytes(game: GuessGame) -> bytes:
+    song = game.song
+    if game.game == GAME_CHUNITHM:
+        assert isinstance(song, ChuSongData)  # 题目类型随对局游戏（D4）
+        return await guess_chu.cover_hint_bytes(song)
+    assert isinstance(song, Song)
     cover = assets.cover(song.id)
     return image_to_bytes(crop_cover_randomly(cover))
 
@@ -136,11 +169,16 @@ async def _reveal(game: GuessGame, prefix: str) -> None:
         if not game.task.done():
             game.task.cancel()
     suffix = f"（{game.winner}）" if game.winner else ""
+    song = game.song
+    if game.game == GAME_CHUNITHM:
+        assert isinstance(song, ChuSongData)  # 题目类型随对局游戏（D4）
+        png = await chu_adapt.detail_png(song)
+    else:
+        assert isinstance(song, Song)
+        png = song_render.song_card_bytes(song)
     await (
-        UniMessage.text(
-            f"{prefix}答案是：{game.song.title}（ID {game.song.id}）{suffix}"
-        )
-        .image(raw=song_render.song_card_bytes(game.song))
+        UniMessage.text(f"{prefix}答案是：{song.title}（ID {song.id}）{suffix}")
+        .image(raw=png)
         .send(at_sender=True)
     )
 
@@ -159,7 +197,7 @@ async def _game_loop(game: GuessGame) -> None:
                 await UniMessage.text(hint).send(game.event, game.bot, at_sender=True)
                 await asyncio.sleep(plugin_config.awmc_guess_interval)
             await (
-                UniMessage.image(raw=await _cover_hint_bytes(game.song))
+                UniMessage.image(raw=await _cover_hint_bytes(game))
                 .text("最后提示：曲绘裁剪")  # 图片段自身换行，前导 \n 是空行
                 .send(game.event, game.bot, at_sender=True)
             )
@@ -181,26 +219,41 @@ async def _start_game(session: Session, pic_mode: bool, bot: Bot, event: Event) 
         await UniMessage.text(
             " 本群已关闭猜歌，请管理员使用「开启mai猜歌」开启"
         ).finish(at_sender=True)
-    song = await _pick_song()  # 取曲在锁外：并发取曲只读曲库，无害
+    # 锁开局者游戏（D4）：按发起人 active_game 分池（游戏级开关关闭中二时
+    # session_game 已自动降级回舞萌）；取曲/取别名在锁外：只读曲库，无害
+    game_id = await session_game(session)
+    song = await _pick_song(game_id)
     if song is None:
         await UniMessage.text(" 曲库尚未就绪，请稍后再试").finish(at_sender=True)
+    aliases = None
+    if game_id == GAME_CHUNITHM:
+        assert isinstance(song, ChuSongData)  # 题目类型随对局游戏（D4）
+        aliases = await guess_chu.aliases_of(song)
     async with _start_lock:
-        if _game_of(group_id) is not None:
+        running = _game_of(group_id)
+        if running is not None:
             await UniMessage.text(
-                "本群已有进行中的猜歌，请先作答或使用「重置猜歌」"
+                f"本群已有进行中的猜歌（{GAME_DISPLAY[running.game]}），"
+                "请先作答或使用「重置猜歌」"
             ).finish(at_sender=True)
         # 开始/曲绘消息先发，再同步占位并起循环（占位与起 task 之间无 await）：
         # 对局可被作答时「开始」必已发出，不会出现揭晓先于开始消息
         mode_text = "猜曲绘开始" if pic_mode else "猜歌开始"
-        await UniMessage.text(f" {mode_text}，直接回复曲目名称/别名/ID 作答").send(
-            at_sender=True
-        )
+        await UniMessage.text(
+            f" {mode_text}（{GAME_DISPLAY[game_id]}），直接回复曲目名称/别名/ID 作答"
+        ).send(at_sender=True)
         game = GuessGame(
-            song, pic_mode=pic_mode, group_id=group_id, bot=bot, event=event
+            song,
+            pic_mode=pic_mode,
+            group_id=group_id,
+            bot=bot,
+            event=event,
+            game=game_id,
+            aliases=aliases,
         )
         _games[group_id] = game
         if pic_mode:
-            await UniMessage.image(raw=await _cover_hint_bytes(song)).send(
+            await UniMessage.image(raw=await _cover_hint_bytes(game)).send(
                 at_sender=True
             )
         game.task = asyncio.create_task(_game_loop(game))
