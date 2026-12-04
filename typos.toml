@@ -12,3 +12,8 @@ GAM = "GAM"            # 素材文件名前缀（UI_GAM_Gauge_DXScoreIcon）
 INFP = "INFP"          # 谱师实名 tag（はっぴー(INFP)，otoge-db MBTI 主题曲署名）
 aout = "aout"          # ffmpeg 滤镜图输出标签（[aout]）
 anull = "anull"        # ffmpeg anull 滤镜
+
+[files]
+extend-exclude = [
+  "tests/data",  # 真实快照 JSON（曲名/别名/店铺原样引用，非拼写域）
+]

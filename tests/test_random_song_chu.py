@@ -295,9 +295,9 @@ async def test_chu_what_rise_cmd(app: App, chu_env, monkeypatch):
 
     event = fake_group_message_event_v11(user_id=41006, message="中二什么加分")
     with respx.mock(assert_all_called=True) as m:
-        m.get(
-            "https://maimai.lxns.net/api/v0/user/chunithm/player/scores"
-        ).respond(json={"success": True, "code": 200, "data": _LX_SCORES})
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+            json={"success": True, "code": 200, "data": _LX_SCORES}
+        )
         async with app.test_matcher(rs_chu.chu_what_rise) as ctx:
             bot = ctx.create_bot(
                 base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
