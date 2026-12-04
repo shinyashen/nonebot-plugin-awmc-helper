@@ -279,7 +279,9 @@ def _group_rows(cells: "list[dict]") -> int:
     return (-(-len(cells) // _COLS)) if cells else 0
 
 
-def _rank_art_for_cell(rank_key: str) -> "Image.Image | None":
+def _rank_art_for_cell(
+    rank_key: str, max_w: "int | None" = None, max_h: "int | None" = None
+) -> "Image.Image | None":
     """Result_Rank 立体字按包络缩放（定稿 get_rank_art_for_cell 同构：
     bbox 裁净 → 宽高比分档 70×29 / 58×31 / 44×34）。"""
     art = _ui_sprite(f"rank_art_composed/rank_art_{rank_key}.png")
@@ -288,13 +290,15 @@ def _rank_art_for_cell(rank_key: str) -> "Image.Image | None":
     box = art.getbbox()
     if box:
         art = art.crop(box)
-    ratio = art.width / max(1, art.height)
-    if ratio >= 2.3:
-        max_w, max_h = 70, 29
-    elif ratio >= 1.5:
-        max_w, max_h = 58, 31
-    else:
-        max_w, max_h = 44, 34
+    if max_w is None or max_h is None:
+        # C2 定稿包络（按宽高比分档）；显式传参时用调用方包络（rise 卡 63×28）
+        ratio = art.width / max(1, art.height)
+        if ratio >= 2.3:
+            max_w, max_h = 70, 29
+        elif ratio >= 1.5:
+            max_w, max_h = 58, 31
+        else:
+            max_w, max_h = 44, 34
     sc = min(max_w / art.width, max_h / art.height)
     return art.resize(
         (max(1, round(art.width * sc)), max(1, round(art.height * sc))),
@@ -1096,58 +1100,108 @@ def render_progress_sections(
     return im
 
 
+def _rise_card(item: dict, theme: str) -> Image.Image:
+    """推分宽卡 460×150（舞萌 ``rise_score_*.png`` 同尺寸、卡内相对坐标
+    全部取自 ``_while_rise_pic``：封面 80@(25,41)、旧/新评级章 63×28@(115/275,82)、
+    标题 (112,44)、旧/新达成率 (180/340,71)、旧/新 Ra (215/385,96)、
+    ID (115,124)、等级 (285,124)、Ra+增益 (360,124)）。"""
+    from PIL import ImageFilter
+
+    w, h = 460, 150
+    accent = _diff_accent(item["diff_key"])
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    sh = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rectangle([3, 4, w - 1, h - 1], fill=(64, 108, 134, 40))
+    sh = sh.filter(ImageFilter.GaussianBlur(3))
+    im.alpha_composite(sh)
+    d = ImageDraw.Draw(im)
+    d.rectangle(
+        [0, 0, w - 2, h - 5],
+        fill=(255, 255, 255, 246),
+        outline=(*accent, 220),
+        width=2,
+    )
+    d.rectangle([2, 2, w - 4, 6], fill=(*accent, 245))
+    im.alpha_composite(
+        chu_assets.jacket_image(item["song_id"], theme=theme).resize(
+            (80, 80), Image.Resampling.LANCZOS
+        ),
+        (25, 41),
+    )
+    # 旧/新评级章（Result_Rank 立体字，63×28 包络）
+    for rel_x, display in ((115, item.get("old_rank")), (275, item.get("new_rank"))):
+        art = _rank_art_for_cell(display, 63, 28) if display else None
+        if art is not None:
+            im.alpha_composite(art, (rel_x, 82))
+    # 难度小标（中二无 SD/DX 型别，位置放难度缩写）
+    d.rectangle([210, 114, 270, 136], fill=(*accent, 235))
+    draw_ss_text(
+        im, (240, 125), item["diff_label"], f_num, 12, WHITE, anchor="mm"
+    )
+    draw_ss_text(
+        im,
+        (112, 44),
+        truncate_px(item["title"], f_title(17), 200),
+        f_title,
+        17,
+        accent,
+        anchor="lm",
+    )
+    draw_ss_text(
+        im, (115, 124), f"ID: {item['song_id']}", f_num, 18, accent, anchor="lm"
+    )
+    draw_ss_text(
+        im, (180, 71), item["old_ach"], f_num, 23, DARK_TEXT, anchor="mm"
+    )
+    draw_ss_text(
+        im, (215, 96), f"Ra: {item['old_ra']}", f_num, 16, GRAY_TEXT, anchor="mm"
+    )
+    draw_ss_text(
+        im, (340, 71), item["new_ach"], f_num, 23, TEXT_MINT, anchor="mm"
+    )
+    draw_ss_text(
+        im, (385, 96), f"Ra: {item['new_ra']}", f_num, 16, TEXT_MINT, anchor="mm"
+    )
+    draw_ss_text(
+        im, (285, 124), f"ds:{item['ds']:.1f}", f_num, 17, DARK_TEXT, anchor="lm"
+    )
+    draw_ss_text(
+        im, (360, 124), f"Ra +{item['gain']:.2f}", f_num, 17, DARK_TEXT, anchor="lm"
+    )
+    return im
+
+
 def render_rise_sections(
-    old_cards: "list[dict]",
-    new_cards: "list[dict]",
+    old_items: "list[dict]",
+    new_items: "list[dict]",
     *,
     footer: str,
     service: "str | None" = None,
     theme: str = kit.DEFAULT_CHU_THEME,
 ) -> Image.Image:
-    """推分推荐（舞萌 ``draw_rise`` 同构：旧/新两栏各 5 行）：
-
-    - 栏头：C5 ``title.png``（341×100）缩至 273×80 贴 (314,30)/(814,30)，
-      文案 f_title 18 居中 (450,68)/(950,68)——与舞萌 ``draw_rise`` 逐值一致；
-    - 行卡：C1 行卡自 (200,120)/(700,120) 起、步距 140；
-    - 页脚：免责文案 f_title 25 (700,height−84) + 署名 f_title 18
-      (700,height−36) 描边 2。
+    """推分推荐（舞萌 ``draw_rise`` 同构）：旧/新版本两栏，每栏宽卡 460×150、
+    起点 (200,120)/(700,120)、步距 140；栏头 title.png 273×80 @ (314/814,30)
+    + 文案 18pt (450/950,68)；页脚免责文案 25pt + 署名 18pt。
     """
-    from .b50 import render_score_card
-
-    content_end = 120 + max(len(old_cards), len(new_cards)) * 140
+    n = max(len(old_items), len(new_items))
+    content_end = 120 + (n - 1) * 140 + 150 if n else 120
     height = content_end + 160
     im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
-    # 无居中大标题（舞萌 draw_rise 契约：仅两栏 title.png 栏头）
-    cards_bg = {dk: theme_img(f"b50_score_{dk}.png", theme) for dk in kit.DIFF_KEYS_5}
-    cards_bg["worlds_end"] = theme_img("b50_score_worlds_end.png", theme)
     cap = theme_img("title.png", theme).resize((273, 80), Image.Resampling.LANCZOS)
-    for base_x, cap_x, cap_cx, label, cards in (
-        (200, 314, 450, "旧版本谱面推荐", old_cards),
-        (700, 814, 950, "新版本谱面推荐", new_cards),
+    for base_x, cap_x, cap_cx, label, items in (
+        (200, 314, 450, "旧版本谱面推荐", old_items),
+        (700, 814, 950, "新版本谱面推荐", new_items),
     ):
         im.alpha_composite(cap, (cap_x, 30))
         draw_ss_text(im, (cap_cx, 68), label, f_title, 18, DARK_TEXT, anchor="mm")
-        for i, item in enumerate(cards[:5]):
-            card = render_score_card(cards_bg[item["diff_key"]], idx_num=0, **item)
-            im.alpha_composite(card, (base_x, 120 + i * 140))
+        for i, item in enumerate(items[:5]):
+            im.alpha_composite(_rise_card(item, theme), (base_x + 30, 120 + i * 140))
     draw_ss_text(
-        im,
-        (700, height - 84),
-        "「谱面推荐不使用任何算法，仅供参考」",
-        f_title,
-        25,
-        DARK_TEXT,
-        anchor="mm",
+        im, (700, height - 84),
+        "「谱面推荐不使用任何算法，仅供参考」", f_title, 25, DARK_TEXT, anchor="mm",
     )
     draw_ss_text(
-        im,
-        (700, height - 36),
-        chu_credit_text(service),
-        f_title,
-        18,
-        DARK_TEXT,
-        anchor="mm",
-        stroke_width=2,
-        stroke_fill=WHITE,
+        im, (700, height - 36), chu_credit_text(service), f_title, 18, DARK_TEXT,
+        anchor="mm", stroke_width=2, stroke_fill=WHITE,
     )
     return im

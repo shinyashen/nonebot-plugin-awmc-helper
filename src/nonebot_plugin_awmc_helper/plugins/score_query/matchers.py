@@ -782,35 +782,39 @@ async def _(
             " 没有可推分的谱面（SSS+ 及以上无边际，BAS/ADV 无定数不入候选）"
         ).finish(at_sender=True)
     # 双栏推荐（舞萌 draw_rise 同构：旧/新版本各 5 行；title.png 栏头）
-    from ...core.render.chu import assets as chu_assets
     from ...core.render.chu import tables as chu_tables_render
     from ...core.render.tools import image_to_bytes
     from ...core.games.chunithm.combo import CN_CURRENT_VERSION
     from ...core.games.chunithm.enums import rank_of_score
 
-    def _card_of(it) -> dict:
+    def _rise_item(it) -> dict:
+        from ...core.games.chunithm.combo import RATE_DISPLAY
+
         return {
             "diff_key": it.chart.difficulty.name.lower(),
-            "jacket": chu_assets.jacket_image(it.row.id),
-            "song_id": str(it.row.id),
+            "diff_label": it.chart.difficulty.name,
+            "song_id": it.row.id,
             "title": it.row.title,
-            "score_str": f"{it.score:,}",
-            "ds_str": f"{it.ds:.1f}",
-            "ra_str": f"+{it.gain:.2f}",
-            "rank": rank_of_score(it.score),
-            "fc": None,
+            "old_ach": f"{it.score / 10000:.2f}%",
+            "old_ra": f"{it.rating:.2f}",
+            "new_ach": f"{it.target_score / 10000:.2f}%",
+            "new_ra": f"{it.target_rating:.2f}",
+            "old_rank": RATE_DISPLAY.get(rank_of_score(it.score), ""),
+            "new_rank": "SSS+",
+            "ds": it.ds,
+            "gain": it.gain,
         }
 
-    old_cards = [
-        _card_of(it) for it in items if it.chart.version_cn != CN_CURRENT_VERSION
+    old_items = [
+        _rise_item(it) for it in items if it.chart.version_cn != CN_CURRENT_VERSION
     ]
-    new_cards = [
-        _card_of(it) for it in items if it.chart.version_cn == CN_CURRENT_VERSION
+    new_items = [
+        _rise_item(it) for it in items if it.chart.version_cn == CN_CURRENT_VERSION
     ]
     png = chu_tables_render.render_rise_sections(
-        old_cards,
-        new_cards,
-        footer=f"B30 {len(old_cards)} 条 · N20 {len(new_cards)} 条 · "
+        old_items,
+        new_items,
+        footer=f"B30 {len(old_items)} 条 · N20 {len(new_items)} 条 · "
         f"增益 = 定数 + 2.15 − 当前 rating",
         service=profile.service,
         theme=profile.theme or DEFAULT_CHU_THEME,
