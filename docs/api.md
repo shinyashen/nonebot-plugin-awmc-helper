@@ -329,3 +329,46 @@ SessionGameQueryBinding(game, unbound_hint=None)   # handler DI 依赖工厂形�
 NET 凭据存 `user_game_profile`，舞萌侧读路径镜像到 `UserBinding` 内存字段
 （存量消费面零变化）。「绑定落雪」完成后自动同步中二侧好友码与数据源。
 
+
+## games（中二条件组合查询与查分族扩展，C3）
+
+```python
+# core.games.chunithm.combo（条件组合查询纯库，禁 nonebot/sqlmodel/maimai_py）
+parse_chu_combo(text, *, numeric_level=False)
+#   -> list[ChuCond] | None   # None = 零条件/纯数字串/含未识别汉字（静默不回话）
+run_chu_combo(conds, rows, scores) -> ChuComboResult | ChuComboEmpty
+#   形态二分：含谱面类条件 → flat top50（old_scores 全量）/纯成绩类 → 旧30+新20
+filter_chu_scores(conds, rows, scores) -> list[ChuScore] | ChuComboEmpty
+#   条件 → 成绩集（不排序不截断；成绩列表消费）
+chart_chu_entries(conds, rows)
+#   -> list[tuple[ChuSongData, ChuChartData]] | ChuComboEmpty  # 完成表/进度谱面集
+conds_title(conds) -> str                    # 条件规范化显示串（称号条/表头单源）
+designer_rules_of(designers) -> tuple[_Rule, ...]
+set_designer_rules(rules) / set_ongeki_titles(titles)   # 进程态注入（core.chunithm_score 装配）
+ChuComboResult(title, flat, old_scores, new_scores, total_rating)
+ChuCondType                                  # VERSION/GENERATION/NEWNESS/GENRE/SIDE/
+                                             # DIFF/LEVEL/DS/DESIGNER/WE（谱面类，平铺）
+                                             # /COMBO/CLEAR/RATE/CUN/KILL（成绩类，拆分）
+
+# core.chunithm_score（查分族 core 侧胶水，子插件共享单源）
+await prepare_chu_combo_env()                # 谱师词表 + 音击侧别集注入（幂等）
+cn_rows_of(catalog) -> list[ChuSongData]     # CN 视图曲行（执行器消费口径）
+
+# core.games.chunithm.recommend（推分推荐纯库）
+recommend_score_up(scores, rows, *, top=10) -> list[RecommendItem]
+#   边际 = 推到 SSS+（1,009,000）的 rating 增益（官方档加成 ds+2.15 封顶）；
+#   SSS+ 及以上/WE/BAS-ADV 无定数不入候选
+bonus_of(score) / chart_rating_of(ds, score)  # 分数档加成与单曲 rating（公式单源）
+
+# core.render.chu（C3 渲染出口）
+chu_b50_render.chu_combo_bytes(result, *, player=None, player_name, qqid=None,
+                               catalog=None, service, theme) -> bytes
+#   条件50卡：flat=平铺 50 槽连续排行版式 / 拆分=30+20 标准卡；称号条恒为
+#   「条件 · 条数 · 合计 Rating」口径
+chu_score_info.match_song_scores(row, scores)
+#   -> list[tuple[ChuChartData, ChuScore | None]]  # 普通谱 id+难度、WE we_id/宿主双键
+chu_score_info.song_scores_bytes(row, pairs, *, theme) -> bytes  # minfo 中二成绩卡
+```
+
+裸数字静默边界与邻接纪律、无印单版本条件、WE 键双注册等实施口径见
+`local/reference/multigame-architecture.md` §6.1（内部文档）。
