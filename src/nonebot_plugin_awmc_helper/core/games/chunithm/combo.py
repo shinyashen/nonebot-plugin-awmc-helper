@@ -201,6 +201,9 @@ def _version_keywords() -> "dict[str, tuple[int, str]]":
         if name == "CHUNITHM PARADISE LOST":
             words["lost"] = (code, display)
             words["paradiselost"] = (code, display)
+        elif name == "CHUNITHM X-VERSE":
+            words[stripped] = (code, display)
+            words["xvx"] = (code, display)  # 社区简称（2026-12-04 真机缺口）
         elif stripped.endswith("plus"):
             words[stripped] = (code, display)  # xplus 形态
             words[stripped[:-4] + "+"] = (code, display)  # x+ 形态

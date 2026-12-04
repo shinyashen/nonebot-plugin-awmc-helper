@@ -147,10 +147,15 @@ _TIER_WORDS: "dict[str, str]" = {
 
 @dataclass(frozen=True)
 class ConquestQuery:
-    """制霸指令解析产物：版本 × 档位。"""
+    """制霸指令解析产物：版本 × 档位。
 
-    code: int
-    """CN 批次码。"""
+    ``code=None`` = 日服领先代**预览查询**（国服未开代、官方制霸牌未出，
+    舞萌「未」牌同构——出日服视图 0 完成预览、不计达成；中二版本名确定，
+    无需舞萌式占位代替字）。
+    """
+
+    code: "int | None"
+    """CN 批次码（预览查询 None——落雪无该代码）。"""
 
     version_display: str
     """版本显示名（词表规范名，如 X-VERSE / PARADISE LOST / 无印）。"""
@@ -158,9 +163,27 @@ class ConquestQuery:
     tier: ConquestTier
     """制霸档位。"""
 
+    jp_gen_no: "int | None" = None
+    """日服代序（预览查询用——版本 Logo ``{nn:02d}.png`` 直取）。"""
+
+    jp_status: "str | None" = None
+    """日服世代状态（预览查询通知文案：前代 / 现行）。"""
+
     @property
-    def gen(self) -> ConquestGen | None:
-        return conquest_gen(self.code)
+    def is_preview(self) -> bool:
+        return self.code is None
+
+    @property
+    def gen(self) -> "ConquestGen | None":
+        return conquest_gen(self.code) if self.code is not None else None
+
+    @property
+    def logo_nn(self) -> "int | None":
+        """版本 Logo 代序（正牌 = 代档案；预览 = 日服代序）。"""
+        if self.code is None:
+            return self.jp_gen_no
+        gen = self.gen
+        return gen.gen_no if gen is not None else None
 
     @property
     def trophy_id(self) -> "int | None":
@@ -175,7 +198,8 @@ class ConquestQuery:
 
     @property
     def plate_rel(self) -> "str | None":
-        """制霸牌素材相对路径（``static/chu/ui/`` 下；未知代 None）。"""
+        """制霸牌素材相对路径（``static/chu/ui/`` 下；牌未发放/未知代
+        None——调用方转色字纯文本称号）。"""
         tid = self.trophy_id
         gen = self.gen
         if tid is None or gen is None:
@@ -194,15 +218,22 @@ class ConquestQuery:
         )
 
 
-def parse_conquest_query(text: str) -> ConquestQuery | None:
-    """制霸指令形状解析：``<版本词><档位词>``（版本字必带）。
+UNRELEASED_GEN_WORDS: "dict[str, tuple[str, str, int]]" = {
+    "xversex": ("X-VERSE-X", "前代", 21),
+    "mate": ("Mate", "现行", 22),
+}
+"""日服领先代词 → (代显示名, 日服世代状态, 日服代序)（2026-12-04 用户
+确认：Mate 的前一版本就是 X-VERSE-X）。国服未开该代（落雪全量实勘：最大
+码 24000 无 24500，24000 批仅混入 2 曲 X-VERSE-X 首发曲），官方制霸牌亦
+未出——**牌随版本完结隔代发放**（v2.45 xversex 基座最新只到 VERSE 牌，
+mate v2.50 新增的恰是上上代 X-VERSE 牌；X-VERSE-X 牌待 Mate 之后版本入
+库）。命中 → 预览查询（日服视图 0 完成预览、不计达成；版本名确定故无需
+舞萌式占位代替字，2026-12-04 真机缺口「xversex银完成表」不响应）。"""
 
-    归一（小写、剥空格/连字符/中点）后**尾 token 最长优先**匹配档位词，
-    余部须为非空版本词（:data:`~.combo.VERSION_WORDS`）——「13sss」「ajc」
-    「裸银」等不命中返回 None，调用方落回条件链（零回归）。命中但代未出
-    牌（国服未跟进的码不在词表，天然不命中）由调用方按空曲集点破。
-    """
-    norm = (
+
+def _norm_query(text: str) -> str:
+    """指令形状归一（小写、剥空格/连字符/中点）。"""
+    return (
         text.strip()
         .lower()
         .replace(" ", "")
@@ -210,16 +241,37 @@ def parse_conquest_query(text: str) -> ConquestQuery | None:
         .replace("·", "")
         .replace("・", "")
     )
+
+
+def parse_conquest_query(text: str) -> ConquestQuery | None:
+    """制霸指令形状解析：``<版本词><档位词>``（版本字必带）。
+
+    归一（小写、剥空格/连字符/中点）后**尾 token 最长优先**匹配档位词，
+    余部查版本词——可查批次（:data:`~.combo.VERSION_WORDS`，含社区简称
+    xvx）出正牌表；日服领先代（xversex/mate，:data:`UNRELEASED_GEN_WORDS`）
+    出 ``code=None`` 预览查询；「13sss」「ajc」「裸银」等不命中返回 None，
+    调用方落回条件链（零回归）。
+    """
+    norm = _norm_query(text)
     for word in sorted(_TIER_WORDS, key=len, reverse=True):
         if not norm.endswith(word):
             continue
         ver = norm[: -len(word)]
-        if ver and ver in VERSION_WORDS:
+        if not ver:
+            continue
+        tier = _CONQUEST_TIERS[_TIER_WORDS[word]]
+        if ver in VERSION_WORDS:
             code, display = VERSION_WORDS[ver]
+            return ConquestQuery(code=code, version_display=display, tier=tier)
+        hit = UNRELEASED_GEN_WORDS.get(ver)
+        if hit is not None:
+            display, status, gen_no = hit
             return ConquestQuery(
-                code=code,
+                code=None,
                 version_display=display,
-                tier=_CONQUEST_TIERS[_TIER_WORDS[word]],
+                tier=tier,
+                jp_gen_no=gen_no,
+                jp_status=status,
             )
     return None
 
