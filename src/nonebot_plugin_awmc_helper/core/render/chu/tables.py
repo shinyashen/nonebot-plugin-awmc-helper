@@ -1,0 +1,884 @@
+"""表格族渲染（C3 图片对接，mint 主题动态延展底）：定数表染色 / 完成表 /
+版本进度 / 成绩列表 / 推分推荐。
+
+版式对标 ``song_list.draw_song_list`` 的动态高度骨架（``generate_mint_dynamic_bg``
+任意高度不拉伸 + 标题描边 + 页脚署名）与 ``chart_info``/``score_info`` 的
+磨砂面板表格语法（彩色顶条表头 + 斑马纹行 + 墨迹居中文字）；评级/连击徽章
+复用 ``b50`` 官方精灵。渲染纯同步 PIL，数据为调用方拼好的行 dict（素材
+缺失抛 FileNotFoundError——调用方按文本降级链处理）。
+"""
+
+from typing import TYPE_CHECKING
+
+from PIL import Image, ImageDraw
+
+from . import kit
+from . import assets as chu_assets
+from .b50 import _ui_sprite, _lamp_badge, _rank_badge
+from .kit import (
+    WHITE,
+    DARK_TEXT,
+    GRAY_TEXT,
+    TEXT_MINT,
+    f_num,
+    f_main,
+    f_title,
+    theme_img,
+    truncate_px,
+    draw_ss_text,
+    linear_grad_h,
+    chu_credit_text,
+    theme_img_optional,
+    _paste_ink_centered,
+    draw_rect_frosted_panel,
+    generate_mint_dynamic_bg,
+)
+
+if TYPE_CHECKING:
+    from ...games.chunithm.enums import ChuRankType, ChuFullComboType
+
+PAGE_W = 1200
+"""画幅宽（song_list 同款；高度随行数延展）。"""
+
+_PANEL = (50, 0, 1150)
+"""磨砂面板左右缘（x0, x1 固定，y 由调用方按行数计算）。"""
+
+_IN_X0, _IN_X1 = 52, 1148
+"""面板内窗（score_info 同口径）。"""
+
+_HDR_H = 48
+"""表头行高（chart_info 中卡同款：彩色顶条 + 列名）。"""
+
+_TITLE_Y = 70
+_CHROME_TOP = 150
+"""标题带（动态底 chara/Logo + 大标题）到面板上缘的跨度。"""
+
+_CHROME_BOTTOM = 130
+"""面板下缘到画布底的跨度（页码 + 署名）。"""
+
+_ACCENT = (38, 168, 140)
+"""表格族默认强调色（NEW 20 区 mint）。"""
+
+_GRID_W = 1400
+"""封面网格画幅宽（b50 同宽，C2 v3 实战 demo 契约）。"""
+
+_GRID_STEP_X = 97
+_GRID_STEP_Y = 96
+"""格距（demo `190 + col * 97` / `gy + gi * 96`：85 框体间 11/10px 呼吸缝）。"""
+
+_COVER_IN = 4
+"""曲绘溢流压边起点（C2：77×77 @ (4,4)，内窗 [5..79] 0px 漏缝）。"""
+
+_COVER_SIZE = 77
+
+_COLS = 12
+_START_X = 190
+_LABEL_CX = 111
+"""节标签中心 x（demo 标签区 46..176，与该节首行上下居中）。"""
+
+_GROUP_GAP = 30
+_MAX_ROWS = 40
+"""条件化封面表单页行数上限（组不拆、凑满即分页，单组超限独占一页）。"""
+
+_BAR_POS = (230, 136)
+"""完成表统计栏贴位（940×146 于 1400 画幅居中，demo (230,136)）。"""
+
+_SEP_Y = 294
+_PANEL_X = (34, 1366)
+_FOOTER_PANEL = (240, -58, 1160, -16)
+"""页脚署名磨砂条（demo (240,1284,1160,1326) 的相对底边形态）。"""
+
+_STAMP_CIRCLE: "dict[str, str]" = {
+    "天地": "CATASTROPHY",
+    "绝": "ABSOLUTE",
+    "勇": "BRAVE",
+    "hard": "HARD",
+}
+"""中二章法 CLEAR 徽章 → 官方 badges_circle 圆章（C2 盖章形态）。"""
+
+_STAMP_RANK_FILE: "dict[str, str]" = {
+    "SSS+": "SSSp",
+    "SS+": "SSp",
+    "S+": "Sp",
+}
+"""评级档显示名 → Result_Rank 立体字文件后缀（其余 SSS/AA/… 原样）。"""
+
+_STAMP_COLORS: "dict[str, tuple[int, int, int]]" = {
+    "天地": (151, 86, 219),
+    "绝": (66, 158, 226),
+    "勇": (238, 152, 40),
+    "hard": (232, 86, 105),
+    "clear": (106, 122, 138),
+    "failed": (232, 86, 105),
+}
+"""中二章法达成标用色（CLEAR 徽章汉字锚定色；评级档另走 mint）。"""
+
+_NONE_COLOR = (156, 168, 182)
+"""未游玩/缺项灰。"""
+
+
+def _diff_accent(diff_key: str) -> "tuple[int, int, int]":
+    return kit.DIFF_SPECS.get(diff_key, kit.DIFF_SPECS["master"])["accent"]
+
+
+def _stamp_color(stamp: str, played: bool) -> "tuple[int, int, int]":
+    if not played:
+        return _NONE_COLOR
+    if stamp in _STAMP_COLORS:
+        return _STAMP_COLORS[stamp]
+    return _ACCENT  # 评级档/其他 → mint
+
+
+def _base(
+    height: int,
+    title: str,
+    sub: str,
+    *,
+    theme: str,
+    footer: str,
+) -> Image.Image:
+    """动态延展底 + 标题带 + 页脚（song_list 同骨架）。"""
+    im = generate_mint_dynamic_bg(PAGE_W, height, theme=theme)
+    chara = theme_img_optional("chara_left.png", theme)
+    if chara is not None:
+        chara.thumbnail((156, 187), Image.Resampling.LANCZOS)
+        im.alpha_composite(chara, (1000, 0))
+    logo = theme_img_optional("chunithm_cn_2026.png", theme)
+    if logo is not None:
+        logo.thumbnail((230, 110), Image.Resampling.LANCZOS)
+        im.alpha_composite(logo, (20, 20))
+    draw_ss_text(
+        im,
+        (600, _TITLE_Y),
+        title,
+        f_title,
+        52,
+        WHITE,
+        anchor="mm",
+        stroke_width=4,
+        stroke_fill=kit.TITLE_STROKE,
+    )
+    draw_ss_text(
+        im,
+        (600, _TITLE_Y + 52),
+        sub,
+        f_title,
+        20,
+        WHITE,
+        anchor="mm",
+        stroke_width=2,
+        stroke_fill=kit.TITLE_STROKE,
+    )
+    draw_ss_text(
+        im,
+        (600, height - 92),
+        footer,
+        f_title,
+        26,
+        WHITE,
+        anchor="mm",
+        stroke_width=3,
+        stroke_fill=kit.TITLE_STROKE,
+    )
+    draw_ss_text(
+        im,
+        (600, height - 32),
+        chu_credit_text(),
+        f_main,
+        16,
+        TEXT_MINT,
+        anchor="mm",
+        stroke_width=2,
+        stroke_fill=WHITE,
+    )
+    return im
+
+
+def _table_panel(
+    im: Image.Image,
+    y0: int,
+    y1: int,
+    headers: "list[tuple[str, int, int]]",
+    *,
+    accent: "tuple[int, int, int]",
+) -> Image.Image:
+    """磨砂面板 + 彩色顶条表头（chart_info 中卡语法；列名居中）。
+
+    ``draw_rect_frosted_panel`` 返回新画布（阴影层 composite），接回后
+    就地画表头并返回。"""
+    x0, _, x1 = _PANEL
+    im = draw_rect_frosted_panel(
+        im, (x0, y0, x1, y1), fill_alpha=240, border_grad=False, top_bar=False
+    )
+    d = ImageDraw.Draw(im)
+    d.rectangle(
+        [_IN_X0, y0 + 2, _IN_X1 - 1, y0 + _HDR_H - 1], fill=(242, 250, 252, 250)
+    )
+    d.line(
+        [(_IN_X0, y0 + _HDR_H), (_IN_X1 - 1, y0 + _HDR_H)],
+        fill=(186, 224, 226, 255),
+        width=2,
+    )
+    for txt, cx0, cx1 in headers:
+        d = ImageDraw.Draw(im)
+        d.rectangle([cx0, y0 + 2, cx1 - 1, y0 + 6], fill=(*accent, 255))
+        d.line(
+            [(cx0, y0 + 7), (cx0, y0 + _HDR_H - 1)],
+            fill=(214, 234, 236, 200),
+            width=1,
+        )
+        _paste_ink_centered(
+            im,
+            ((cx0 + cx1) / 2, y0 + 7 + (_HDR_H - 7) / 2),
+            txt,
+            f_num if txt.isascii() else f_title,
+            15,
+            (*accent, 255),
+        )
+    return im
+
+
+def _zebra(im: Image.Image, y0: int, i: int, row_h: int) -> None:
+    if i % 2 == 1:
+        ImageDraw.Draw(im).rectangle(
+            [_IN_X0, y0, _IN_X1 - 1, y0 + row_h - 1], fill=(238, 250, 249, 190)
+        )
+    if i > 0:
+        ImageDraw.Draw(im).line(
+            [(_IN_X0, y0), (_IN_X1 - 1, y0)], fill=(212, 236, 234, 210), width=1
+        )
+
+
+def _page_height(n_rows: int, row_h: int, *, extra: int = 0) -> int:
+    return _CHROME_TOP + _HDR_H + n_rows * row_h + _CHROME_BOTTOM + extra
+
+
+# ---------------------------------------------------------------------------
+# 定数表（成绩染色）：定数 | ID | 曲名 | 难度 | 达成标
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# 封面网格（完成表/定数表形态 = 薄荷定稿 C2 v3 契约，代码基准
+# local/scratch/chu_extract/tune_c2_borders_v3.py）：85×85 切耳框体 +
+# 曲绘 77×77 @ (4,4) 溢流压边 + 盖章严格居中 (42.5,42.5)（评级
+# Result_Rank 立体字含冷靛影 / CLEAR 徽章 badges_circle 圆章）+
+# complete.png 统计栏由 build_complete_stats_bar 定稿生成器直出 +
+# 耳标 ID 2× 超采样（f_num 10 + 同色系深阴影）。素材缺失（ui/ 精灵或
+# border/complete 主题件）抛 FileNotFoundError → 调用方文本降级链。
+# ---------------------------------------------------------------------------
+
+
+def pack_groups(
+    groups: "list[tuple[str, list[dict]]]",
+) -> "list[list[tuple[str, list[dict]]]]":
+    """节分组 → 页列表：按组序贪心打包，**整组不拆**（凑满即分页；单组
+    超限独占一页，谱面零丢弃）。"""
+    pages: "list[list[tuple[str, list[dict]]]]" = []
+    current: "list[tuple[str, list[dict]]]" = []
+    used = 0
+    for label, cells in groups:
+        rows = _group_rows(cells)
+        if current and used + rows > _MAX_ROWS:
+            pages.append(current)
+            current = []
+            used = 0
+        current.append((label, cells))
+        used += rows
+    if current or not pages:
+        pages.append(current)
+    return pages
+
+
+def _group_rows(cells: "list[dict]") -> int:
+    return (-(-len(cells) // _COLS)) if cells else 0
+
+
+def _rank_art_for_cell(rank_key: str) -> "Image.Image | None":
+    """Result_Rank 立体字按包络缩放（定稿 get_rank_art_for_cell 同构：
+    bbox 裁净 → 宽高比分档 70×29 / 58×31 / 44×34）。"""
+    art = _ui_sprite(f"rank_art_composed/rank_art_{rank_key}.png")
+    if art is None:
+        return None
+    box = art.getbbox()
+    if box:
+        art = art.crop(box)
+    ratio = art.width / max(1, art.height)
+    if ratio >= 2.3:
+        max_w, max_h = 70, 29
+    elif ratio >= 1.5:
+        max_w, max_h = 58, 31
+    else:
+        max_w, max_h = 44, 34
+    sc = min(max_w / art.width, max_h / art.height)
+    return art.resize(
+        (max(1, round(art.width * sc)), max(1, round(art.height * sc))),
+        Image.Resampling.LANCZOS,
+    )
+
+
+def _circle_for_cell(circle_key: str) -> "Image.Image | None":
+    """官方圆章缩放（定稿 get_circle_for_cell 同构：bbox 裁净 → ≤50×46）。"""
+    art = _ui_sprite(f"badges_circle/circle_{circle_key}.png")
+    if art is None:
+        return None
+    box = art.getbbox()
+    if box:
+        art = art.crop(box)
+    sc = min(50 / art.width, 46 / art.height)
+    return art.resize(
+        (max(1, round(art.width * sc)), max(1, round(art.height * sc))),
+        Image.Resampling.LANCZOS,
+    )
+
+
+def _render_cell(
+    border_im: Image.Image,
+    *,
+    diff_key: str,
+    jacket: Image.Image,
+    song_id: str,
+    mode: str = "plain",
+    rank_key: "str | None" = None,
+    circle_key: "str | None" = None,
+    kanji: "str | None" = None,
+) -> Image.Image:
+    """85×85 单元格（定稿 ``render_cell_v3`` 逐行同构）：曲绘 77×77 @ (4,4)
+    → 白罩/黑罩 @ (5,5) 75×75 → 立体字（白罩下冷靛影）或圆章严格居中
+    (42.5,42.5) → 框体最后压边 → 右上耳标 (62.5,7.5) 2× 超采样纯数字 ID
+    （同色系深阴影 + 白字）。``kanji``：WE 汉字标附加于左下（定稿无此
+    要素——中二 WE 谱的 kanji☆star 语境扩展，白字深描边）。"""
+    from PIL import ImageFilter
+
+    s = 85
+    im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    jk = jacket.resize((_COVER_SIZE, _COVER_SIZE), Image.Resampling.LANCZOS)
+    im.alpha_composite(jk, (_COVER_IN, _COVER_IN))
+
+    cx, cy = 42.5, 42.5
+    if mode in ("rank_pass", "rank_fail") and rank_key:
+        tint = (255, 255, 255, 152) if mode == "rank_pass" else (18, 24, 38, 152)
+        im.alpha_composite(Image.new("RGBA", (75, 75), tint), (5, 5))
+        rk = _rank_art_for_cell(rank_key)
+        if rk is not None:
+            rx = round(cx - rk.width / 2)
+            ry = round(cy - rk.height / 2)
+            if mode == "rank_pass":
+                sh_a = rk.getchannel("A").point(lambda a: int(a * 0.42))
+                sh = Image.new("RGBA", rk.size, (42, 48, 86, 255))
+                sh.putalpha(sh_a)
+                sh = sh.filter(ImageFilter.GaussianBlur(1.4))
+                im.alpha_composite(sh, (rx + 1, ry + 2))
+            im.alpha_composite(rk, (rx, ry))
+    elif mode == "circle_pass" and circle_key:
+        im.alpha_composite(Image.new("RGBA", (75, 75), (255, 255, 255, 152)), (5, 5))
+        ci = _circle_for_cell(circle_key)
+        if ci is not None:
+            im.alpha_composite(
+                ci, (round(cx - ci.width / 2), round(cy - ci.height / 2))
+            )
+
+    im.alpha_composite(border_im, (0, 0))
+
+    if kanji:
+        tl = Image.new("RGBA", (85 * 2, 24 * 2), (0, 0, 0, 0))
+        ImageDraw.Draw(tl).text(
+            (2, 12 * 2),
+            kanji,
+            font=f_title(13 * 2),
+            fill=WHITE,
+            anchor="lm",
+            stroke_width=2,
+            stroke_fill=(36, 46, 68, 235),
+        )
+        im.alpha_composite(tl.resize((85, 24), Image.Resampling.LANCZOS), (0, 58))
+
+    S = 2
+    tl = Image.new("RGBA", (s * S, s * S), (0, 0, 0, 0))
+    td = ImageDraw.Draw(tl)
+    shadow = kit.DIFF_SPECS[diff_key]["shadow"]
+    td.text(
+        (62.5 * S + 1, 7.5 * S + 1),
+        song_id,
+        font=f_num(10 * S),
+        fill=shadow,
+        anchor="mm",
+    )
+    td.text((62.5 * S, 7.5 * S), song_id, font=f_num(10 * S), fill=WHITE, anchor="mm")
+    return Image.alpha_composite(im, tl.resize((s, s), Image.Resampling.LANCZOS))
+
+
+def _complete_stats_bar(stats: "dict[str, str] | None" = None) -> Image.Image:
+    """940×146 完成表统计栏（定稿 ``build_complete_stats_bar`` 逐行同构：
+    Row1 CLEAR/ALL(208) + 评级六档(112×6)；Row2 FC/AJ/AJC + F-CHAIN 金/虹 +
+    HARD/BRAVE/ABSOLUTE/CATASTROPHY（98×9）。``stats`` 缺席键显空。"""
+    from PIL import ImageFilter
+
+    W, H = 940, 146
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    S = 2
+    tl = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+    td = ImageDraw.Draw(tl)
+
+    def draw_stat_box(
+        x,
+        y,
+        bw,
+        bh,
+        label,
+        hdr_grad,
+        val_txt="",
+        lbl_size=12,
+        border_col=(170, 212, 224),
+        val_col=None,
+    ):
+        hdr_h = 26
+        sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(sh).rectangle(
+            [x + 2, y + 3, x + bw + 1, y + bh + 2], fill=(64, 104, 130, 38)
+        )
+        sh = sh.filter(ImageFilter.GaussianBlur(2))
+        nonlocal im
+        im = Image.alpha_composite(im, sh)
+
+        d = ImageDraw.Draw(im)
+        d.rectangle([x, y, x + bw - 1, y + bh - 1], fill=(255, 255, 255, 244))
+        if len(hdr_grad) == 2:
+            hg = kit.linear_grad_h(bw, hdr_h, hdr_grad[0], hdr_grad[1])
+        else:
+            hg = kit.linear_grad_h(bw, hdr_h, hdr_grad[0], hdr_grad[1], hdr_grad[2])
+        im.alpha_composite(hg, (x, y))
+        d = ImageDraw.Draw(im)
+        d.rectangle([x, y, x + bw - 1, y + bh - 1], outline=(*border_col, 225), width=2)
+        td.text(
+            ((x + bw / 2) * S + 1, (y + hdr_h / 2) * S + 1),
+            label,
+            font=f_num(lbl_size * S),
+            fill=(22, 30, 48, 130),
+            anchor="mm",
+        )
+        td.text(
+            ((x + bw / 2) * S, (y + hdr_h / 2) * S),
+            label,
+            font=f_num(lbl_size * S),
+            fill=WHITE,
+            anchor="mm",
+        )
+        if val_txt:
+            td.text(
+                ((x + bw / 2) * S, (y + hdr_h + (bh - hdr_h) / 2) * S),
+                val_txt,
+                font=f_num(20 * S),
+                fill=val_col or DARK_TEXT,
+                anchor="mm",
+            )
+
+    row1 = [
+        (
+            "clear_all",
+            "CLEAR / ALL",
+            208,
+            ((40, 186, 156), (62, 162, 224)),
+            (56, 178, 176),
+            kit.TEXT_MINT,
+        ),
+        ("s", "S", 112, ((98, 146, 224), (76, 118, 206)), (96, 140, 214), DARK_TEXT),
+        ("sp", "S+", 112, ((98, 146, 224), (76, 118, 206)), (96, 140, 214), DARK_TEXT),
+        ("ss", "SS", 112, ((248, 164, 48), (234, 128, 28)), (236, 148, 42), DARK_TEXT),
+        (
+            "sssp_",
+            "SS+",
+            112,
+            ((248, 164, 48), (234, 128, 28)),
+            (236, 148, 42),
+            DARK_TEXT,
+        ),
+        (
+            "sss",
+            "SSS",
+            112,
+            ((96, 218, 206), (138, 164, 246), (228, 136, 218)),
+            (152, 146, 232),
+            DARK_TEXT,
+        ),
+        (
+            "sssp",
+            "SSS+",
+            112,
+            ((96, 218, 206), (138, 164, 246), (228, 136, 218)),
+            (152, 146, 232),
+            DARK_TEXT,
+        ),
+    ]
+    x = 0
+    for key, lbl, bw, grad, bcol, vcol in row1:
+        draw_stat_box(
+            x,
+            4,
+            bw,
+            64,
+            lbl,
+            grad,
+            (stats or {}).get(key, ""),
+            lbl_size=13,
+            border_col=bcol,
+            val_col=vcol,
+        )
+        x += bw + 10
+
+    row2 = [
+        ("fc", "FC", ((246, 178, 36), (228, 138, 20)), (232, 158, 36), 12),
+        ("aj", "AJ", ((86, 198, 238), (136, 128, 244)), (112, 162, 238), 12),
+        (
+            "ajc",
+            "AJC",
+            ((78, 224, 186), (118, 182, 250), (236, 118, 192)),
+            (148, 152, 236),
+            12,
+        ),
+        ("fcn_g", "FULL CHAIN", ((242, 182, 38), (218, 148, 22)), (218, 166, 36), 10),
+        (
+            "fcn_r",
+            "FULL CHAIN",
+            ((72, 216, 168), (126, 186, 244), (226, 140, 228)),
+            (118, 192, 212),
+            10,
+        ),
+        ("hard", "HARD", ((236, 86, 98), (206, 52, 68)), (218, 72, 86), 12),
+        ("brave", "BRAVE", ((166, 76, 212), (124, 46, 178)), (148, 66, 198), 11),
+        ("abs", "ABSOLUTE", ((212, 46, 92), (146, 26, 74)), (186, 42, 86), 10),
+        ("cata", "CATASTROPHY", ((46, 36, 56), (26, 20, 34)), (222, 48, 92), 8.5),
+    ]
+    x = 1
+    for key, lbl, grad, bcol, lsz in row2:
+        draw_stat_box(
+            x,
+            78,
+            98,
+            64,
+            lbl,
+            grad,
+            (stats or {}).get(key, ""),
+            lbl_size=lsz,
+            border_col=bcol,
+        )
+        x += 98 + 7
+
+    return Image.alpha_composite(im, tl.resize((W, H), Image.Resampling.LANCZOS))
+
+
+def render_cover_grid(
+    page: "list[tuple[str, list[dict]]]",
+    *,
+    title: str,
+    footer: str,
+    stats: "dict[str, str] | None" = None,
+    theme: str = kit.DEFAULT_CHU_THEME,
+) -> Image.Image:
+    """封面网格页拼装（C2 v3 实战 demo 场景①契约）：
+
+    - 标题 f_title(40) 白字冰海蓝描边居中 (700, 98)；
+    - ``stats`` 提供时贴 940×146 统计栏（(230,136)，分隔线 y=294）；
+    - 磨砂面板 (34..1366, top_bar) + 节标签（f_num 30 TEXT_MINT，与节首行
+      上下居中）+ 12 列网格（步距 97/96）；
+    - cell 组装见 :func:`_render_cell`（stamp → rank_pass/circle_pass/plain
+      三态；``kanji`` = WE 汉字标）。封面为同步读（缓存/占位），在线预热
+      由调用方 ``ensure_jackets`` 先行；素材缺失抛 FileNotFoundError。
+    """
+    gh = (
+        sum(_group_rows(cells) for _, cells in page) * _GRID_STEP_Y
+        + max(0, len(page) - 1) * _GROUP_GAP
+    )
+    grid_top = 320
+    grid_bottom = grid_top + gh + 18
+    height = grid_bottom + 74
+    im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
+    # 页头无 Logo/立绘（C2 v3 demo 契约：标题 + 统计栏裸排，顶部装饰交由
+    # 动态底的顶饰/星光自然承担；b50 的 286 Logo 是名片卡专属）
+    draw_ss_text(
+        im,
+        (700, 98),
+        title,
+        f_title,
+        40,
+        WHITE,
+        anchor="mm",
+        stroke_width=5,
+        stroke_fill=kit.TITLE_STROKE,
+    )
+    if stats is not None:
+        im.alpha_composite(_complete_stats_bar(stats), _BAR_POS)
+        sep = theme_img("separator.png", theme)
+        im.alpha_composite(
+            sep.resize((1332, 18), Image.Resampling.LANCZOS), (34, _SEP_Y)
+        )
+    im = draw_rect_frosted_panel(
+        im,
+        (_PANEL_X[0], grid_top, _PANEL_X[1], grid_bottom),
+        fill_alpha=226,
+        border_grad=True,
+        top_bar=True,
+        shadow_alpha=38,
+    )
+    cur = grid_top + 18
+    for label, cells in page:
+        tl = Image.new("RGBA", (130 * 2, 85 * 2), (0, 0, 0, 0))
+        ImageDraw.Draw(tl).text(
+            (65 * 2, 42.5 * 2), label, font=f_num(30 * 2), fill=TEXT_MINT, anchor="mm"
+        )
+        im.alpha_composite(tl.resize((130, 85), Image.Resampling.LANCZOS), (46, cur))
+        for idx, cell in enumerate(cells):
+            r, c = divmod(idx, _COLS)
+            x = _START_X + c * _GRID_STEP_X
+            y = cur + r * _GRID_STEP_Y
+            cover = chu_assets.jacket_image(cell["song_id"], theme=theme)
+            stamp: str = cell.get("stamp") or ""
+            mode, rank_key, circle_key = "plain", None, None
+            if cell.get("played"):
+                if stamp in _STAMP_CIRCLE:
+                    mode, circle_key = "circle_pass", _STAMP_CIRCLE[stamp]
+                elif stamp:
+                    mode, rank_key = (
+                        "rank_pass",
+                        _STAMP_RANK_FILE.get(stamp, stamp if stamp.isascii() else "")
+                        or None,
+                    )
+            border = theme_img(f"border_{cell['diff_key']}.png", theme)
+            im.alpha_composite(
+                _render_cell(
+                    border,
+                    diff_key=cell["diff_key"],
+                    jacket=cover,
+                    song_id=str(cell["song_id"]),
+                    mode=mode,
+                    rank_key=rank_key,
+                    circle_key=circle_key,
+                    kanji=cell.get("kanji"),
+                ),
+                (x, y),
+            )
+        cur += _group_rows(cells) * _GRID_STEP_Y + _GROUP_GAP
+
+    fp = _FOOTER_PANEL
+    im = draw_rect_frosted_panel(
+        im,
+        (fp[0], height + fp[1], fp[2], height + fp[3]),
+        fill_alpha=232,
+        border_grad=True,
+        shadow_alpha=32,
+    )
+    tl = Image.new("RGBA", (920 * 2, 42 * 2), (0, 0, 0, 0))
+    # 页脚含中文页码/谱面计数 → f_title（Rodin 无简中字形，chart_info 同规；
+    # 定稿 demo 页脚为纯 ASCII credit 故用 f_main，此处语义扩展随内容选字）
+    ImageDraw.Draw(tl).text(
+        (460 * 2, 21 * 2), footer, font=f_title(15 * 2), fill=TEXT_MINT, anchor="mm"
+    )
+    im.alpha_composite(
+        tl.resize((920, 42), Image.Resampling.LANCZOS), (fp[0], height + fp[1])
+    )
+    return im
+
+
+def render_progress(
+    rows: "list[dict]", *, title: str, theme: str = kit.DEFAULT_CHU_THEME
+) -> Image.Image:
+    """版本进度：CN 批次分区行 + 渐变进度条（码降序）。
+
+    ``rows`` 条目：``{name, code, played, total}``；``title`` 含合计
+    （「全库 · 12/345（3.5%）」）。
+    """
+    row_h = 48
+    height = _page_height(len(rows), row_h)
+    im = _base(
+        height,
+        "版本进度",
+        title,
+        theme=theme,
+        footer="分区 = 国服批次（谱面级版本码降序）",
+    )
+    y0 = _CHROME_TOP
+    headers = [
+        ("批次", 52, 402),
+        ("码", 402, 502),
+        ("游玩/总数", 502, 652),
+        ("进度", 662, 1032),
+        ("达成率", 1032, 1148),
+    ]
+    im = _table_panel(im, y0, y0 + _HDR_H + len(rows) * row_h, headers, accent=_ACCENT)
+    bar_x0, bar_x1 = 672, 1022
+    for i, r in enumerate(rows):
+        ry = y0 + _HDR_H + i * row_h
+        cy = ry + row_h / 2.0
+        _zebra(im, ry, i, row_h)
+        draw_ss_text(
+            im,
+            (64, cy),
+            truncate_px(r["name"], f_main(15), 330),
+            f_main,
+            15,
+            DARK_TEXT,
+            anchor="lm",
+        )
+        _paste_ink_centered(im, (452, cy), str(r["code"]), f_num, 13, GRAY_TEXT)
+        _paste_ink_centered(
+            im, (577, cy), f"{r['played']}/{r['total']}", f_num, 15, DARK_TEXT
+        )
+        # 进度条：浅色轨道 + mint→冰青渐变填充（宽 = pct）
+        pct = r["played"] / r["total"] if r["total"] else 0.0
+        by = int(cy) - 8
+        ImageDraw.Draw(im).rounded_rectangle(
+            [bar_x0, by, bar_x1, by + 16], radius=8, fill=(226, 240, 240, 255)
+        )
+        if pct > 0:
+            fill_w = max(16, round((bar_x1 - bar_x0) * pct))
+            bar = linear_grad_h(fill_w, 16, (64, 214, 178), (112, 196, 246))
+            im.alpha_composite(bar, (bar_x0, by))
+        draw_ss_text(im, (1090, cy), f"{pct:.1%}", f_num, 15, _ACCENT, anchor="rm")
+    return im
+
+
+# ---------------------------------------------------------------------------
+# 成绩列表：Ra | SCORE | 评级/连击徽章 | CLEAR | 难度 | ID | 曲名
+# ---------------------------------------------------------------------------
+
+
+def render_score_list(
+    rows: "list[dict]", *, title: str, theme: str = kit.DEFAULT_CHU_THEME
+) -> Image.Image:
+    """成绩列表行卡（mint 表格 + b50 官方徽章精灵）。
+
+    ``rows`` 条目：``{ra, score, rank, fc, clear, diff_key, song_id, title}``
+    （rating 降序；rank/fc 为枚举、None 跳过徽章）。
+    """
+    row_h = 48
+    height = _page_height(len(rows), row_h)
+    im = _base(
+        height,
+        "成绩列表",
+        title,
+        theme=theme,
+        footer=f"共 {len(rows)} 条 · rating 降序",
+    )
+    y0 = _CHROME_TOP
+    headers = [
+        ("Ra", 52, 172),
+        ("SCORE", 172, 382),
+        ("评级", 382, 470),
+        ("连击", 480, 568),
+        ("CLEAR", 578, 698),
+        ("难度", 698, 818),
+        ("ID", 818, 898),
+        ("曲名", 898, 1148),
+    ]
+    im = _table_panel(
+        im, y0, y0 + _HDR_H + len(rows) * row_h, headers, accent=(66, 158, 226)
+    )
+    for i, r in enumerate(rows):
+        ry = y0 + _HDR_H + i * row_h
+        cy = ry + row_h / 2.0
+        _zebra(im, ry, i, row_h)
+        ra = r["ra"]
+        _paste_ink_centered(
+            im, (112, cy), f"{ra:.2f}" if ra is not None else "-", f_num, 16, TEXT_MINT
+        )
+        _paste_ink_centered(im, (277, cy), f"{r['score']:,}", f_num, 16, DARK_TEXT)
+        rank: "ChuRankType | None" = r["rank"]
+        if rank is not None:
+            im.alpha_composite(_rank_badge(rank, (74, 22)), (389, int(cy) - 11))
+        fc: "ChuFullComboType | None" = r["fc"]
+        if fc is not None:
+            im.alpha_composite(_lamp_badge(fc, (74, 22)), (487, int(cy) - 11))
+        clear: "str | None" = r["clear"]
+        if clear:
+            color = _STAMP_COLORS.get(clear, DARK_TEXT)
+            _paste_ink_centered(
+                im, (638, cy), clear, f_num if clear.isascii() else f_title, 14, color
+            )
+        _paste_ink_centered(
+            im, (758, cy), r["diff_key"].upper(), f_num, 13, _diff_accent(r["diff_key"])
+        )
+        _paste_ink_centered(im, (858, cy), str(r["song_id"]), f_num, 13, GRAY_TEXT)
+        draw_ss_text(
+            im,
+            (910, cy),
+            truncate_px(r["title"], f_main(15), 226),
+            f_main,
+            15,
+            DARK_TEXT,
+            anchor="lm",
+        )
+    return im
+
+
+# ---------------------------------------------------------------------------
+# 推分推荐：双行行卡（# + 曲名 + 增益 / 难度定数 + 当前 → 目标）
+# ---------------------------------------------------------------------------
+
+
+def render_recommend(
+    rows: "list[dict]", *, theme: str = kit.DEFAULT_CHU_THEME
+) -> Image.Image:
+    """推分推荐 Top N：边际 rating 增益降序（C3 中二口径）。
+
+    ``rows`` 条目：``{idx, title, diff_key, ds, score, rating, target_score,
+    target_rating, gain}``。
+    """
+    row_h = 64
+    height = _page_height(len(rows), row_h, extra=10)
+    im = _base(
+        height,
+        "推分推荐",
+        "边际 rating 增益（推到 SSS+ 1,009,000）",
+        theme=theme,
+        footer=f"Top {len(rows)} · 增益 = 定数 + 2.15 − 当前 rating",
+    )
+    y0 = _CHROME_TOP
+    headers = [("#", 52, 102), ("曲名", 102, 702), ("当前 → 目标", 702, 1148)]
+    im = _table_panel(
+        im, y0, y0 + _HDR_H + len(rows) * row_h, headers, accent=(238, 152, 40)
+    )
+    for i, r in enumerate(rows):
+        ry = y0 + _HDR_H + i * row_h
+        _zebra(im, ry, i, row_h)
+        # 行 1：# + 曲名 + 右侧增益
+        cy1 = ry + 22.0
+        _paste_ink_centered(im, (77, cy1), str(r["idx"]), f_num, 18, TEXT_MINT)
+        draw_ss_text(
+            im,
+            (114, cy1),
+            truncate_px(r["title"], f_main(16), 560),
+            f_main,
+            16,
+            DARK_TEXT,
+            anchor="lm",
+        )
+        gain = r["gain"]
+        draw_ss_text(im, (1130, cy1), f"＋{gain:.2f}", f_num, 18, _ACCENT, anchor="rm")
+        # 行 2：难度定数 + 当前 → 目标
+        cy2 = ry + 46.0
+        diff_s = f"{r['diff_key'].upper()} {r['ds']:.1f}"
+        draw_ss_text(
+            im,
+            (114, cy2),
+            diff_s,
+            f_num,
+            13,
+            _diff_accent(r["diff_key"]),
+            anchor="lm",
+        )
+        route = (
+            f"{r['score']:,}（{r['rating']:.2f}）→ SSS+ "
+            f"{r['target_score']:,}（{r['target_rating']:.2f}）"
+        )
+        draw_ss_text(im, (420, cy2), route, f_num, 13, GRAY_TEXT, anchor="lm")
+    return im
+
+
+__all__ = [
+    "PAGE_W",
+    "pack_groups",
+    "render_cover_grid",
+    "render_progress",
+    "render_recommend",
+    "render_score_list",
+]

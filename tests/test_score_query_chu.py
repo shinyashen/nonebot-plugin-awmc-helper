@@ -172,6 +172,10 @@ async def chu_env(tmp_path, monkeypatch):
     monkeypatch.setattr(chu_b50_render, "chu_b50_bytes", _fake_render)
     monkeypatch.setattr(chu_b50_render, "chu_combo_bytes", _fake_combo_render)
     monkeypatch.setattr(chu_score_info, "song_scores_bytes", _fake_score_info)
+    # 成绩列表 e2e 断言文本降级链（渲染另走冒烟）
+    from nonebot_plugin_awmc_helper.plugins.tables import chu as chu_table_mod
+
+    monkeypatch.setattr(chu_table_mod, "_try_render", lambda fn, *a, **k: None)
     yield rendered
     # 群级开关复原（用例内的「群关中二」会把 87654321 置 False，污染同库
     # 后续用例的 session_game 降级判定）
@@ -754,10 +758,25 @@ _REC_SCORES = [
 async def test_chu_recommend(app: App, chu_env, monkeypatch):
     """中二推分推荐（C3）：边际增益候选出文本图；全部无边际 → 提示文本。"""
     import nonebot
+    from PIL import Image as PILImage
 
-    from nonebot_plugin_awmc_helper.core.render import tools as render_tools
+    from nonebot_plugin_awmc_helper.core.render.chu import tables as chu_tables_render
+    from nonebot_plugin_awmc_helper.core.render.tools import image_to_bytes
 
-    monkeypatch.setattr(render_tools, "text_image_bytes", lambda _text: _FAKE_PNG)
+    monkeypatch.setattr(
+        chu_tables_render,
+        "render_recommend",
+        lambda rows: PILImage.new("RGB", (100, 100)),
+    )
+    stub_png = image_to_bytes(PILImage.new("RGB", (100, 100)))
+
+    def _stub_img_reply(user_id: int) -> Message:
+        return Message(
+            [
+                MessageSegment.at(user_id),
+                MessageSegment.image(f"base64://{base64.b64encode(stub_png).decode()}"),
+            ]
+        )
 
     from nonebot_plugin_awmc_helper.plugins import score_query
     from nonebot_plugin_awmc_helper.core.binding import binding_service
@@ -781,7 +800,7 @@ async def test_chu_recommend(app: App, chu_env, monkeypatch):
             )
             ctx.receive_event(bot, ev)
             _expect_session_api(ctx, 52001)
-            ctx.should_call_send(ev, _img_reply(52001), result=None, bot=bot)
+            ctx.should_call_send(ev, _stub_img_reply(52001), result=None, bot=bot)
             ctx.should_finished()
 
     # 2) 全员无边际（AJC 封顶）→ 提示文本

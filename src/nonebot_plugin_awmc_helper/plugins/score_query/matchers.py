@@ -83,7 +83,7 @@ from ...core.chunithm_score import (
     strip_chu_cond_head,
     prepare_chu_combo_env,
 )
-from ...core.chunithm_songs import CHU_DIFF_DISPLAY, chu_song_service
+from ...core.chunithm_songs import chu_song_service
 from ...core.games.chunithm import combo as chu_combo
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 from ...core.games.registry import (
@@ -781,20 +781,26 @@ async def _(
         await UniMessage.text(
             " 没有可推分的谱面（SSS+ 及以上无边际，BAS/ADV 无定数不入候选）"
         ).finish(at_sender=True)
-    lines = []
-    for i, it in enumerate(items, 1):
-        diff = CHU_DIFF_DISPLAY.get(it.chart.difficulty, it.diff_name)
-        lines.append(
-            f"{i}. {it.row.title}｜{diff} {it.ds:.1f}｜"
-            f"{it.score:,}（{it.rating:.2f}）→ SSS+ {it.target_score:,}"
-            f"（{it.target_rating:.2f}）＋{it.gain:.2f}"
-        )
-    head = f"中二 推分推荐（按边际 rating 增益 Top {len(items)}）"
-    from ...core.render.tools import text_image_bytes
+    rows = [
+        {
+            "idx": i,
+            "title": it.row.title,
+            "diff_key": it.chart.difficulty.name.lower(),
+            "ds": it.ds,
+            "score": it.score,
+            "rating": it.rating,
+            "target_score": it.target_score,
+            "target_rating": it.target_rating,
+            "gain": it.gain,
+        }
+        for i, it in enumerate(items, 1)
+    ]
+    from ...core.render.chu import tables as chu_tables_render
+    from ...core.render.tools import image_to_bytes
 
-    await UniMessage.image(raw=text_image_bytes(head + "\n" + "\n".join(lines))).finish(
-        at_sender=True
-    )
+    png = chu_tables_render.render_recommend(rows)
+    raw = image_to_bytes(png.convert("RGB"))
+    await UniMessage.image(raw=raw).finish(at_sender=True)
 
 
 @chu_combo50.handle()

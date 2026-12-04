@@ -286,3 +286,103 @@ def test_lv_str_of_without_const():
     assert lv_str_of(ch) is None
     ch = SimpleNamespace(level="?", level_value=None)
     assert lv_str_of(ch) == "?"
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_chu_cover_grid_smoke(chu_assets_ready, monkeypatch):
+    """封面网格（C2 v3 契约）：完成表（统计栏 + 评级字/圆章盖章）与
+    定数表（无统计栏）双形态出图。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.config import plugin_config
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.core.render.chu import tables as chu_tables
+    from nonebot_plugin_awmc_helper.core.chunithm_score import cn_rows_of
+
+    monkeypatch.setattr(plugin_config, "awmc_assets_online", False)
+
+    async def _no_net(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(chu_assets, "ensure_jackets", _no_net)
+
+    catalog = chu_fixtures.make_chu_catalog()
+    rows = cn_rows_of(catalog)
+
+    def _mk_cells():
+        cells = []
+        for row in rows:
+            for chart in row.charts:
+                if chart.is_we or chart.level != "13":
+                    continue
+                played = row.id in (2605, 2816, 6)
+                stamp = ""
+                if row.id == 2605:
+                    stamp = "绝"
+                elif row.id == 2816:
+                    stamp = "hard"
+                elif row.id == 6:
+                    stamp = "SS+"
+                cells.append(
+                    {
+                        "song_id": row.id,
+                        "diff_key": chart.difficulty.name.lower(),
+                        "played": played,
+                        "stamp": stamp,
+                        "ds": chart.level_value or 0.0,
+                    }
+                )
+        cells.sort(key=lambda c: -c["ds"])
+        return cells
+
+    cells = _mk_cells()
+    we = [
+        {
+            "song_id": 3,
+            "diff_key": "worlds_end",
+            "played": True,
+            "stamp": "SSS+",
+            "kanji": "戻☆4",
+            "ds": 0.0,
+        }
+    ]
+    pages = chu_tables.pack_groups([("13", cells), ("WE", we)])
+    counts = {
+        "clear_all": "3 / 4",
+        "s": "3",
+        "sp": "1",
+        "ss": "2",
+        "sssp_": "1",
+        "sss": "1",
+        "sssp": "1",
+        "fc": "1",
+        "aj": "1",
+        "ajc": "0",
+        "fcn_g": "0",
+        "fcn_r": "0",
+        "hard": "1",
+        "brave": "0",
+        "abs": "1",
+        "cata": "0",
+    }
+    im = chu_tables.render_cover_grid(
+        pages[0],
+        title="13 完成表",
+        footer="第 1/1 页 · 共 4 谱面 · 3/4（75.0%）",
+        stats=counts,
+    )
+    assert im.size[0] == 1400
+    from nonebot_plugin_awmc_helper.core.render.tools import image_to_bytes
+
+    data = image_to_bytes(im.convert("RGB"))
+    assert data[:4] == b"\x89PNG"
+    assert len(data) > 150_000
+
+    ds_pages = chu_tables.pack_groups([(f"{c['ds']:.1f}", [c]) for c in cells])
+    im2 = chu_tables.render_cover_grid(
+        ds_pages[0], title="Level. 13 定数表", footer="第 1/1 页 · 共 3 谱面"
+    )
+    data2 = image_to_bytes(im2.convert("RGB"))
+    assert data2[:4] == b"\x89PNG"
+    assert len(data2) > 150_000

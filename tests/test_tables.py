@@ -1745,6 +1745,8 @@ async def chu_env(tmp_path, monkeypatch):
         return score_map
 
     monkeypatch.setattr(chu_table_mod, "_score_map_of", _fake_score_map)
+    # C3 图片对接：本文件只测数据装配与文本降级链——渲染桩置 None
+    monkeypatch.setattr(chu_table_mod, "_try_render", lambda fn, *a, **k: None)
     yield score_map
     chu_song_service._catalog = None
     chu_song_service._fingerprint = None

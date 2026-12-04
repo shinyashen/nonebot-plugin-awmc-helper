@@ -1,14 +1,14 @@
 """中二定数表 / 成绩列表 / 完成表 / 版本进度（tables 复用指令的中二分支）。
 
-定数表：标级过滤定数域 + 成绩染色（C3，行尾玩家达成标）；成绩列表（C3）：
-全量/条件化成绩文本列表（rating 降序）；完成表（C3）：条件谱面集 + 中二
-章法盖章；版本进度（C3）：CN 批次分区游玩进度。条件解析复用条件组合查询
-纯库（``filter_chu_scores``/``chart_chu_entries``——谱面键集只过滤成绩，
+图片对接（C3，薄荷主题）：定数表/完成表 = 封面网格（border_* 框体 +
+Result_Rank/圆章盖章 + complete.png 统计栏）；成绩列表/版本进度 = mint
+表格；推分推荐 = 双行行卡。素材缺失（FileNotFoundError/OSError）降级
+文本链（:func:`_try_render` 单点）。条件解析复用条件组合查询纯库
+（``filter_chu_scores``/``chart_chu_entries``——谱面键集只过滤成绩，
 不排序不截断）。
 
-空条件/非标级条件静默返回（对齐解析失败静默惯例：「紫谱」「东方」等舞萌
-combo 条件不适用中二；「中二定数表」裸形态在舞萌侧是 combo 类别语义，
-本分支静默不夺走，D13）。
+空条件/非标级条件静默返回（对齐解析失败静默惯例；「中二」头剥除见
+matchers 中二分支——中二态按中二执行、舞萌态保留类别 combo 语义，D13）。
 """
 
 import re
@@ -54,6 +54,43 @@ _CLEAR_DISPLAY: "dict[str, str]" = {
 }
 
 
+def _try_render(fn, *args, **kwargs):
+    """薄荷出图单点（素材缺失 FileNotFoundError/OSError → None = 文本降级
+    链；测试桩亦打在此名字上）。"""
+    try:
+        return fn(*args, **kwargs)
+    except (FileNotFoundError, OSError):
+        return None
+
+
+def _diff_key(difficulty) -> str:
+    return difficulty.name.lower()
+
+
+def _tables_render():
+    """渲染模块懒加载（keep plugin import 轻量）。"""
+    from ...core.render.chu import tables
+
+    return tables
+
+
+def _default_theme(profile) -> str:
+    from ...core.render.chu.kit import DEFAULT_CHU_THEME
+
+    return profile.theme or DEFAULT_CHU_THEME
+
+
+def _png_bytes(im):
+    """PIL Image → PNG bytes（UniMessage.image 消费形态）。"""
+    from ...core.render.tools import image_to_bytes
+
+    return image_to_bytes(im.convert("RGB"))
+
+
+_DEFAULT_CHU_THEME = "mint"
+"""渲染入口缺省主题（kit.DEFAULT_CHU_THEME 的字面兜底，懒加载前可用）。"""
+
+
 async def chunithm_score_list(
     conds: "list | None",
     page: int,
@@ -93,25 +130,54 @@ async def chunithm_score_list(
         row = catalog.get(score.id)
         return row.title if row is not None else f"ID {score.id}"
 
+    head = "中二 成绩列表"
+    if conds:
+        head = f"中二 成绩列表（{chu_combo.conds_title(conds)}）"
+    if not scores:
+        await UniMessage.text(f" {head}：没有符合条件的成绩").finish(at_sender=True)
+
+    items: "list[dict]" = []
     lines = []
     for s in scores:
-        rank = chu_combo.RATE_DISPLAY.get(s.rank or rank_of_score(s.score), "-")
-        badges = [f"{s.score:,}", rank]
+        rank = s.rank or rank_of_score(s.score)
+        rank_label = chu_combo.RATE_DISPLAY.get(rank, "-")
+        clear = _CLEAR_DISPLAY.get(s.clear.value) if s.clear is not None else None
+        items.append(
+            {
+                "ra": s.rating,
+                "score": s.score,
+                "rank": rank,
+                "fc": s.full_combo,
+                "clear": clear,
+                "diff_key": _diff_key(ChuDifficulty(s.level_index)),
+                "song_id": s.id,
+                "title": _title_of(s),
+            }
+        )
+        badges = [f"{s.score:,}", rank_label]
         if s.full_combo is not None:
             badges.append(_FC_DISPLAY.get(s.full_combo.value, s.full_combo.value))
-        if s.clear is not None:
-            badges.append(_CLEAR_DISPLAY.get(s.clear.value, s.clear.value))
+        if clear:
+            badges.append(clear)
         diff = CHU_DIFF_DISPLAY.get(ChuDifficulty(s.level_index), str(s.level_index))
         lines.append(
             f"{s.rating:.2f}｜{' '.join(badges)}｜{diff}｜{s.id}｜{_title_of(s)}"
             if s.rating is not None
             else f"-｜{' '.join(badges)}｜{diff}｜{s.id}｜{_title_of(s)}"
         )
-    head = "中二 成绩列表"
-    if conds:
-        head = f"中二 成绩列表（{chu_combo.conds_title(conds)}）"
-    if not scores:
-        await UniMessage.text(f" {head}：没有符合条件的成绩").finish(at_sender=True)
+
+    total_pages = max(1, -(-len(items) // PER_PAGE))
+    pg = min(max(page, 1), total_pages)
+    png = _try_render(
+        _tables_render().render_score_list,
+        items[(pg - 1) * PER_PAGE : pg * PER_PAGE],
+        title=head.removeprefix("中二 "),
+        footer=f"第 {pg}/{total_pages} 页 · 共 {len(items)} 条 · rating 降序",
+        theme=profile.theme or _DEFAULT_CHU_THEME,
+    )
+    if png is not None:
+        await UniMessage.image(raw=_png_bytes(png)).finish(at_sender=True)
+
     start = max(page - 1, 0) * PER_PAGE
     shown = lines[start : start + PER_PAGE]
     text = f"{head}（共 {len(scores)} 条，rating 降序）\n" + "\n".join(shown)
@@ -185,6 +251,51 @@ async def chunithm_ds_table(
     rows.sort(key=lambda item: (-item[0], item[1], item[3]))
     score_map = await _score_map_of(binding, profile)
     diff_enum = {c.name: c for c in ChuDifficulty}
+
+    # 封面网格（C2 契约）：定数节降序分组 → pack → 按页渲染（曲绘预热仅
+    # 当前页）；素材缺失降级文本链
+    cells_by_ds: "dict[str, list[dict]]" = {}
+    warm: "list[tuple[int, str | None]]" = []
+    for value, song_id, title, diff in rows:
+        score = score_map.get((song_id, diff_enum[diff].value))
+        cells_by_ds.setdefault(f"{value:.1f}", []).append(
+            {
+                "song_id": song_id,
+                "diff_key": _diff_key(diff_enum[diff]),
+                "played": score is not None,
+                "stamp": _stamp_of(score) if score else "",
+                "ds": value,
+            }
+        )
+        warm.append((song_id, catalog[song_id].image if song_id in catalog else None))
+    groups = [
+        (k, sorted(cells_by_ds[k], key=lambda c: -c["ds"]))
+        for k in sorted(cells_by_ds, key=float, reverse=True)
+    ]
+    pages = _tables_render().pack_groups(groups)
+    pg = min(max(page, 1), len(pages))
+    from ...core.render.chu import assets as chu_assets
+
+    await chu_assets.ensure_jackets(
+        [
+            (
+                c["song_id"],
+                (r.image if (r := catalog.get(c["song_id"])) else None),
+            )
+            for _, cells in pages[pg - 1]
+            for c in cells
+        ]
+    )
+    png = _try_render(
+        _tables_render().render_cover_grid,
+        pages[pg - 1],
+        title=f"Level. {level} 定数表",
+        footer=f"第 {pg}/{len(pages)} 页 · 共 {len(rows)} 谱面",
+        theme=_default_theme(profile),
+    )
+    if png is not None:
+        await UniMessage.image(raw=_png_bytes(png)).finish(at_sender=True)
+
     lines = [
         f"{value:.1f}｜{song_id}｜{title}｜{diff}｜"
         + _stamp_of(score_map.get((song_id, diff_enum[diff].value)))
@@ -198,6 +309,15 @@ async def chunithm_ds_table(
     if len(rows) > PER_PAGE:
         text += f"\n第 {page} 页，可「chu {level}定数表 {page + 1}」翻页"
     await UniMessage.text(" " + text).finish(at_sender=True)
+
+
+def _lv_key(label: str):
+    """标级组排序键（"13+"/"13" 数字+加号降序；"WE" 组殿后）。"""
+    if label == "WE":
+        return (0, 0)
+    if label.endswith("+"):
+        return (int(label[:-1]), 1)
+    return (int(label), 0)
 
 
 async def chunithm_sheet(
@@ -226,6 +346,53 @@ async def chunithm_sheet(
         f"中二 完成表（{chu_combo.conds_title(conds) if conds else '全库'}）"
         f"：{played}/{len(entries)}（{played / len(entries):.1%}）"
     )
+
+    # 封面网格（C2 契约）：标级大类降序分组（组内定数降序，WE 组殿后）→
+    # pack → 按页渲染 + 16 项统计栏（complete.png）
+    cells_by_lv: "dict[str, list[dict]]" = {}
+    warm: "list[tuple[int, str | None]]" = []
+    for row, chart in entries:
+        score = _score_of(score_map, row, chart)
+        kanji = (
+            f"{chart.we_kanji}☆{chart.star}".strip()
+            if chart.is_we and chart.we_kanji
+            else None
+        )
+        lv_label = "WE" if chart.is_we else (chart.level or "-")
+        cells_by_lv.setdefault(lv_label, []).append(
+            {
+                "song_id": row.id,
+                "diff_key": _diff_key(chart.difficulty),
+                "played": score is not None,
+                "stamp": _stamp_of(score) if score else "",
+                "ds": chart.level_value or 0.0,
+                "kanji": kanji,
+            }
+        )
+        warm.append((row.id, row.image))
+    groups = [
+        (lv, sorted(cells, key=lambda c: (-c["ds"], c["song_id"])))
+        for lv, cells in sorted(
+            cells_by_lv.items(), key=lambda kv: _lv_key(kv[0]), reverse=True
+        )
+    ]
+    pages = _tables_render().pack_groups(groups)
+    pg = min(max(page, 1), len(pages))
+    from ...core.render.chu import assets as chu_assets
+
+    await chu_assets.ensure_jackets(warm)
+    png = _try_render(
+        _tables_render().render_cover_grid,
+        pages[pg - 1],
+        title=f"{chu_combo.conds_title(conds) if conds else '全库'} 完成表",
+        footer=f"第 {pg}/{len(pages)} 页 · 共 {len(entries)} 谱面 · "
+        f"{played}/{len(entries)}（{played / len(entries):.1%}）",
+        stats=_sheet_counts(entries, score_map),
+        theme=_default_theme(profile),
+    )
+    if png is not None:
+        await UniMessage.image(raw=_png_bytes(png)).finish(at_sender=True)
+
     lines = []
     for row, chart in entries:
         score = _score_of(score_map, row, chart)
@@ -248,6 +415,70 @@ async def chunithm_sheet(
 
 def _has_score(score_map, row, chart) -> bool:
     return _score_of(score_map, row, chart) is not None
+
+
+def _sheet_counts(entries, score_map) -> "dict[str, str]":
+    """完成表 16 项统计（complete.png 槽位口径）：CLEAR/ALL + 评级累计
+    （≥ 档）+ 连击族 + FULL CHAIN + 计温槽（严到宽包含式）。"""
+    from ...core.games.chunithm.enums import (
+        ChuRankType,
+        ChuClearType,
+        ChuFullChainType,
+        rank_of_score,
+    )
+
+    rank_order = list(ChuRankType)  # 定义序 SSSP..D，序号小 = 档高
+    clear_order = list(ChuClearType)  # 定义序 CATASTROPHY..FAILED，序号小 = 严
+
+    def ridx(rank):
+        return rank_order.index(rank)
+
+    played = [
+        s
+        for row, chart in entries
+        if (s := _score_of(score_map, row, chart)) is not None
+    ]
+    ranks = [s.rank or rank_of_score(s.score) for s in played]
+
+    def ge(tier: ChuRankType) -> int:
+        return sum(1 for r in ranks if ridx(r) <= ridx(tier))
+
+    def clear_le(kind: ChuClearType) -> int:
+        return sum(
+            1
+            for s in played
+            if s.clear is not None
+            and clear_order.index(s.clear) <= clear_order.index(kind)
+        )
+
+    return {
+        "clear_all": f"{len(played)} / {len(entries)}",
+        "s": str(ge(ChuRankType.S)),
+        "sp": str(ge(ChuRankType.SP)),
+        "ss": str(ge(ChuRankType.SS)),
+        "sssp_": str(ge(ChuRankType.SSP)),
+        "sss": str(ge(ChuRankType.SSS)),
+        "sssp": str(ge(ChuRankType.SSSP)),
+        "fc": str(sum(1 for s in played if s.full_combo is not None)),
+        "aj": str(
+            sum(
+                1
+                for s in played
+                if s.full_combo in (ChuFullComboType.AJ, ChuFullComboType.AJC)
+            )
+        ),
+        "ajc": str(sum(1 for s in played if s.full_combo == ChuFullComboType.AJC)),
+        "fcn_g": str(
+            sum(1 for s in played if s.full_chain == ChuFullChainType.FULLCHAIN2)
+        ),
+        "fcn_r": str(
+            sum(1 for s in played if s.full_chain == ChuFullChainType.FULLCHAIN)
+        ),
+        "hard": str(clear_le(ChuClearType.HARD)),
+        "brave": str(clear_le(ChuClearType.BRAVE)),
+        "abs": str(clear_le(ChuClearType.ABSOLUTE)),
+        "cata": str(clear_le(ChuClearType.CATASTROPHY)),
+    }
 
 
 def _score_of(score_map, row, chart):
@@ -286,13 +517,31 @@ async def chunithm_progress(
         buckets[code] = (total + 1, played)
     total_all = sum(t for t, _ in buckets.values())
     played_all = sum(p for _, p in buckets.values())
-    lines = [
-        f"{cn_version_name(code) or str(code)}（{code}）{p}/{t}（{p / t:.1%}）"
-        for code, (t, p) in sorted(buckets.items(), reverse=True)
-    ]
     head = (
         f"中二 版本进度（{chu_combo.conds_title(conds) if conds else '全库'}）"
         f"：{played_all}/{total_all}（{played_all / total_all:.1%}）"
     )
+    rows = [
+        {
+            "name": cn_version_name(code) or str(code),
+            "code": code,
+            "played": p,
+            "total": t,
+        }
+        for code, (t, p) in sorted(buckets.items(), reverse=True)
+    ]
+    png = _try_render(
+        _tables_render().render_progress,
+        rows,
+        title=head.removeprefix("中二 "),
+        theme=_default_theme(profile),
+    )
+    if png is not None:
+        await UniMessage.image(raw=_png_bytes(png)).finish(at_sender=True)
+    lines = [
+        f"{r['name']}（{r['code']}）{r['played']}/{r['total']}"
+        f"（{r['played'] / r['total']:.1%}）"
+        for r in rows
+    ]
     text = head + "\n" + "\n".join(lines)
     await UniMessage.text(" " + text).finish(at_sender=True)
