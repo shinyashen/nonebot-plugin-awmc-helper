@@ -1691,17 +1691,55 @@ async def test_chu_search_list_image(app: App, chu_env):
 
 @pytest.mark.asyncio
 async def test_chu_what_song_title_fallback_text(app: App, chu_env):
-    """是什么歌别名 miss → 标题兜底多结果：**文本列表 + 前缀**（用户实测
-    「星是什么歌」场景：中二无该别名、标题兜底 17 首曾误出列表图）。
-    快照「a」标题命中 3 首构造同形态。"""
+    """是什么歌别名 miss → **JP 视图标题兜底**（精确对齐舞萌
+    ``entries_for_name``：不查 CN 标题）→ 多条目文本列表（无前缀）。
+    用户实测「星是什么歌」正是该路径；快照「a」在 JP 视图命中 4 首
+    （落雪快照裁剪后全为 JP-only 形态）构造同形态。"""
     await _assert_reply(
         app,
         "search_alias_song",
         "a是什么歌",
-        "未找到别名为「a」的歌曲，但找到「3」个相似标题的曲目：\n"
-        "6：Reach For The Stars\n"
-        "982：The Metaverse -First story of the SeelischTact-\n"
-        "2816：RE Aoharu\n"
+        # 快照落雪侧不含 2267/2510（真实国服有，快照裁剪为 JP-only 形态）
+        "找到4首曲目：\n"
+        "2267：Random（日服限定）\n"
+        "2490：ALIVE（日服限定）\n"
+        "2510：Beat Eater（日服限定）\n"
+        "3024：SOMA TONE（日服限定）\n"
+        "※ 请使用「id xxxxx」查询指定曲目\n"
+        "列表中曲目均为日服限定歌曲",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_what_song_similar_title_fallback(app: App, chu_env, monkeypatch):
+    """JP 标题也 miss → CN 相似标题兜底：≤5 文本带「未找到别名…」前缀
+    （对齐舞萌 search_alias_song 尾部 ≤5 形态）。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    async def _no_jp(*_a, **_k):
+        return []
+
+    async def _cn_rows(keyword, *_a, **_k):
+        rows = await chu_song_service.search_title(keyword)
+        return rows
+
+    monkeypatch.setattr(chu_song_service, "search_title", _no_jp)
+
+    # 直接构造：JP 标题 miss、CN 标题命中 2 首
+    async def _fake_search(keyword, scope="cn"):
+        if scope == "jp":
+            return []
+        full = chu_song_service._catalog or {}
+        return [full[3], full[6]]
+
+    monkeypatch.setattr(chu_song_service, "search_title", _fake_search)
+    await _assert_reply(
+        app,
+        "search_alias_song",
+        "测试相似是什么歌",
+        "未找到别名为「测试相似」的歌曲，但找到「2」个相似标题的曲目：\n"
+        "「3」 B.B.K.K.B.K.K.\n"
+        "「6」 Reach For The Stars\n"
         "※ 请使用「id xxxxx」查询指定曲目",
     )
 

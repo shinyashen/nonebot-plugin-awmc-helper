@@ -109,6 +109,7 @@ async def _finish_list(
     *,
     jp_flags: "list[bool] | None" = None,
     header: str = "",
+    header_before: bool = False,
 ) -> None:
     """多结果出列表图（24/页）；日服限定按本页 flags 附列表级说明。
 
@@ -136,8 +137,12 @@ async def _finish_list(
         for r in page_rows
     ]
     png = image_to_bytes(draw_song_list(dicts, page, jp_note=jp_note))
-    msg = UniMessage.image(raw=png)
-    if header:
+    msg = UniMessage()
+    if header and header_before:
+        # 前缀文本在**图前**（舞萌相似标题分支 _reply(prefix).image() 形态）
+        msg = msg.text(f" {header}")
+    msg = msg.image(raw=png)
+    if header and not header_before:
         msg = msg.text(header)  # 图片段自身换行，勿加前导 \n
     await msg.finish(at_sender=True)
 
@@ -288,31 +293,28 @@ async def lookup_name(name: str, page: int = 1) -> None:
             )
         await render_rows(rows, page, jp_flags=jp_flags, header=header, form="lookup")
         return
-    # 别名 miss → 标题兜底（CN → JP）：**是什么歌形态 = 多结果一律文本
-    # 列表**（用户口径 2026-12-04「星是什么歌」实测：中二无「星」别名、
-    # 标题兜底 17 首曾误走查歌 >5 图分支；舞萌该场景文本）+「未找到别名…
-    # 但找到N个相似标题」前缀（对齐舞萌标题兜底文案）。单结果仍出卡。
-    rows = await chu_song_service.search_title(name)
-    flags: list[bool] = [False] * len(rows)
-    if not rows:
-        rows = await chu_song_service.search_title(name, "jp")
-        flags = [not r.is_cn for r in rows]
-    if not rows:
-        await reply_text(_lookup_not_found(name)).finish(at_sender=True)
-    if len(rows) == 1:
-        await _finish_detail(
-            rows[0], flags[0], hint="您要找的是不是这首？", jp_before=True
+    # 别名 miss → **JP 视图标题兜底**（精确对齐舞萌 entries_for_name：
+    # 是什么歌不查 CN 标题，JP 标题命中即按 song_lookup_reply 形态出——
+    # 多条目文本列表/单条目卡，无前缀。2026-12-04「星是什么歌」实测：
+    # 舞萌正是此路径给文字列表）
+    rows = await chu_song_service.search_title(name, "jp")
+    if rows:
+        await render_rows(
+            rows, page, jp_flags=[not r.is_cn for r in rows], form="lookup"
         )
         return
-    text = _text_lines(
-        rows,
-        flags,
-        form="lookup",
-        header=(
-            f"未找到别名为「{name}」的歌曲，但找到「{len(rows)}」个相似标题的曲目："
-        ),
-    )
-    await reply_text(text).finish(at_sender=True)
+    # 全 miss → CN 相似标题兜底（对齐舞萌 search_alias_song 尾部：
+    # 「未找到别名…但找到N个相似标题」前缀，≤5 文本 / >5 列表图[前缀在图前]）
+    rows = await chu_song_service.search_title(name)
+    if not rows:
+        await reply_text(_lookup_not_found(name)).finish(at_sender=True)
+    prefix = f"未找到别名为「{name}」的歌曲，但找到「{len(rows)}」个相似标题的曲目："
+    if len(rows) <= 5:
+        lines = [prefix]
+        lines += [f"「{r.id}」 {r.title}" for r in rows]
+        lines.append("※ 请使用「id xxxxx」查询指定曲目")
+        await reply_text("\n".join(lines)).finish(at_sender=True)
+    await _finish_list(rows, page, header=prefix, header_before=True)
 
 
 async def id_query(song_id: int) -> None:
