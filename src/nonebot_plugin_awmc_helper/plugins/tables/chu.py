@@ -253,21 +253,24 @@ def _stamp_of(score) -> str:
     return chu_combo.RATE_DISPLAY.get(rank, "已游玩")
 
 
-def _sheet_stamp_of(score) -> "dict[str, object]":
+def _sheet_stamp_of(score, checker=None) -> "dict[str, object]":
     """完成表盖章（舞萌评级完成表同构：**恒画评级等第字**，如 AAA/SSS，
-    用官方 Result_Rank 立体字）：
+    用官方 Result_Rank 立体字）——三态按**判型**分（舞萌 checker 驱动同款，
+    2026-12-04 真机 2705 教训推广：白罩必须 = 达标，不能 = 已游玩）：
 
     - 无成绩 ``plain``（封面原样）；
-    - 已通关（clear ≠ FAILED，或水鱼无 clear 字段）→ ``rank_pass``
-      白罩 + 评级字；
-    - FAILED → ``rank_fail`` 黑罩 + 评级字（未达标态；此前把 "failed"
-      当评级文件名导致空罩无章，真机 881 案例）。
+    - 判型达标（:func:`chu_combo.plan_checker_of`——条件集首个达标型，
+      无达标条件默认通关）→ ``rank_pass`` 白罩 + 评级字；
+    - 有成绩未达标 / FAILED → ``rank_fail`` 黑罩 + 评级字（此前把
+      "failed" 当评级文件名导致空罩无章，真机 881 案例）。
     """
     if score is None:
         return {"mode": "plain", "rank_key": None, "circle_key": None}
-    failed = score.clear == ChuClearType.FAILED
+    achieved = (
+        checker(score) if checker is not None else score.clear != ChuClearType.FAILED
+    )
     return {
-        "mode": "rank_fail" if failed else "rank_pass",
+        "mode": "rank_pass" if achieved else "rank_fail",
         "rank_key": _rank_file_of(score),
         "circle_key": None,
     }
@@ -417,10 +420,15 @@ async def chunithm_sheet(
         await UniMessage.text(f" {entries.message}").finish(at_sender=True)
     score_map = await _score_map_of(binding, profile)
     entries = sorted(entries, key=lambda rc: (rc[0].id, rc[1].difficulty.value))
-    played = sum(1 for row, chart in entries if _has_score(score_map, row, chart))
+    # 判型单源（舞萌 plan_of 同构）：条件集首个达标型谓词，无达标条件默认
+    # 通关（中二章法）——白罩 = 达标而非已游玩（真机 2705 教训推广）
+    checker = chu_combo.plan_checker_of(conds)
+    achieved = sum(
+        1 for row, chart in entries if checker(_score_of(score_map, row, chart))
+    )
     head = (
         f"中二 完成表（{chu_combo.conds_title(conds) if conds else '全库'}）"
-        f"：{played}/{len(entries)}（{played / len(entries):.1%}）"
+        f"：{achieved}/{len(entries)}（{achieved / len(entries):.1%}）"
     )
 
     # 封面网格（C2 契约）：标级大类降序分组（组内定数降序，WE 组殿后）→
@@ -457,7 +465,7 @@ async def chunithm_sheet(
                 {
                     "song_id": row.id,
                     "diff_key": _diff_key(chart.difficulty),
-                    **_sheet_stamp_of(score),
+                    **_sheet_stamp_of(score, checker),
                     "ds": chart.level_value,
                     "kanji": kanji,
                 },
@@ -493,7 +501,7 @@ async def chunithm_sheet(
         pages[pg - 1],
         title=title,
         footer=f"第 {pg}/{len(pages)} 页 · 共 {len(entries)} 谱面 · "
-        f"{played}/{len(entries)}（{played / len(entries):.1%}）",
+        f"{achieved}/{len(entries)}（{achieved / len(entries):.1%}）",
         stats=_sheet_counts(entries, score_map),
         service=profile.service,
         theme=_default_theme(profile),
@@ -603,11 +611,14 @@ def _score_of(score_map, row, chart):
 async def chunithm_progress(
     conds: "list", binding: UserBinding, profile: UserGameProfile
 ) -> None:
-    """中二版本进度（C3）：条件谱面集按 **CN 批次分区** 的游玩进度。
+    """中二版本进度（C3）：条件谱面集按 **CN 批次分区** 的达标进度。
 
-    行 ``批次名（码） 已游玩/总数（百分比）``，码降序（新批次在前）；
-    头部合计。批次归属取谱面级 ``version_cn``（落雪口径）；WE 随条件
-    （默认排除）。条件谱面集空 → 空集文案。
+    行 ``批次名（码） 达标/总数（百分比）``，码降序（新批次在前）；
+    头部合计。判型 = 条件集首个达标型（舞萌 plan_of 同构），无达标条件
+    默认通关（中二章法；2026-12-04 与完成表一同从「已游玩」切换——真机
+    2705 教训：白罩/完成计数必须是判型达标）。批次归属取谱面级
+    ``version_cn``（落雪口径）；WE 随条件（默认排除）。条件谱面集空 →
+    空集文案。
     """
     from ...core.chunithm_score import cn_rows_of, prepare_chu_combo_env
     from ...core.games.chunithm.enums import cn_version_name
@@ -619,11 +630,12 @@ async def chunithm_progress(
     if isinstance(entries, chu_combo.ChuComboEmpty):
         await UniMessage.text(f" {entries.message}").finish(at_sender=True)
     score_map = await _score_map_of(binding, profile)
+    checker = chu_combo.plan_checker_of(conds)
     buckets: "dict[int, tuple[int, int]]" = {}
     for row, chart in entries:
         code = chart.version_cn or 0
         total, played = buckets.get(code, (0, 0))
-        played += 1 if _has_score(score_map, row, chart) else 0
+        played += 1 if checker(_score_of(score_map, row, chart)) else 0
         buckets[code] = (total + 1, played)
     total_all = sum(t for t, _ in buckets.values())
     played_all = sum(p for _, p in buckets.values())
@@ -631,7 +643,7 @@ async def chunithm_progress(
         f"中二 进度（{chu_combo.conds_title(conds) if conds else '全库'}）"
         f"：{played_all}/{total_all}（{played_all / total_all:.1%}）"
     )
-    # 舞萌 draw_plan 三段：已完成（通关）/ 未完成（FAILED）/ 未游玩
+    # 舞萌 draw_plan 三段：已完成（判型达标）/ 未完成（有成绩未达标）/ 未游玩
     completed_cards: "list[dict]" = []
     unfinished_cards: "list[dict]" = []
     notplayed_cells: "list[dict]" = []
@@ -641,17 +653,17 @@ async def chunithm_progress(
             notplayed_cells.append(
                 {"song_id": row.id, "diff_key": _diff_key(chart.difficulty)}
             )
-        elif sc.clear == ChuClearType.FAILED:
-            unfinished_cards.append(_card_row(sc, catalog))
-        else:
+        elif checker(sc):
             completed_cards.append(_card_row(sc, catalog))
+        else:
+            unfinished_cards.append(_card_row(sc, catalog))
     png = _try_render(
         _tables_render().render_progress_sections,
         completed_cards,
         unfinished_cards,
         notplayed_cells,
         title=head.removeprefix("中二 "),
-        goal="通关",
+        goal="达标",
         service=profile.service,
         theme=_default_theme(profile),
     )
@@ -677,6 +689,28 @@ _DIFF_SHORT: "dict[str, str]" = {
     "MASTER": "MAS",
 }
 """进度总览难度节标签短码（定稿节标签槽 130px 宽度约束）。"""
+
+
+def _conquest_master_stamp(
+    master_score, tier_key, *, chu_conquest
+) -> "dict[str, object]":
+    """制霸格 MASTER 槽盖章（舞萌牌单同构：**合格槽才白罩章**——白罩 =
+    MASTER 达成所选档；2705 MASTER AAA 未到 S 曾误加白罩，真机
+    2026-12-04）：神档 = AJ/AJC 圆章、银/将 = 白罩评级字、其余 plain。"""
+    if master_score is None:
+        return {"mode": "plain", "rank_key": None, "circle_key": None}
+    if tier_key == "legend":
+        circle = chu_conquest.legend_circle_key(master_score)
+        if circle is not None:
+            return {"mode": "circle_pass", "rank_key": None, "circle_key": circle}
+        return {"mode": "plain", "rank_key": None, "circle_key": None}
+    if chu_conquest.conquest_achieved(master_score, tier_key):
+        return {
+            "mode": "rank_pass",
+            "rank_key": _rank_file_of(master_score),
+            "circle_key": None,
+        }
+    return {"mode": "plain", "rank_key": None, "circle_key": None}
 
 
 def _conquest_header_of(query) -> "dict | None":
@@ -880,22 +914,9 @@ async def chunithm_conquest(
         if len(dots) == len(charts) == 4:
             achieved_songs += 1
         master_score = _score_of(score_map, row, master)
-        stamp: "dict[str, object]"
-        if master_score is None:
-            stamp = {"mode": "plain", "rank_key": None, "circle_key": None}
-        elif tier_key == "legend":
-            circle = chu_conquest.legend_circle_key(master_score)
-            stamp = (
-                {"mode": "circle_pass", "rank_key": None, "circle_key": circle}
-                if circle
-                else {"mode": "plain", "rank_key": None, "circle_key": None}
-            )
-        else:
-            stamp = {
-                "mode": "rank_pass",
-                "rank_key": _rank_file_of(master_score),
-                "circle_key": None,
-            }
+        stamp = _conquest_master_stamp(
+            master_score, tier_key, chu_conquest=chu_conquest
+        )
         bucket.setdefault(master.level or "-", []).append(
             {
                 "song_id": row.id,

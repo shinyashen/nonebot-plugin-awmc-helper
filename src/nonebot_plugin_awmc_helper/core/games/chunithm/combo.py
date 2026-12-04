@@ -201,9 +201,6 @@ def _version_keywords() -> "dict[str, tuple[int, str]]":
         if name == "CHUNITHM PARADISE LOST":
             words["lost"] = (code, display)
             words["paradiselost"] = (code, display)
-        elif name == "CHUNITHM X-VERSE":
-            words[stripped] = (code, display)
-            words["xvx"] = (code, display)  # 社区简称（2026-12-04 真机缺口）
         elif stripped.endswith("plus"):
             words[stripped] = (code, display)  # xplus 形态
             words[stripped[:-4] + "+"] = (code, display)  # x+ 形态
@@ -933,6 +930,43 @@ def parse_chu_combo(
 def conds_title(conds: "list[ChuCond]") -> str:
     """条件的规范化显示串（label 以 · 连接）——称号条条件段单源。"""
     return "·".join(c.label for c in conds)
+
+
+_PLAN_TYPES: "frozenset[ChuCondType]" = frozenset(
+    {
+        ChuCondType.COMBO,
+        ChuCondType.CLEAR,
+        ChuCondType.RATE,
+        ChuCondType.CUN,
+        ChuCondType.KILL,
+    }
+)
+"""达标型条件（成绩类判型五族；谱面类不参与判型）。"""
+
+
+def plan_checker_of(
+    conds: "list[ChuCond] | None",
+) -> "Callable[[ChuScore | None], bool]":
+    """表格判型（舞萌 ``plan_of`` 同构）：条件集**首个达标型**（连击/CLEAR/
+    评级/寸/名刀）条件的成绩谓词；无达标型条件 → 通关（clear ≠ FAILED，
+    中二章法默认——舞萌默认达成率 ≥80% 的中二对应口径）。
+
+    返回谓词统一 None 安全（未游玩 → False）。完成表/进度三态（达标白罩 /
+    有成绩未达标黑罩 / 未打无罩）的单源判据。
+    """
+    for c in conds or []:
+        if c.ctype in _PLAN_TYPES and c.record is not None:
+            record = c.record
+
+            def checker(score: "ChuScore | None", _rec=record) -> bool:
+                return score is not None and _rec(score)
+
+            return checker
+
+    def _default_checker(score: "ChuScore | None") -> bool:
+        return score is not None and score.clear != ChuClearType.FAILED
+
+    return _default_checker
 
 
 # ---------------------------------------------------------------- 执行器
