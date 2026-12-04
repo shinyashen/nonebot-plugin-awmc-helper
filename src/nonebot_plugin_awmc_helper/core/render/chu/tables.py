@@ -627,25 +627,65 @@ def _complete_stats_bar(stats: "dict[str, str] | None" = None) -> Image.Image:
     return Image.alpha_composite(im, tl.resize((W, H), Image.Resampling.LANCZOS))
 
 
+_CONQUEST_TROPHY_FILE: "dict[str, str]" = {
+    "spirit": "trophy_02_silver.png",
+    "tribute": "trophy_03_gold.png",
+    "legend": "trophy_05_rainbow.png",
+}
+"""称号条通用底框（v3 精灵 608×72 全 10 色之三，2026-12-04 用户拍板：
+牌未发放时以「称号框 + 纯文本」拼一枚真称号——银/金/彩对应框色）。"""
+
+
+def _paste_conquest_title(
+    im: Image.Image, text: str, tier_key: str, pos: "tuple[int, int]"
+) -> None:
+    """称号条拼装（b50 名片称号逐行同构）：官方通用框 → b50 几何（426×50
+    槽内文字 2× 超采样 f(17) mm (213,25)，ASCII 走 f_main / CJK 走 f_title，
+    墨色 (32,36,52)，truncate 370）→ LANCZOS 到 490×58 牌位槽（与官方牌同
+    一缩放口径）。框缺失抛 FileNotFoundError（调用方文本降级链）。"""
+    S = 2
+    trophy_fn = _CONQUEST_TROPHY_FILE.get(tier_key, "trophy_00_normal.png")
+    tr_sp = _ui_sprite(f"trophy_large_608x72/{trophy_fn}")
+    if tr_sp is None:
+        raise FileNotFoundError(f"chu/ui/trophy_large_608x72/{trophy_fn} 缺失")
+    tr_im = tr_sp.resize((426, 50), Image.Resampling.LANCZOS)
+    layer = Image.new("RGBA", (426 * S, 50 * S), (0, 0, 0, 0))
+    f_tr = (f_main if text.isascii() else f_title)(17 * S)
+    show = truncate_px(text, f_tr, 370 * S)
+    ImageDraw.Draw(layer).text(
+        (213 * S, 25 * S), show, font=f_tr, fill=(32, 36, 52, 255), anchor="mm"
+    )
+    tr_im.alpha_composite(layer.resize((426, 50), Image.Resampling.LANCZOS))
+    im.alpha_composite(tr_im.resize(_CONQUEST_PLATE_BOX, Image.Resampling.LANCZOS), pos)
+
+
 def _conquest_header(im: Image.Image, header: dict) -> None:
     """版本制覇表页头（定稿场景②逐行同构，绘制于磨砂面板内）：
 
     版本 Logo ≤156×98 @(58,+16)（thumbnail 等比，素材缺失跳过——宁缺勿错
-    代）→ 官方制霸牌 608×72 定稿缩放 490×58 @(228,+20) → 条件行 500×26
-    f_title(12.5) GRAY_TEXT @(232,+84) → 四难度进度格 138×76（白底
-    (242,252,250,245) + 档色描边 2px + 档色头带 22px，label f_num(10) 白字
-    @(69,11) / 计数 f_num(19) 墨色 (44,56,72) @(69,49)）→ 栏内分隔线
-    (56..1344,+118) 2px (192,234,226)。牌缺失抛 FileNotFoundError（调用方
-    文本降级链）。
+    代）→ 官方制霸牌 608×72 定稿缩放 490×58 @(228,+20)（``plate_rel`` 缺
+    位但 ``plate_text`` 在 → 称号条框 + 纯文本拼装真称号：银/金/彩框色
+    （2026-12-04 用户拍板）；两者皆缺抛 FileNotFoundError → 调用方文本降
+    级链）
+    → 条件行 500×26 f_title(12.5) GRAY_TEXT @(232,+84) → 四难度进度格
+    138×76（白底 (242,252,250,245) + 档色描边 2px + 档色头带 22px，label
+    f_num(10) 白字 @(69,11) / 计数 f_num(19) 墨色 (44,56,72) @(69,49)）→
+    栏内分隔线 (56..1344,+118) 2px (192,234,226)。
     """
-    plate = _ui_sprite(header["plate_rel"])
-    if plate is None:
-        raise FileNotFoundError(f"chu/ui/{header['plate_rel']} 缺失")
-    plate = plate.resize(_CONQUEST_PLATE_BOX, Image.Resampling.LANCZOS)
-    im.alpha_composite(
-        plate,
-        (_CONQUEST_PLATE_POS[0], _CONQUEST_PANEL_TOP + _CONQUEST_PLATE_POS[1]),
-    )
+    pos = (_CONQUEST_PLATE_POS[0], _CONQUEST_PANEL_TOP + _CONQUEST_PLATE_POS[1])
+    plate_rel = header.get("plate_rel")
+    if plate_rel:
+        plate = _ui_sprite(plate_rel)
+        if plate is None:
+            raise FileNotFoundError(f"chu/ui/{plate_rel} 缺失")
+        plate = plate.resize(_CONQUEST_PLATE_BOX, Image.Resampling.LANCZOS)
+        im.alpha_composite(plate, pos)
+    elif header.get("plate_text"):
+        _paste_conquest_title(
+            im, header["plate_text"], header.get("plate_tier", "spirit"), pos
+        )
+    else:
+        raise FileNotFoundError("制霸牌素材与色字称号均缺位")
     logo = chu_assets.version_logo_by_nn(header.get("logo_nn"))
     if logo is not None:
         logo.thumbnail(_CONQUEST_LOGO_BOX, Image.Resampling.LANCZOS)
@@ -696,7 +736,9 @@ def _conquest_header(im: Image.Image, header: dict) -> None:
         tpd.text(
             (69 * S, 49 * S),
             cnt_s,
-            font=f_num(19 * S),
+            # 计数默认数字字体；CJK 计数（预览「待实装」）落标题字
+            # 体（f_num 数字字库缺简体字形，豆腐块）
+            font=(f_num if cnt_s.isascii() else f_title)(19 * S),
             fill=(44, 56, 72, 255),
             anchor="mm",
         )
