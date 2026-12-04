@@ -360,6 +360,18 @@ recommend_score_up(scores, rows, *, top=10) -> list[RecommendItem]
 #   SSS+ 及以上/WE/BAS-ADV 无定数不入候选
 bonus_of(score) / chart_rating_of(ds, score)  # 分数档加成与单曲 rating（公式单源）
 
+# core.games.chunithm.conquest（版本制霸完成表纯库）
+parse_conquest_query(text) -> ConquestQuery | None
+#   「<版本词><银|将|神|金|彩|S|SSS|AJ>」形状解析（版本字必带；
+#   未命中 None = 落回条件链）；ConquestQuery.plate_rel/cond_text/trophy_id
+conquest_entries(rows, code) / conquest_song_entries(rows, code)
+#   逐谱面视图（页头四难度格）/ 每曲一槽视图（排列取 MASTER，
+#   舞萌牌单完成表同构）；均限定官方口径 MASTER 及以下（ULTIMA/WE 不参与）
+conquest_achieved(score, tier_key) -> bool    # 银≥975,000 / 将≥1,007,500 /
+#   神=AJ/AJC（缺字段 ≥1,010,000 兜底）；FAILED 一票否决
+song_conquest_dots(charts, score_of, tier_key) -> list[int]  # 四难度达成点槽位
+CONQUEST_VERSIONS                             # 20 代冻结表（码/代序/官方 trophy id）
+
 # core.render.chu（C3 渲染出口）
 chu_b50_render.chu_combo_bytes(result, *, player=None, player_name, qqid=None,
                                catalog=None, service, theme) -> bytes
@@ -368,6 +380,11 @@ chu_b50_render.chu_combo_bytes(result, *, player=None, player_name, qqid=None,
 chu_score_info.match_song_scores(row, scores)
 #   -> list[tuple[ChuChartData, ChuScore | None]]  # 普通谱 id+难度、WE we_id/宿主双键
 chu_score_info.song_scores_bytes(row, pairs, *, theme) -> bytes  # minfo 中二成绩卡
+chu_tables.render_cover_grid(page, *, title, footer, stats=None, show_ds=False,
+                             header=None, service, theme) -> Image
+#   封面网格；header（定稿场景②制霸页头：Logo ≤156×98 + 官方牌 608×72→490×58
+#   + 条件行 + 四难度格）替代标题/统计栏；cell 支持 base_frame（border_table_base
+#   中性框）与 dots（四难度达成点 ⌀17 缝 2，舞萌牌单同构）
 ```
 
 裸数字静默边界与邻接纪律、无印单版本条件、WE 键双注册等实施口径见
