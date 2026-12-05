@@ -22,6 +22,30 @@ from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
 SNAPSHOTS = Path(__file__).parent / "data" / "snapshots" / "simai"
 BASE = "https://assets2.lxns.net"
 MOANT_ROUTE = "https://dw.moant.cn:34225/api/chartFile"
+SIMAIHUB_DL = "https://simaihub.dev/api/chart/{id}/download"
+
+
+def _simaihub_zip_mock(m, *, song_id: int, maidata: str):
+    """SimaiHub 第三级兜底 mock：下载 API → CDN zip（内存构造）。"""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("maidata.txt", maidata)
+    m.post(SIMAIHUB_DL.format(id=song_id)).respond(
+        json={"base_url": f"https://storage-cdn.simaihub.dev/{song_id}/base.zip"}
+    )
+    m.get(f"https://storage-cdn.simaihub.dev/{song_id}/base.zip").respond(
+        content=buf.getvalue()
+    )
+
+
+def _simaihub_404_mock(m):
+    """SimaiHub 全量 404（下载 API 层面）。"""
+    m.post(url__regex=r"^https://simaihub\.dev/api/chart/\d+/download").respond(
+        status_code=404
+    )
 
 
 def _preview_result(path: Path, label: str = "13+", range_text: str | None = None):
@@ -237,7 +261,7 @@ async def test_command_missing_difficulty_no_hint(app: App, db, cache_dir, songs
 
 @pytest.mark.asyncio
 async def test_command_chart_data_missing_no_hint(app: App, db, cache_dir, songs):
-    """素材站无谱面（落雪/moant 双 404）→ 直接回错，不发「渲染中」提示。"""
+    """素材站无谱面（落雪/moant/SimaiHub 三源全 404）→ 直接回错，不发「渲染中」提示。"""
     from fake import fake_group_message_event_v11
 
     from nonebot_plugin_awmc_helper.core.songs import song_service
@@ -247,6 +271,7 @@ async def test_command_chart_data_missing_no_hint(app: App, db, cache_dir, songs
     with respx.mock(assert_all_called=False) as m:
         m.get(url__regex=rf"^{BASE}/maimai/chart/\d+\.txt").respond(status_code=404)
         m.get(MOANT_ROUTE).respond(status_code=404)
+        _simaihub_404_mock(m)
         async with app.test_matcher(chart_preview) as ctx:
             bot = ctx.create_bot(
                 base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
@@ -501,7 +526,7 @@ async def test_build_preview_moant_fallback_hit(
 async def test_build_preview_moant_fallback_disabled(
     app: App, db, cache_dir, songs, fake_render, monkeypatch
 ):
-    """开关关闭：落雪 404 直接抛 ChartNotAvailableError，不碰 moant。"""
+    """开关关闭：落雪 404 直接抛 ChartNotAvailableError，不碰 moant/SimaiHub。"""
     from nonebot_plugin_awmc_helper.config import plugin_config
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.types import SongType
@@ -509,6 +534,7 @@ async def test_build_preview_moant_fallback_disabled(
     from nonebot_plugin_awmc_helper.plugins.chart_preview.preview import build_preview
 
     monkeypatch.setattr(plugin_config, "awmc_chart_preview_moant_fallback", False)
+    monkeypatch.setattr(plugin_config, "awmc_chart_preview_simaihub_fallback", False)
     await song_service.inject(songs)
     song_199 = next(s for s in songs if s.id == 199)
     entry = (199, song_199, SongType.STANDARD)
@@ -518,10 +544,14 @@ async def test_build_preview_moant_fallback_disabled(
             status_code=404
         )
         moant_route = m.get(MOANT_ROUTE).respond(status_code=404)
+        simaihub_route = m.post(
+            url__regex=r"^https://simaihub\.dev/api/chart/\d+/download"
+        ).respond(status_code=404)
         with pytest.raises(ChartNotAvailableError):
             await build_preview(entry, 3)
     assert lxns_404.called
     assert not moant_route.called
+    assert not simaihub_route.called
     assert fake_render == []
 
 
@@ -542,9 +572,40 @@ async def test_build_preview_moant_fallback_both_missing(
     with respx.mock(assert_all_called=False) as m:
         m.get(url__regex=rf"^{BASE}/maimai/chart/\d+\.txt").respond(status_code=404)
         m.get(MOANT_ROUTE).respond(status_code=404)
+        _simaihub_404_mock(m)
         with pytest.raises(ChartNotAvailableError):
             await build_preview(entry, 3)
     assert fake_render == []
+
+
+@pytest.mark.asyncio
+async def test_build_preview_simaihub_last_resort_hit(
+    app: App, db, cache_dir, songs, fake_render, monkeypatch
+):
+    """落雪/moant 双缺 → SimaiHub 最后一级兜底命中：渲染链路照常。"""
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.types import SongType
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import preview
+    from nonebot_plugin_awmc_helper.plugins.chart_preview.preview import build_preview
+
+    async def _no_hit_sounds():
+        return None
+
+    monkeypatch.setattr(preview, "fetch_hit_sounds", _no_hit_sounds)
+    await song_service.inject(songs)
+    song_199 = next(s for s in songs if s.id == 199)
+    entry = (199, song_199, SongType.STANDARD)
+
+    with respx.mock(assert_all_called=False) as m:
+        m.get(url__regex=rf"^{BASE}/maimai/chart/\d+\.txt").respond(status_code=404)
+        m.get(MOANT_ROUTE).respond(status_code=404)
+        _simaihub_zip_mock(m, song_id=199, maidata=(SNAPSHOTS / "199.txt").read_text())
+        m.get(f"{BASE}/maimai/music/199.mp3").respond(content=b"fake-audio")
+        result = await build_preview(entry, 3)
+
+    assert result.path.exists()
+    assert fake_render
+    assert fake_render[0]["chart"].difficulty == 5  # 后缀 _5 = Master
 
 
 @pytest.mark.asyncio

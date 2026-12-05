@@ -25,6 +25,12 @@ from ...core.ext.moant import (
 from ...core.ext.moant import (
     fetch_chart_text_by_id as moant_fetch_chart_text_by_id,
 )
+from ...core.ext.simaihub import (
+    fetch_chart_text as simaihub_fetch_chart_text,
+)
+from ...core.ext.simaihub import (
+    fetch_chart_text_by_id as simaihub_fetch_chart_text_by_id,
+)
 from ...core.ext.lxns_assets import (
     ChartNotAvailableError,
     fetch_music,
@@ -384,38 +390,57 @@ def cached_path(
 
 
 async def _load_chart_text(root_id: int, *, dx: bool) -> tuple[str, int]:
-    """落雪优先取谱面文本；仅 404（ChartNotAvailableError）时按开关回退
-    moant 兜底源。
+    """落雪优先取谱面文本；仅 404（ChartNotAvailableError）时按开关逐级回退
+    moant → SimaiHub 兜底源。
 
     回退关闭或兜底也无谱面时原样抛落雪的 ChartNotAvailableError（保留
     「素材站没有该谱面数据」语义）；网络错误/5xx 不回退，直接透传——
-    兜底只补「落雪没有」而非「落雪暂时坏了」。
+    兜底只补「落雪没有」而非「落雪暂时坏了」。SimaiHub 为最后一级灾难
+    恢复源（落雪系之外独立基建，详见 core/ext/simaihub.py 模块文档）。
     """
     try:
         return await fetch_chart_text(root_id, dx=dx)
-    except ChartNotAvailableError:
-        if not plugin_config.awmc_chart_preview_moant_fallback:
-            raise
-        hit = await moant_fetch_chart_text(root_id, dx=dx)
-        if hit is None:
-            raise
-        text, official_id = hit
-        logger.info(f"谱面预览兜底：moant 命中官方 id {official_id}（root {root_id}）")
-        return text, official_id
+    except ChartNotAvailableError as exc:
+        if plugin_config.awmc_chart_preview_moant_fallback:
+            hit = await moant_fetch_chart_text(root_id, dx=dx)
+            if hit is not None:
+                text, official_id = hit
+                logger.info(
+                    f"谱面预览兜底：moant 命中官方 id {official_id}（root {root_id}）"
+                )
+                return text, official_id
+        if plugin_config.awmc_chart_preview_simaihub_fallback:
+            hit = await simaihub_fetch_chart_text(root_id, dx=dx)
+            if hit is not None:
+                text, official_id = hit
+                logger.info(
+                    f"谱面预览兜底：SimaiHub 命中官方 id {official_id}"
+                    f"（root {root_id}）"
+                )
+                return text, official_id
+        raise exc
 
 
 async def _load_chart_text_by_id(official_id: int) -> str:
     """宴谱 diff_id 直取的兜底版本（语义同 :func:`_load_chart_text`）。"""
     try:
         return await fetch_chart_text_by_id(official_id)
-    except ChartNotAvailableError:
-        if not plugin_config.awmc_chart_preview_moant_fallback:
-            raise
-        text = await moant_fetch_chart_text_by_id(official_id)
-        if text is None:
-            raise
-        logger.info(f"谱面预览兜底：moant 命中官方 id {official_id}（宴谱直取）")
-        return text
+    except ChartNotAvailableError as exc:
+        if plugin_config.awmc_chart_preview_moant_fallback:
+            text = await moant_fetch_chart_text_by_id(official_id)
+            if text is not None:
+                logger.info(
+                    f"谱面预览兜底：moant 命中官方 id {official_id}（宴谱直取）"
+                )
+                return text
+        if plugin_config.awmc_chart_preview_simaihub_fallback:
+            text = await simaihub_fetch_chart_text_by_id(official_id)
+            if text is not None:
+                logger.info(
+                    f"谱面预览兜底：SimaiHub 命中官方 id {official_id}（宴谱直取）"
+                )
+                return text
+        raise exc
 
 
 async def prepare_preview(

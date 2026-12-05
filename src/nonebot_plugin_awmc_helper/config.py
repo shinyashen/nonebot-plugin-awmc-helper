@@ -125,6 +125,10 @@ class Config(BaseModel):
     # 谱面预览落雪 404 时回退第三方谱面镜像（dw.moant.cn 个人服务，仅补
     # 谱面文本、不换音频/音效；.env 名 AWMC_CHART_PREVIEW_MOANT_FALLBACK）
     awmc_chart_preview_moant_fallback: bool = True
+    # 谱面预览最后一级兜底：assets2/moant 双缺时回退 SimaiHub（simaihub.dev，
+    # 落雪系之外的独立基建灾难恢复源；zip 包较大仅兜底路径使用。
+    # .env 名 AWMC_CHART_PREVIEW_SIMAIHUB_FALLBACK）
+    awmc_chart_preview_simaihub_fallback: bool = True
 
 
 plugin_config: Config = get_plugin_config(Config)

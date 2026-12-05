@@ -5,6 +5,8 @@
 - :mod:`.lxns`：落雪 OAuth 换 token / 曲库列表；
 - :mod:`.lxns_assets`：落雪素材站 assets2（simai 谱面文本 / 整曲 mp3，谱面预览用）；
 - :mod:`.moant`：第三方谱面镜像兜底（dw.moant.cn，落雪 404 时补谱面文本）；
+- :mod:`.simaihub`：SimaiHub 最后一级谱面兜底（simaihub.dev，落雪系之外的
+  独立基建灾难恢复源，assets2/moant 双缺时使用）；
 - :mod:`.wahlap`：华立机厅 location；
 - :mod:`.maimaiinfo`：日服曲库骨架/定数历史（GitHub raw）；
 - :mod:`.otoge_db`：otoge-db 日服谱面/版本/宴谱数据（GitHub raw）；
