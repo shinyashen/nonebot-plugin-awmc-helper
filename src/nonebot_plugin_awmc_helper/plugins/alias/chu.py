@@ -4,15 +4,16 @@
   分开标注展示（D7）；定位链 = CN 别名 → JP 别名 → 标题兜底，多曲命中
   逐曲分组展示（中二 id 唯一，无舞萌条目展开形态）；
 - **添加本地别名**：写 ``store.add_local_alias(game="chunithm")``（已挂接
-  跨游戏同曲共享写入就绪，D7 拍板项），写入后热更新中二别名索引；柚子
-  判重/申请为舞萌专属，不在此分支。
+  跨游戏同曲共享写入就绪，D7 拍板项），写入后经 ``core.work.
+  reload_alias_indexes`` 双游戏索引一并热更新；柚子判重/申请为舞萌专属，
+  不在此分支。
 """
 
 from nonebot.adapters import Bot, Message
 from nonebot_plugin_uninfo import Session
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from ...core import store
+from ...core import work, store
 from ...core.chunithm_songs import chu_song_service
 from ...core.games.protocol import GAME_CHUNITHM
 
@@ -37,13 +38,14 @@ async def _parse_args(message: Message, usage: str) -> "tuple[int, str] | None":
 
 
 async def add_local_alias(message: Message, user_id: str) -> None:
-    """「添加本地别名」中二分支：判存在 → 写本地库（game=chunithm）→ 热更新。"""
+    """「添加本地别名」中二分支：判存在 → 写本地库（game=chunithm）→ 双游戏
+    索引热更新（共享写入的对方侧同步生效）。"""
     hit = await _parse_args(message, "添加本地别名 <id> <别名>")
     if hit is None:  # pragma: no cover —— _parse_args 失败必 finish
         return
     song_id, alias_name = hit
     if await store.add_local_alias(song_id, alias_name, user_id, game=GAME_CHUNITHM):
-        await chu_song_service.reload_aliases()
+        await work.reload_alias_indexes()
         await UniMessage.text(
             f" 已成功为ID「{song_id}」添加别名「{alias_name}」到本地别名库"
             "（已挂接的跨游戏同曲将同步生效）"
@@ -118,6 +120,10 @@ async def lookup(
         block = _aliases_block(native, inherited) or "（无别名）"
         jp = "" if row.is_cn else "（日服限定）"
         blocks.append(f"ID：{row.id}{jp}\n{block}")
+    if hint:
+        # 前后缀剥离提示并入末节点（对齐舞萌多曲分支；转发节点单独成条会
+        # 丢失与命中结果的从属关系，此前转发路径下提示被整条丢弃）
+        blocks[-1] += f"\n{hint}"
     header = f"找到{len(rows)}个相同别名的曲目："
     # 多曲命中合并转发（对齐舞萌 alias_song 多曲分支：OB11 转发，失败降级
     # 普通文本）；中二分组块（本游戏/跨游戏共用）随 blocks 原样进节点
@@ -127,6 +133,4 @@ async def lookup(
         if await try_send_forward_session(bot, [header, *blocks], session):
             return
     msg = header + "\n" + "\n======\n".join(blocks)
-    if hint:
-        msg += f"\n{hint}"
     await UniMessage.text(msg).finish(at_sender=True)

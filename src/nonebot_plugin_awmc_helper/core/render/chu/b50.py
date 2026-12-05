@@ -45,7 +45,7 @@ from .kit import (
 )
 from ..tools import image_to_bytes
 from ....config import plugin_config
-from ....constants import SERVICE_DISPLAY
+from ....constants import SERVICE_LXNS, SERVICE_DISPLAY
 from ...games.chunithm.enums import (
     ChuRankType,
     ChuDifficulty,
@@ -1020,7 +1020,7 @@ def draw_b50_page(
     n20_hdr_sub: str,
     b30_items: list[dict],
     n20_items: list[dict],
-    service: "str | None" = "Lxns-Network",
+    service: "str | None" = SERVICE_LXNS,
     theme: str = DEFAULT_CHU_THEME,
 ) -> Image.Image:
     """整页 1400×1600 中二 b50 卡拼装（纯同步 PIL，素材从主题目录加载）。"""
@@ -1115,7 +1115,7 @@ def draw_b50_flat_page(
     score_avg: float,
     score_note: str,
     items: list[dict],
-    service: "str | None" = "Lxns-Network",
+    service: "str | None" = SERVICE_LXNS,
     theme: str = DEFAULT_CHU_THEME,
 ) -> Image.Image:
     """条件50 flat 满卡（§6.20 平铺形态）：复用 b50 母底与 6×5+4×5 网格，

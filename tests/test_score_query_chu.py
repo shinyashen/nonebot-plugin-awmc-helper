@@ -156,7 +156,7 @@ async def chu_env(tmp_path, monkeypatch):
         )
         return _FAKE_PNG
 
-    async def _fake_score_info(row, pairs, *, theme="mint"):
+    async def _fake_score_info(row, pairs, *, theme="mint", service=None):
         rendered.append(
             {
                 "kind": "minfo",
@@ -165,6 +165,7 @@ async def chu_env(tmp_path, monkeypatch):
                 "charts": len(pairs),
                 "played": sum(1 for _, s in pairs if s is not None),
                 "theme": theme,
+                "service": service,
             }
         )
         return _FAKE_PNG
@@ -176,6 +177,13 @@ async def chu_env(tmp_path, monkeypatch):
     from nonebot_plugin_awmc_helper.plugins.tables import chu as chu_table_mod
 
     monkeypatch.setattr(chu_table_mod, "_try_render", lambda fn, *a, **k: None)
+    # 曲绘预热离线桩（禁网）：记录每次预热集（``kind="warm"``）供断言
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+
+    async def _no_net(items, **_kwargs):
+        rendered.append({"kind": "warm", "items": list(items)})
+
+    monkeypatch.setattr(chu_assets, "ensure_jackets", _no_net)
     yield rendered
     # 群级开关复原（用例内的「群关中二」会把 87654321 置 False，污染同库
     # 后续用例的 session_game 降级判定）
@@ -194,6 +202,90 @@ def _img_reply(user_id: int) -> Message:
             MessageSegment.image(f"base64://{base64.b64encode(_FAKE_PNG).decode()}"),
         ]
     )
+
+
+@pytest.mark.asyncio
+async def test_game_prefix_penetration_routing(app: App, chu_env, monkeypatch):
+    """「mai b50 / mai minfo / chu minfo」显式前缀穿透路由（Q76，2026-12-05
+    补对称，D3 示例「mai minfo」）：
+
+    - 中二态用户「mai b50 / mai minfo 3」单次穿透执行舞萌链（不切游戏）；
+    - 舞萌态用户「chu minfo 3」穿透中二链；「chu b50」既有穿透回归；
+    - 群关中二 → 「chu minfo / chu b50」静默（D9）；「mai」头无门禁
+      （舞萌恒可用）。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot_plugin_alconna.uniseg import UniMessage
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+    from nonebot_plugin_awmc_helper.core.games.registry import CHUNITHM_SWITCH_FEATURE
+    from nonebot_plugin_awmc_helper.plugins.score_query import (
+        matchers as sq_matchers,
+    )
+
+    calls: "list[str]" = []
+
+    def _fake(name: str):
+        async def _fn(session, event, arg):
+            calls.append(f"{name}:{arg}")
+            await UniMessage.text(f" {name}").finish(at_sender=True)
+
+        return _fn
+
+    monkeypatch.setattr(sq_matchers, "_mai_b50", _fake("mai-b50"))
+    monkeypatch.setattr(sq_matchers, "_mai_minfo", _fake("mai-minfo"))
+    monkeypatch.setattr(sq_matchers, "_chu_minfo", _fake("chu-minfo"))
+    monkeypatch.setattr(sq_matchers, "_chu_b50", _fake("chu-b50"))
+
+    chu_uid, mai_uid = 57001, 57002
+    b = await binding_service.ensure("OneBot V11", str(chu_uid))
+    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+    await binding_service.ensure("OneBot V11", str(mai_uid))
+
+    async def _send(matcher, text: str, reply: "str | None", user: int) -> None:
+        event = fake_group_message_event_v11(user_id=user, message=Message(text))
+        async with app.test_matcher(matcher) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ctx.receive_event(bot, event)
+            _expect_session_api(ctx, user)
+            if reply is not None:
+                ctx.should_call_send(
+                    event,
+                    Message([MessageSegment.at(user), MessageSegment.text(reply)]),
+                    result=None,
+                    bot=bot,
+                )
+            ctx.should_finished()
+
+    # 1) 中二态：mai 头穿透舞萌；chu 头同游戏直执行
+    await _send(score_query.mai_b50_prefix, "mai b50", " mai-b50", chu_uid)
+    await _send(score_query.mai_minfo_prefix, "mai minfo 3", " mai-minfo", chu_uid)
+    assert calls[-2:] == ["mai-b50:", "mai-minfo:3"]
+    await _send(score_query.chu_minfo_prefix, "chu minfo 2816", " chu-minfo", chu_uid)
+    assert calls[-1] == "chu-minfo:2816"
+
+    # 2) 舞萌态：chu 头穿透中二（b50 既有回归 + minfo 新增）
+    await _send(score_query.chu_b50_prefix, "chu b50", " chu-b50", mai_uid)
+    await _send(score_query.chu_minfo_prefix, "chu minfo 3", " chu-minfo", mai_uid)
+    assert calls[-2:] == ["chu-b50:", "chu-minfo:3"]
+
+    # 3) 群关中二：chu 头静默（不落回舞萌链）；mai 头照常（舞萌恒可用）
+    await store.set_group_switch("87654321", CHUNITHM_SWITCH_FEATURE, False)
+    n = len(calls)
+    await _send(score_query.chu_minfo_prefix, "chu minfo 3", None, mai_uid)
+    await _send(score_query.chu_b50_prefix, "chu b50", None, mai_uid)
+    assert len(calls) == n
+    await _send(score_query.mai_b50_prefix, "mai b50", " mai-b50", mai_uid)
+    assert calls[-1] == "mai-b50:"
+    await store.set_group_switch("87654321", CHUNITHM_SWITCH_FEATURE, True)
 
 
 @pytest.mark.asyncio
@@ -608,6 +700,7 @@ async def test_chu_minfo_and_we_entry(app: App, chu_env):
     assert chu_env[-1]["id"] == 3
     assert chu_env[-1]["played"] == 2  # MASTER(3) + WE 戻（we_id 8020 双键）；
     # MASTER(2816) 属他曲不配对、WE 成绩不入普通键
+    assert chu_env[-1]["service"] == "lxns"  # 卡面署名数据源随 profile（回归：曾漏传）
 
     # 2) WE 条目 id 8020 → 宿主行（B.B.K.K.B.K.K.）归原曲展示
     with respx.mock(assert_all_called=True) as m:
@@ -654,92 +747,366 @@ async def test_chu_minfo_and_we_entry(app: App, chu_env):
 
 
 @pytest.mark.asyncio
-async def test_chu_score_list(app: App, chu_env):
-    """中二成绩列表（C3）：全量（chu 成绩列表）与条件化（新曲成绩列表）、
-    纯数字条件串静默。"""
+async def test_chu_minfo_title_lookup_and_list(app: App, chu_env):
+    """中二 minfo 曲名定位与多命中列表（Q75，对齐舞萌 entries_for_name 的
+    cn_title 链与 ``entries_list_text`` 格式）：别名 miss → CN 标题 → JP 标题
+    兜底；多命中出
+    「找到N首曲目」+ 逐条日服限定标注 + 列表级说明，格式与「是什么歌」同源。
+    取材：快照曲名（B.B.K.K.B.K.K. / Reach For The Stars / In The Blue Sky '01
+    / The Metaverse… / ALIVE / Beat Eater）。"""
+    from contextlib import nullcontext
+
     import nonebot
 
-    from nonebot_plugin_awmc_helper.plugins import tables
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.plugins import score_query
     from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
     from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
 
-    b = await binding_service.ensure("OneBot V11", "51001")
+    uid = 54001
+    b = await binding_service.ensure("OneBot V11", str(uid))
     await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
     await binding_service.set_active_game(b, GAME_CHUNITHM)
 
-    def _text_reply(user_id: int, text: str) -> Message:
-        return Message(
-            [
-                MessageSegment.at(user_id),
-                MessageSegment.text(text),
-            ]
-        )
+    async def _expect(text: str, reply: Message, *, scores: "list | None" = None):
+        """发一条 minfo 并断言回复；``scores`` 为 None 表示歧义列表在拉成绩前
+        终止（不挂成绩路由：真发了请求会以「暂时无法访问」回复而断言失败）。"""
+        if scores is not None:
+            respx_mock = respx.mock(assert_all_called=True)
+            respx_mock.get(
+                "https://maimai.lxns.net/api/v0/user/chunithm/player/scores"
+            ).respond(json={"success": True, "code": 200, "data": scores})
+            mock_ctx = respx_mock
+        else:
+            mock_ctx = nullcontext()
+        with mock_ctx:
+            async with app.test_matcher(score_query.minfo) as ctx:
+                bot = ctx.create_bot(
+                    base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+                )
+                ev = fake_group_message_event_v11(user_id=uid, message=Message(text))
+                ctx.receive_event(bot, ev)
+                _expect_session_api(ctx, uid)
+                ctx.should_call_send(ev, reply, result=None, bot=bot)
+                ctx.should_finished()
 
-    # 1) 全量列表（穿透形态）
-    with respx.mock(assert_all_called=True) as m:
-        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
-            json={"success": True, "code": 200, "data": _LX_SCORES}
-        )
-        async with app.test_matcher(tables.chu_score_list_cmd) as ctx:
-            bot = ctx.create_bot(
-                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
-            )
-            ev = fake_group_message_event_v11(
-                user_id=51001, message=Message("chu 成绩列表")
-            )
-            ctx.receive_event(bot, ev)
-            _expect_session_api(ctx, 51001)
-            ctx.should_call_send(
-                ev,
-                _text_reply(
-                    51001,
-                    " 中二 成绩列表（共 2 条，rating 降序）\n"
-                    "17.05｜1,009,500 SSS+ AJ 绝｜MASTER｜2816｜RE Aoharu\n"
-                    "15.55｜1,007,600 SSS｜MASTER｜3｜B.B.K.K.B.K.K.",
-                ),
-                result=None,
-                bot=bot,
-            )
-            ctx.should_finished()
+    def _text(text: str) -> Message:
+        return Message([MessageSegment.at(uid), MessageSegment.text(text)])
 
-    # 2) 条件化列表（新曲 = 2816 键集）
-    with respx.mock(assert_all_called=True) as m:
-        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
-            json={"success": True, "code": 200, "data": _LX_SCORES}
-        )
-        async with app.test_matcher(tables.chu_score_list_cmd) as ctx:
-            bot = ctx.create_bot(
-                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
-            )
-            ev = fake_group_message_event_v11(
-                user_id=51001, message=Message("新曲成绩列表")
-            )
-            ctx.receive_event(bot, ev)
-            _expect_session_api(ctx, 51001)
-            ctx.should_call_send(
-                ev,
-                _text_reply(
-                    51001,
-                    " 中二 成绩列表（新曲）（共 1 条，rating 降序）\n"
-                    "17.05｜1,009,500 SSS+ AJ 绝｜MASTER｜2816｜RE Aoharu",
-                ),
-                result=None,
-                bot=bot,
-            )
-            ctx.should_finished()
+    # 1) 别名 miss、曲名前缀命中唯一曲 → 直出成绩卡（回归：此前「没有找到」）
+    await _expect("minfo B.B.K.K.", _img_reply(uid), scores=_LX_SCORES)
+    assert chu_env[-1]["kind"] == "minfo"
+    assert chu_env[-1]["id"] == 3
 
-    # 3) 纯数字条件串静默
-    with respx.mock(assert_all_called=True):
-        async with app.test_matcher(tables.chu_score_list_cmd) as ctx:
-            bot = ctx.create_bot(
-                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+    # 2) 曲名命中多曲 → 列表（舞萌 entries_list_text 同格式，单位改「首曲目」）
+    await _expect(
+        "minfo the",
+        _text(
+            " 找到3首曲目：\n"
+            "6：Reach For The Stars\n"
+            "304：In The Blue Sky '01\n"
+            "982：The Metaverse -First story of the SeelischTact-\n"
+            "※ 请使用「minfo <ID>」查询指定曲目"
+        ),
+    )
+
+    # 3) JP 视图兜底命中多曲（别名同挂两首 JP-only 曲）→ 逐条日服限定标注
+    #    + 列表级说明；CN 视图别名/标题均 miss 才进 JP 链
+    await store.add_local_alias(2490, "测试日服双曲", "u1", game="chunithm")
+    await store.add_local_alias(2510, "测试日服双曲", "u2", game="chunithm")
+    await chu_song_service.reload_aliases()
+    await _expect(
+        "minfo 测试日服双曲",
+        _text(
+            " 找到2首曲目：\n"
+            "2490：ALIVE（日服限定）\n"
+            "2510：Beat Eater（日服限定）\n"
+            "※ 请使用「minfo <ID>」查询指定曲目\n"
+            "列表中曲目均为日服限定歌曲"
+        ),
+    )
+
+
+def _jp_note_img_reply(user_id: int) -> Message:
+    """日服限定单曲成绩卡回复：at + 图前标注（单源 SINGLE_JP_NOTE）+ 成绩卡。"""
+    from nonebot_plugin_awmc_helper.core.songs import SINGLE_JP_NOTE
+
+    return Message(
+        [
+            MessageSegment.at(user_id),
+            MessageSegment.text(f" {SINGLE_JP_NOTE}\n"),
+            MessageSegment.image(f"base64://{base64.b64encode(_FAKE_PNG).decode()}"),
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_minfo_jp_note(app: App, chu_env):
+    """中二 minfo 日服限定曲标注（回归：此前 id 路径才打标且文案各持副本
+    「※ 该歌曲为日服限定」紧贴 at 段；别名经 JP 视图命中 JP-only 曲不打标）：
+    标注在图前、措辞与前导空格同查歌族单源。锚：ALIVE（2490，快照 JP-only）。"""
+    import nonebot
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+
+    b = await binding_service.ensure("OneBot V11", "53001")
+    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+    scores = [{"id": 2490, "level_index": 3, "score": 1007500}]
+
+    async def _run(text: str) -> None:
+        with respx.mock(assert_all_called=True) as m:
+            m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+                json={"success": True, "code": 200, "data": scores}
             )
-            ev = fake_group_message_event_v11(
-                user_id=51001, message=Message("1350成绩列表")
+            async with app.test_matcher(score_query.minfo) as ctx:
+                bot = ctx.create_bot(
+                    base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+                )
+                ev = fake_group_message_event_v11(user_id=53001, message=Message(text))
+                ctx.receive_event(bot, ev)
+                _expect_session_api(ctx, 53001)
+                ctx.should_call_send(
+                    ev, _jp_note_img_reply(53001), result=None, bot=bot
+                )
+                ctx.should_finished()
+
+    # 1) id 路径：resolve_id 打标
+    await _run("minfo 2490")
+    assert chu_env[-1]["kind"] == "minfo"
+    assert chu_env[-1]["id"] == 2490
+
+    # 2) 别名路径：别名只在 JP 视图可查（JP-only 曲）→ 同样打标
+    await store.add_local_alias(2490, "测试日服曲", "u1", game="chunithm")
+    await chu_song_service.reload_aliases()
+    await _run("minfo 测试日服曲")
+    assert chu_env[-1]["kind"] == "minfo"
+    assert chu_env[-1]["id"] == 2490
+
+
+_URL_CHU_SCORES = "https://maimai.lxns.net/api/v0/user/chunithm/player/scores"
+_CHU_DIFFS = ("BASIC", "ADVANCED", "EXPERT", "MASTER", "ULTIMA")
+_PAGE_IDS = (
+    3,
+    6,
+    27,
+    163,
+    242,
+    304,
+    408,
+    608,
+    805,
+    982,
+    2175,
+    2267,
+    2490,
+    2510,
+    2605,
+    2816,
+    3024,
+)
+"""翻页集取材：17 首快照曲（CN 13 + JP-only 4）× 5 难度 = 85 条。"""
+
+
+def _page_scores(catalog) -> list[dict]:
+    """翻页成绩集（真实曲目 + 合理值构造）：第 i 条 = 曲 ``_PAGE_IDS[i//5]`` 的
+    第 ``i%5`` 难度、分数 1,000,000+i（全落 SS 档）——分数降序即按 i 倒排。"""
+    return [
+        {
+            "id": sid,
+            "song_name": catalog[sid].title,
+            "level_index": i % 5,
+            "score": 1_000_000 + i,
+            "rating": 13.0,
+        }
+        for i in range(85)
+        for sid in (_PAGE_IDS[i // 5],)
+    ]
+
+
+def _page_line(i: int, catalog) -> str:
+    sid = _PAGE_IDS[i // 5]
+    return (
+        f"13.00｜{1_000_000 + i:,} SS｜{_CHU_DIFFS[i % 5]}｜{sid}｜{catalog[sid].title}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_score_list(app: App, chu_env):
+    """中二分数列表（Q78②③，2026-12-05 对齐舞萌）：
+
+    - 指令名「分数列表」双游戏通用，「成绩列表」为中二旧名同效；
+    - 分数降序（不再按 rating）× 80/页（``score_list_page`` 与舞萌同源）；
+      越界页码钳到末页，图片与文本降级同页同序，末页不出翻页提示；
+    - 显式 chu 头自舞萌态穿透（D3），群关中二静默（D9）。
+    """
+    import nonebot
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.plugins import tables
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
+    from nonebot_plugin_awmc_helper.core.games.registry import CHUNITHM_SWITCH_FEATURE
+
+    catalog = chu_fixtures.make_chu_catalog()
+    uid = 51001
+    b = await binding_service.ensure("OneBot V11", str(uid))
+    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.set_active_game(b, GAME_CHUNITHM)
+
+    def _text_reply(user: int, text: str) -> Message:
+        return Message([MessageSegment.at(user), MessageSegment.text(text)])
+
+    async def _run(
+        matcher,
+        text: str,
+        reply: "Message | None",
+        *,
+        scores: "list | None",
+        user: int = uid,
+    ):
+        """发一条消息并断言回复；``reply`` 为 None 表示静默（不挂成绩路由：
+        真发了请求会以「暂时无法访问」回复而断言失败）。"""
+        respx_mock = respx.mock(assert_all_called=scores is not None)
+        if scores is not None:
+            respx_mock.get(_URL_CHU_SCORES).respond(
+                json={"success": True, "code": 200, "data": scores}
             )
-            ctx.receive_event(bot, ev)
-            _expect_session_api(ctx, 51001)
-            ctx.should_finished()
+        # scores=None 时不挂路由：任何请求即报错（静默分支零网络）
+        with respx_mock:
+            async with app.test_matcher(matcher) as ctx:
+                bot = ctx.create_bot(
+                    base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+                )
+                ev = fake_group_message_event_v11(user_id=user, message=Message(text))
+                ctx.receive_event(bot, ev)
+                _expect_session_api(ctx, user)
+                if reply is not None:
+                    ctx.should_call_send(ev, reply, result=None, bot=bot)
+                ctx.should_finished()
+            assert not respx_mock.calls or scores is not None
+
+    # 1) 排序口径：6 的分数高于 3 但 rating 更低——按分数降序 6 居前
+    #    （rating 降序则是 3 在前）
+    sort_scores = [
+        {
+            "id": 2816,
+            "song_name": "RE Aoharu",
+            "level_index": 3,
+            "score": 1009500,
+            "rating": 17.05,
+            "full_combo": "alljustice",
+            "clear": "absolute",
+        },
+        {
+            "id": 3,
+            "song_name": "B.B.K.K.B.K.K.",
+            "level_index": 3,
+            "score": 1007600,
+            "rating": 15.55,
+        },
+        {
+            "id": 6,
+            "song_name": "Reach For The Stars",
+            "level_index": 3,
+            "score": 1008000,
+            "rating": 14.5,
+        },
+    ]
+    full = (
+        " 中二 分数列表（共 3 条，分数降序）\n"
+        "17.05｜1,009,500 SSS+ AJ 绝｜MASTER｜2816｜RE Aoharu\n"
+        "14.50｜1,008,000 SSS｜MASTER｜6｜Reach For The Stars\n"
+        "15.55｜1,007,600 SSS｜MASTER｜3｜B.B.K.K.B.K.K."
+    )
+    await _run(
+        tables.score_list_cmd,
+        "chu 分数列表",
+        _text_reply(uid, full),
+        scores=sort_scores,
+    )
+    # 曲绘预热 = 当前页行卡（分数降序序；回归：此前未预热，行卡恒为占位图）
+    warms = [r for r in chu_env if r["kind"] == "warm"]
+    assert warms[-1]["items"] == [
+        (2816, None),
+        (6, catalog[6].image),
+        (3, catalog[3].image),
+    ]
+
+    # 2) 旧名「成绩列表」（中二态别名）与条件化（新曲 = 2816 键集）同效
+    await _run(
+        tables.chu_score_list_cmd,
+        "chu 成绩列表",
+        _text_reply(uid, full),
+        scores=sort_scores,
+    )
+    await _run(
+        tables.score_list_cmd,
+        "新曲分数列表",
+        _text_reply(
+            uid,
+            " 中二 分数列表（新曲）（共 1 条，分数降序）\n"
+            "17.05｜1,009,500 SSS+ AJ 绝｜MASTER｜2816｜RE Aoharu",
+        ),
+        scores=sort_scores,
+    )
+
+    # 3) 翻页：85 条 → 第 1 页 80 行 + 翻页提示；第 2 页余 5 行无提示；
+    #    越界页码 9 钳到末页（与第 2 页逐字相同）
+    page_scores = _page_scores(catalog)
+    head = " 中二 分数列表（共 85 条，分数降序）\n"
+    await _run(
+        tables.score_list_cmd,
+        "chu 分数列表",
+        _text_reply(
+            uid,
+            head
+            + "\n".join(_page_line(i, catalog) for i in range(84, 4, -1))
+            + "\n第 1 页，可带页码翻页（如「分数列表 2」）",
+        ),
+        scores=page_scores,
+    )
+    assert [r for r in chu_env if r["kind"] == "warm"][-1]["items"] == [
+        (_PAGE_IDS[i // 5], catalog[_PAGE_IDS[i // 5]].image) for i in range(84, 4, -1)
+    ]
+    last = head + "\n".join(_page_line(i, catalog) for i in range(4, -1, -1))
+    await _run(
+        tables.score_list_cmd,
+        "chu 分数列表 2",
+        _text_reply(uid, last),
+        scores=page_scores,
+    )
+    await _run(
+        tables.score_list_cmd,
+        "chu 分数列表 9",
+        _text_reply(uid, last),
+        scores=page_scores,
+    )
+
+    # 4) 纯数字条件串静默（零请求）
+    await _run(tables.score_list_cmd, "1350分数列表", None, scores=None)
+
+    # 5) 显式 chu 头自舞萌态穿透（D3）：舞萌态用户不切游戏直接查中二
+    other = 51002
+    b2 = await binding_service.ensure("OneBot V11", str(other))
+    await binding_service.bind_lxns(b2, token="jwt-self", friend_code=111)
+    await _run(
+        tables.score_list_cmd,
+        "chu 分数列表",
+        _text_reply(other, full),
+        scores=sort_scores,
+        user=other,
+    )
+
+    # 6) 群关中二：显式头不执行、也不落回舞萌链（D9 静默）
+    await store.set_group_switch("87654321", CHUNITHM_SWITCH_FEATURE, False)
+    await _run(tables.score_list_cmd, "chu 分数列表", None, scores=None, user=other)
 
 
 _REC_SCORES = [
@@ -768,11 +1135,13 @@ async def test_chu_recommend(app: App, chu_env, monkeypatch):
         "render_card_sections",
         lambda *a, **k: PILImage.new("RGB", (100, 100)),
     )
-    monkeypatch.setattr(
-        chu_tables_render,
-        "render_rise_sections",
-        lambda *a, **k: PILImage.new("RGB", (100, 100)),
-    )
+    rise_calls: "list[tuple[list, list]]" = []
+
+    def _fake_rise(old_items, new_items, **_kwargs):
+        rise_calls.append((old_items, new_items))
+        return PILImage.new("RGB", (100, 100))
+
+    monkeypatch.setattr(chu_tables_render, "render_rise_sections", _fake_rise)
     stub_png = image_to_bytes(PILImage.new("RGB", (100, 100)))
 
     def _stub_img_reply(user_id: int) -> Message:
@@ -807,6 +1176,87 @@ async def test_chu_recommend(app: App, chu_env, monkeypatch):
             _expect_session_api(ctx, 52001)
             ctx.should_call_send(ev, _stub_img_reply(52001), result=None, bot=bot)
             ctx.should_finished()
+
+    # 曲绘预热 = 两栏各前 5 行（回归：此前未预热，宽卡封面恒为占位图）
+    import chu_fixtures
+
+    warms = [r for r in chu_env if r["kind"] == "warm"]
+    assert warms[-1]["items"] == [(3, chu_fixtures.make_chu_catalog()[3].image)]
+
+    # Q77①/Q80：呈现 = 分数显示（非舞萌%写法）；每侧各取 5（top=None 全量
+    # 候选按版本拆栏后切片，先全局截断会凑不满一侧）
+    old_items, new_items = rise_calls[-1]
+    shown = list(old_items) + list(new_items)
+    assert shown, "推分卡应有候选行"
+    for it in shown:
+        assert it["old_ach"].endswith("000")
+        assert "%" not in it["old_ach"]
+        assert it["new_ach"] == "1,009,000"
+        assert it["new_rank"] == "SSS+"
+
+    # 3) 参数（Q77② A+B）：目标分数线 → 边际改推该档；已达目标线 → 空态
+    #    文案带目标；非法参数给用法（解析在绑定解析之前，零网络）
+    async def _run_text(text: str, reply: str) -> None:
+        with respx.mock(assert_all_called=False) as m:
+            m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+                json={"success": True, "code": 200, "data": _REC_SCORES}
+            )
+            async with app.test_matcher(score_query.chu_recommend_cmd) as ctx:
+                bot = ctx.create_bot(
+                    base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+                )
+                ev = fake_group_message_event_v11(user_id=52001, message=Message(text))
+                ctx.receive_event(bot, ev)
+                _expect_session_api(ctx, 52001)
+                ctx.should_call_send(
+                    ev,
+                    Message([MessageSegment.at(52001), MessageSegment.text(reply)]),
+                    result=None,
+                    bot=bot,
+                )
+                ctx.should_finished()
+
+    await _run_text("中二推分 1005000", " 没有可推分的谱面（目标 1,005,000）")
+    await _run_text(
+        "中二推分 紫谱",
+        " 「紫谱」不是标级/定数过滤（如 13+ / 14.5）"
+        "或目标分数（如 1005000）\n"
+        " 用法：中二推分 [标级|定数] [目标分数]"
+        "（如 中二推分 / 中二推分 13+ / 中二推分 14.5 1005000）",
+    )
+    await _run_text(
+        "中二推分 500000",
+        " 目标分数应在 900,000–1,009,000（有加成档位的分数线）\n"
+        " 用法：中二推分 [标级|定数] [目标分数]"
+        "（如 中二推分 / 中二推分 13+ / 中二推分 14.5 1005000）",
+    )
+
+    # 4) 组合（过滤 + 目标）：ds 13.7 过滤保 ULTIMA、目标 1,007,500（SSS 档
+    #    加成 2.0）→ 增益 13.7+2.0-15.2 = 0.5，新评级章 = SSS（随目标线）
+    with respx.mock(assert_all_called=True) as m:
+        m.get("https://maimai.lxns.net/api/v0/user/chunithm/player/scores").respond(
+            json={"success": True, "code": 200, "data": _REC_SCORES}
+        )
+        async with app.test_matcher(score_query.chu_recommend_cmd) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ev = fake_group_message_event_v11(
+                user_id=52001, message=Message("中二推分 13.7 1007500")
+            )
+            ctx.receive_event(bot, ev)
+            _expect_session_api(ctx, 52001)
+            ctx.should_call_send(ev, _stub_img_reply(52001), result=None, bot=bot)
+            ctx.should_finished()
+
+    old_items, new_items = rise_calls[-1]
+    combined = list(old_items) + list(new_items)
+    assert len(combined) == 1
+    assert combined[0]["song_id"] == 3
+    assert combined[0]["gain"] == pytest.approx(0.5, abs=1e-6)
+    assert combined[0]["new_ach"] == "1,007,500"
+    assert combined[0]["new_ra"] == "15.70"  # 13.7 + SSS 加成 2.0
+    assert combined[0]["new_rank"] == "SSS"
 
     # 2) 全员无边际（AJC 封顶）→ 提示文本
     ajc_scores = [

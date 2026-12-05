@@ -251,6 +251,34 @@ async def resolve_query_binding_game(
     )
 
 
+async def peek_query_binding_game(
+    session: "Session", event: "Event | None", game: str
+) -> "tuple[UserBinding | None, UserGameProfile | None]":
+    """:func:`resolve_query_binding_game` 的**只读可选**形态（Q73，2026-12-05）：
+    返回具备该游戏查询凭据的 (绑定, profile)，否则 (None, None)——不建行、
+    不门禁、不回话。
+
+    供「主路径不依赖个人成绩、成绩只作可选增强」的指令取凭据（中二定数表：
+    图片 = 纯曲库封面网格，成绩仅用于文本降级行尾染色）——未绑定用户、
+    无凭据平台照常看图，不为看图落库建行；@代查目标沿用 resolve_query 的
+    临时水鱼绑定口径（QQ 公开键零凭据）。
+    """
+    at_target = extract_at_target(event)
+    platform, sender_id = session_keys(session)
+    if at_target is None:
+        binding = await binding_service.get(platform, sender_id)  # 只读：不 ensure
+    else:
+        binding = await binding_service.resolve_query(platform, sender_id, at_target)
+    if binding is None:
+        return None, None
+    profile = await binding_service.resolve_profile(binding, game, ensure=False)
+    if profile is None or not binding_service.has_game_credentials(
+        binding, profile, game
+    ):
+        return None, None
+    return binding, profile
+
+
 def SessionGameQueryBinding(game: str, unbound_hint: str | None = None):
     """handler DI 依赖工厂：多游戏会话查询绑定（:func:`resolve_query_binding_game`
     的 Depends 形态），返回 ``(binding, profile)`` 元组——中二查询指令

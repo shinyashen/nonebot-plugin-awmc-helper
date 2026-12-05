@@ -1721,7 +1721,8 @@ async def chu_env(tmp_path, monkeypatch):
 
     C3 起定数表/完成表/进度带成绩染色——``_score_map_of`` 打桩为可变
     score_map（用例内按键 ``{(id, level_index): ChuScore}`` 填充；真实
-    数据源链路由 test_score_query_chu 覆盖，本文件只测文本装配）。"""
+    数据源链路由 test_score_query_chu 覆盖，本文件只测文本装配）；
+    ``chu_env.warmed`` 记录各指令的曲绘预热集。"""
     import chu_fixtures
 
     from nonebot_plugin_awmc_helper.core import store
@@ -1739,7 +1740,13 @@ async def chu_env(tmp_path, monkeypatch):
     profile = await binding_mod.binding_service.profile_of(binding, "chunithm")
     await binding_mod.binding_service.bind_chunithm_friend_code(profile, 1234567890123)
 
-    score_map: dict = {}
+    class _ScoreMap(dict):
+        """成绩键表 + 曲绘预热记录（``warmed``，每次 ensure_jackets 的入参快照）。"""
+
+        warmed: list
+
+    score_map = _ScoreMap()
+    score_map.warmed = []
 
     async def _fake_score_map(_binding, _profile):
         return score_map
@@ -1747,6 +1754,14 @@ async def chu_env(tmp_path, monkeypatch):
     monkeypatch.setattr(chu_table_mod, "_score_map_of", _fake_score_map)
     # C3 图片对接：本文件只测数据装配与文本降级链——渲染桩置 None
     monkeypatch.setattr(chu_table_mod, "_try_render", lambda fn, *a, **k: None)
+    # 曲绘预热离线桩：禁网（此前定数表/完成表用例会真连 CDN 往真实数据区
+    # 写缓存），并记录每次预热集供断言
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+
+    async def _no_net(items, **_kwargs):
+        score_map.warmed.append(list(items))
+
+    monkeypatch.setattr(chu_assets, "ensure_jackets", _no_net)
     yield score_map
     chu_song_service._catalog = None
     chu_song_service._fingerprint = None
@@ -1880,6 +1895,89 @@ async def _assert_silent_with_session(app, matcher, text: str):
 
 
 @pytest.mark.asyncio
+async def test_chu_ds_table_unbound_and_conditional(app: App, chu_env):
+    """定数表条件化与免绑定（Q73，2026-12-05）：
+
+    - 未绑定用户（无绑定行）「chu 13定数表」照常出文本表，行尾无成绩染色、
+      附绑定提示（图片 = 纯曲库封面网格，主路径不依赖成绩）；
+    - 条件化：「chu 紫定数表」（MASTER 全标级）按标级大组分节（文本表头注明），
+      单一定数/标级以外的谱面类条件均适用；
+    - 显式页码越界：文案提示页数（Q74 对齐舞萌），不再静默钳到末页。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+
+    async def _reply(matcher, text: str, body: str, user: int = 12345678) -> None:
+        event = fake_group_message_event_v11(user_id=user, message=text)
+        async with app.test_matcher(matcher) as ctx:
+            bot = ctx.create_bot(
+                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
+            )
+            ctx.receive_event(bot, event)
+            ctx.should_call_api(
+                "get_group_info",
+                {"group_id": 87654321},
+                result={
+                    "group_id": 87654321,
+                    "group_name": "g",
+                    "member_count": 1,
+                    "max_member_count": 10,
+                },
+            )
+            ctx.should_call_api(
+                "get_group_member_info",
+                {"group_id": 87654321, "user_id": user, "no_cache": True},
+                result={"user_id": user, "role": "member", "card": "", "nickname": "t"},
+            )
+            ctx.should_call_send(
+                event,
+                Message([MessageSegment.at(user), MessageSegment.text(f" {body}")]),
+                result=None,
+                bot=bot,
+            )
+            ctx.should_finished()
+
+    # 1) 未绑定（新 user，无绑定行）→ 文本表 + 染色提示；行无「｜达成标」尾
+    await _reply(
+        plugin.chunithm_ds_table_cmd,
+        "chu 13定数表",
+        "中二 标级 13 定数表（3 谱面，按定数降序）\n"
+        "13.3｜2605｜優勝Princess♡｜MASTER\n"
+        "13.2｜2816｜RE Aoharu｜MASTER\n"
+        "13.1｜6｜Reach For The Stars｜MASTER\n"
+        "※ 绑定查分器后行尾附成绩染色",
+        user=56001,
+    )
+
+    # 2) 条件化（紫 = MASTER 全标级）：头注明条件、组内定数降序
+    await _reply(
+        plugin.chunithm_ds_table_cmd,
+        "chu 紫定数表",
+        "中二 紫 定数表（8 谱面，标级大组内按定数降序）\n"
+        "15.7｜982｜The Metaverse -First story of the SeelischTact-｜MASTER\n"
+        "13.7｜27｜タイガーランペイジ｜MASTER\n"
+        "13.3｜2605｜優勝Princess♡｜MASTER\n"
+        "13.2｜2816｜RE Aoharu｜MASTER\n"
+        "13.1｜6｜Reach For The Stars｜MASTER\n"
+        "12.6｜2175｜シル・ヴ・プレジデント｜MASTER\n"
+        "12.5｜3｜B.B.K.K.B.K.K.｜MASTER\n"
+        "11.6｜304｜In The Blue Sky '01｜MASTER\n"
+        "※ 绑定查分器后行尾附成绩染色",
+        user=56001,
+    )
+
+    # 3) 显式页码越界 → 提示页数（对齐舞萌 cond_table_reply）
+    await _reply(
+        plugin.chunithm_ds_table_cmd,
+        "chu 13定数表 9",
+        "Level. 13 定数表共 1 页，页码超出范围",
+    )
+
+
+@pytest.mark.asyncio
 async def test_chu_ds_table_non_level_condition_silent(app: App, chu_env):
     """中二态非标级条件（「紫谱定数表」）静默；「中二定数表」裸形态同样静默
     （舞萌侧 combo 类别语义不被夺走，D13）。"""
@@ -1887,6 +1985,45 @@ async def test_chu_ds_table_non_level_condition_silent(app: App, chu_env):
 
     await _assert_silent_with_session(app, plugin.progress_cmd, "紫谱定数表")
     await _assert_silent_with_session(app, plugin.progress_cmd, "中二定数表")
+
+
+@pytest.mark.asyncio
+async def test_chu_sheet_out_of_range_and_progress_categories(app: App, chu_env):
+    """完成表越界提示 + 进度分类段（Q74，2026-12-05 对齐舞萌）：
+
+    - 「13完成表 9」显式页码越界 → 文案提示页数（不再静默钳到末页）；
+    - 「13已完成进度」= 行卡分数列表文本（80/页・分数降序，Q78 口径）；
+    - 「13未游玩进度」= 未游玩清单文本（与封面网格同页边界）。"""
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuClearType
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuScore
+
+    chu_env[(2605, 3)] = ChuScore(
+        id=2605, level_index=3, score=1009100, clear=ChuClearType.ABSOLUTE
+    )
+
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "13完成表 9",
+        "Level. 13 完成表共 1 页，页码超出范围",
+    )
+    # 类别段语法 = <条件><类别>进度（舞萌同款「东方未完成进度」形态）
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "13已完成进度",
+        "13级进度 · 已完成（共 1 条，分数降序）\n"
+        "-｜1,009,100 SSS+ 绝｜MASTER｜2605｜優勝Princess♡",
+    )
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "13未游玩进度",
+        "13级进度 · 未游玩（共 2 谱面，按定数降序）\n"
+        "13｜2816｜RE Aoharu｜MASTER\n"
+        "13｜6｜Reach For The Stars｜MASTER",
+    )
 
 
 def test_progress_cmd_rule_keeps_maimai_genre_forms():
@@ -1959,6 +2096,44 @@ async def test_chu_sheet_and_version_progress(app: App, chu_env):
         "CHUNITHM LUMINOUS PLUS（22500）1/1（100.0%）\n"
         "CHUNITHM（10000）0/1（0.0%）",
     )
+
+
+@pytest.mark.asyncio
+async def test_chu_progress_prefetches_shown_jackets(app: App, chu_env):
+    """中二版本进度的曲绘预热（回归：此前未预热，行卡/封面小卡恒为占位图）
+    ——预热集 = 三段展示切片内的曲（按谱面集首现序去重，带落雪 image 哈希），
+    且先于行卡 dict 装配；全库分区真实锚（快照 8 曲 CN 视图全谱面）。"""
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+    from nonebot_plugin_awmc_helper.core.chunithm_score import cn_rows_of
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.core.games.chunithm import combo as chu_combo
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuClearType
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuScore
+
+    chu_env[(2605, 3)] = ChuScore(
+        id=2605, level_index=3, score=1009100, clear=ChuClearType.ABSOLUTE
+    )
+    catalog = await chu_song_service.ensure_loaded()
+    entries = chu_combo.chart_chu_entries([], cn_rows_of(catalog))
+    await _assert_text_reply(
+        app,
+        plugin.progress_cmd,
+        "全进度",
+        "中二 进度（全库）：1/35（2.9%）\n"
+        "CHUNITHM X-VERSE（24000）0/4（0.0%）\n"
+        "CHUNITHM LUMINOUS PLUS（22500）1/4（25.0%）\n"
+        "CHUNITHM NEW PLUS（20500）0/4（0.0%）\n"
+        "CHUNITHM CRYSTAL PLUS（14500）0/4（0.0%）\n"
+        "CHUNITHM AIR（11000）0/4（0.0%）\n"
+        "CHUNITHM（10000）0/15（0.0%）",
+    )
+    # 预热序 = 三段顺序（已完成 → 未完成 → 未游玩），段内沿谱面集首现序去重；
+    # image 仅 otoge 侧行有官方哈希名（落雪行为 None，走 CDN 候选）
+    warm: dict = {}
+    for row, chart in entries:
+        if row.id != 2605:  # 2605 有通关成绩 → 已完成段，排最前
+            warm.setdefault(row.id, row.image)
+    assert chu_env.warmed[-1] == [(2605, None), *warm.items()]
 
 
 @pytest.mark.asyncio
@@ -2100,11 +2275,11 @@ async def test_chu_conquest_routing(app: App, chu_env, monkeypatch):
 
     calls: "list[tuple]" = []
 
-    async def _fake_conquest(query, page, binding, profile):
+    async def _fake_conquest(query, page, bot, session, binding, profile, *, explicit):
         calls.append(("conquest", query.code, query.tier.key))
         await UniMessage.text(" 制霸").finish(at_sender=True)
 
-    async def _fake_sheet(conds, page, binding, profile):
+    async def _fake_sheet(conds, page, bot, session, binding, profile, *, explicit):
         calls.append(("sheet", len(conds)))
         await UniMessage.text(" 条件").finish(at_sender=True)
 

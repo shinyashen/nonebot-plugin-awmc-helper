@@ -9,7 +9,7 @@ from nonebot_plugin_alconna.uniseg import UniMessage
 
 from . import chu as chu_alias
 from .push import PUSH_FEATURE
-from ...core import store
+from ...core import work, store
 from ...config import plugin_config
 from ...core.ext import yuzu as yuzu_ext
 from ...core.help import CommandSpec, help_registry
@@ -202,7 +202,8 @@ async def _(session: Session = UniSession(), message: Message = CommandArg()):
         )
 
     if await store.add_local_alias(song_id, alias_name, user_id_of(session)):
-        await song_service.reload_alias_index()
+        # 共享写入后双游戏索引一并热更新（已挂接同曲的对方侧即时生效）
+        await work.reload_alias_indexes()
         await UniMessage.text(
             f" 已成功为ID「{song_id}」添加别名「{alias_name}」到本地别名库"
         ).finish(at_sender=True)

@@ -177,3 +177,27 @@ async def test_local_alias_shared_write(db):
     # 未挂接曲：只写本游戏
     assert await store.add_local_alias(100, "孤儿", "u1")
     assert [r.song_id for r in await store.get_local_aliases(GAME_CHU)] == [525]
+
+
+@pytest.mark.asyncio
+async def test_reload_alias_indexes_skips_unloaded(db):
+    """双索引热更新：舞萌侧索引即时可见；中二曲库未加载时不触发加载
+    （纯舞萌部署不为一次别名写入拉起中二 catalog）。"""
+    from nonebot_plugin_awmc_helper.core import work, store
+    from nonebot_plugin_awmc_helper.constants import normalize_text
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    key = normalize_text("毛毛虫")
+    chu_song_service._catalog = None
+    chu_song_service._ready.clear()
+    try:
+        assert await store.add_local_alias(39, "毛毛虫", "u1")
+        await work.reload_alias_indexes()
+        assert song_service._alias_index.get(key) == {39}
+        assert not chu_song_service.is_loaded()
+    finally:
+        # 进程内单例：不留脏键给后续用例
+        song_service._alias_index.pop(key, None)
+        chu_song_service._catalog = None
+        chu_song_service._ready.clear()

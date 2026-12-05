@@ -208,8 +208,12 @@ async def _(binding: UserBinding = SessionBinding()):
 
 # ---------------------------------------------------------------- 帮助声明
 
+_MAI_GAMES = frozenset({GAME_MAIMAI})
+"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+
 _score_line_spec = CommandSpec(
     matcher=score_line_cmd,
+    games=_MAI_GAMES,
     name="分数线",
     brief="查询指定谱面达标分数线允许的容错（图片出卡）",
     detail=(
@@ -232,9 +236,6 @@ _score_line_spec = CommandSpec(
     ),
     example="分数线 紫799 100.5",
 )
-
-_MAI_GAMES = frozenset({GAME_MAIMAI})
-"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
 
 help_registry.declare(
     plugin="awmc.score_tools",

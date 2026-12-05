@@ -145,6 +145,40 @@ def we_label_of(row: ChuSongData) -> str:
     return f"WORLD'S END  {we.we_kanji} {star}".strip()
 
 
+def score_gains_of(row: "ChuSongData", scores: "list") -> "dict[str, float]":
+    """详情卡 Ra 角标增益表（Q72，2026-12-05 用户定案）：EXP/MAS/ULT 逐谱面
+    「推到 SSS+ 的 Ra 增益」（与推分纯库同口径：ds + 2.15 − 当前 rating，
+    缺 rating 按公式回算）；未游玩 / 已达 SSS+ / 无增益不入表。键 = diff_key
+    （difficulty.name.lower()），消费方 ``chart_info`` 的 Ra/容错表 SSS+ 列
+    右上角角标。"""
+    from ...games.chunithm.enums import ChuDifficulty
+    from ...games.chunithm.recommend import SSS_PLUS_SCORE, chart_rating_of
+
+    gains: "dict[str, float]" = {}
+    for c in row.charts:
+        if c.is_we or c.difficulty is ChuDifficulty.WORLDS_END or c.level_value is None:
+            continue
+        s = next(
+            (
+                x
+                for x in scores
+                if x.id == row.id and x.level_index == c.difficulty.value
+            ),
+            None,
+        )
+        if s is None or s.score >= SSS_PLUS_SCORE:
+            continue
+        rating = (
+            s.rating
+            if s.rating is not None
+            else chart_rating_of(c.level_value, s.score)
+        )
+        gain = round(c.level_value + 2.15 - rating, 2)
+        if gain > 0:
+            gains[c.difficulty.name.lower()] = gain
+    return gains
+
+
 async def detail_png(row: ChuSongData) -> bytes:
     """行 → mint 详情卡 PNG bytes（曲绘缺失先 ensure，落雪 CDN 本地缓存）。
 
@@ -170,5 +204,6 @@ __all__ = [
     "format_const",
     "list_dict",
     "lv_str_of",
+    "score_gains_of",
     "we_label_of",
 ]

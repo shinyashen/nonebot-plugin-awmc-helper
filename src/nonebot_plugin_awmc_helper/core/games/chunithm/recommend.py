@@ -67,7 +67,9 @@ class RecommendItem:
 
     @property
     def target_rating(self) -> float:
-        return self.ds + 2.15
+        """目标分数档的单曲 rating = 定数 + 该分数档加成（缺省目标 SSS+ 时
+        = ds + 2.15 封顶）。"""
+        return self.ds + bonus_of(self.target_score)
 
     @property
     def diff_name(self) -> str:
@@ -78,7 +80,8 @@ def recommend_score_up(
     scores: "list[ChuScore]",
     rows: "list[ChuSongData]",
     *,
-    top: int = 10,
+    top: "int | None" = 10,
+    target_score: int = SSS_PLUS_SCORE,
 ) -> "list[RecommendItem]":
     """推分候选集：全量成绩 ∩ CN 视图曲库 → 有 headroom 的谱面按边际增益
     降序（增益同则定数高者优先、分数低者居前——确定性排序）。
@@ -87,6 +90,16 @@ def recommend_score_up(
     - 定数缺失（BAS/ADV）跳过——无边际可算，不猜标级下限（避免把入门谱
       推成「高增益」假象）；
     - SSS+ 及以上跳过（rating 封顶、零增益）。
+
+    ``top`` 截断条数；**调用方要先分组再截取时必须传 None 取全量**——
+    先全局截 top10 再拆旧/新版本两栏，会让其中一侧凑不满（舞萌
+    ``rise_recommend`` 即「每侧各取 per_side」口径，2026-12-05 对齐）。
+
+    ``target_score``：推分目标分数线（Q77② A，2026-12-05 用户定案加参数；
+    缺省 = SSS+ 1,009,000）——边际改为推到该分数档的 rating 增益
+    （``ds + bonus_of(target) − 当前 rating``；目标线超 SSS+ 时加成按封顶
+    2.15 计），当前成绩已 ≥ 目标线的谱面零增益不入候选。目标线合法性
+    （975,000–1,009,000 档位区间）由调用方校验。
     """
     index: "dict[tuple[int, int], tuple[ChuSongData, ChuChartData]]" = {}
     for row in rows:
@@ -96,9 +109,10 @@ def recommend_score_up(
             if chart.is_we or chart.version_cn is None:
                 continue
             index[(row.id, chart.difficulty.value)] = (row, chart)
+    target_bonus = bonus_of(target_score)
     items: "list[RecommendItem]" = []
     for s in scores:
-        if s.level_index == WE_LEVEL_INDEX or s.score >= SSS_PLUS_SCORE:
+        if s.level_index == WE_LEVEL_INDEX or s.score >= target_score:
             continue
         hit = index.get((s.id, s.level_index))
         if hit is None:
@@ -108,7 +122,7 @@ def recommend_score_up(
             continue
         ds = chart.level_value
         rating = s.rating if s.rating is not None else chart_rating_of(ds, s.score)
-        gain = ds + 2.15 - rating
+        gain = ds + target_bonus - rating
         if gain <= 0:
             continue
         items.append(
@@ -118,9 +132,9 @@ def recommend_score_up(
                 ds=ds,
                 score=s.score,
                 rating=rating,
-                target_score=SSS_PLUS_SCORE,
+                target_score=target_score,
                 gain=round(gain, 2),
             )
         )
     items.sort(key=lambda it: (-it.gain, -it.ds, it.score))
-    return items[:top]
+    return items if top is None else items[:top]

@@ -685,6 +685,61 @@ async def test_linfo_missing_color_defaults_master(app: App, songs):
     )
 
 
+@pytest.mark.asyncio
+async def test_linfo_maimai_gate_and_help_view(app: App, db):
+    """linfo 为舞萌专属（D5）：中二态静默（MAI_GATE，D3）、帮助中二视角不
+    展示——与同插件其余四条指令同口径（回归：此前漏挂门禁与 games 声明，
+    中二态「linfo 紫199」仍按舞萌曲库出卡）；分数线帮助声明同步补 games。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.core import binding as binding_mod
+    from nonebot_plugin_awmc_helper.plugins import score_tools
+    from nonebot_plugin_awmc_helper.core.help import _in_view, help_registry
+    from nonebot_plugin_awmc_helper.core.games.protocol import (
+        GAME_MAIMAI,
+        GAME_CHUNITHM,
+    )
+
+    binding = await binding_mod.binding_service.ensure("OneBot V11", "12345678")
+    await binding_mod.binding_service.set_active_game(binding, "chunithm")
+    event = fake_group_message_event_v11(message="linfo 紫199")
+    async with app.test_matcher(score_tools.linfo_cmd) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        # 门禁经 UniSession 判定会话生效游戏（群/成员信息实时拉取）
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={
+                "user_id": 12345678,
+                "role": "member",
+                "card": "",
+                "nickname": "t",
+            },
+        )
+        ctx.should_not_pass_rule()
+
+    for matcher in (score_tools.linfo_cmd, score_tools.score_line_cmd):
+        spec = help_registry.spec_of(matcher)
+        assert spec is not None
+        assert spec.games == frozenset({GAME_MAIMAI})
+        assert _in_view(spec, GAME_CHUNITHM) is False
+        assert _in_view(spec, GAME_MAIMAI) is True
+
+
 @requires_assets
 @pytest.mark.asyncio
 async def test_score_line_numeric_title_falls_back_to_name(app: App, db, songs):

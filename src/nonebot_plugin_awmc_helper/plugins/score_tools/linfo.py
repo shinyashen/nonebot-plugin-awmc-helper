@@ -41,8 +41,10 @@ from ...core.songdb import (
 from ...core.binding import UserBinding, SessionBinding
 from ...core.chart_card import JP_ONLY_NOTE
 from ...core.render.linfo import linfo_card
+from ...core.games.protocol import GAME_MAIMAI
+from ...core.games.registry import MAI_GATE
 
-linfo_cmd = on_command("linfo", aliases={"定数历史"}, block=True)
+linfo_cmd = on_command("linfo", aliases={"定数历史"}, block=True, rule=MAI_GATE)
 
 _UTAGE_TEXT = " 宴谱不提供定数历史"
 
@@ -119,8 +121,12 @@ async def _(
 
 # ---------------------------------------------------------------- 帮助声明
 
+_MAI_GAMES = frozenset({GAME_MAIMAI})
+"""舞萌专属（D5）：中二态由 MAI_GATE 静默门禁（D3），帮助中二视角不展示。"""
+
 _linfo_spec = CommandSpec(
     matcher=linfo_cmd,
+    games=_MAI_GAMES,
     name="linfo（定数历史）",
     aliases=("定数历史",),
     brief="查单谱面定数变迁（图片出时间轴卡）",

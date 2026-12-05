@@ -827,3 +827,179 @@ async def test_chu_local_alias_writes_game(app: App, chu_env):
     assert [(la.song_id, la.alias) for la in rows] == [(3, "测试别名")]
     # 舞萌侧无此行（无挂接不传播）
     assert await store.get_local_aliases("maimai") == []
+
+
+async def _link_bbkk(songs) -> None:
+    """舞萌规范表 ↔ 中二曲库挂接（挂接原型同
+    test_core_chunithm_songs::test_aliases_of_native_and_inherited：舞萌侧
+    规范表行写同 norm_title/同曲师，曲 id 沿用该原型 8 ↔ 3）。"""
+    from nonebot_plugin_awmc_helper.core import work, store
+
+    async with store.session() as db:
+        db.add(store.SongRow(id=8, title="B.B.K.K.B.K.K.", artist="nora2r"))
+        db.add(store.ChuSongRow(id=3, title="B.B.K.K.B.K.K.", artist="nora2r"))
+        await db.commit()
+    await work.rebuild_music_work()
+
+
+@pytest.mark.asyncio
+async def test_shared_local_alias_hot_reloads_both_indexes(app: App, songs, chu_env):
+    """共享写入后**双索引**热更新（回归）：已挂接同曲上「添加本地别名」，
+    舞萌态写入后中二索引即时可查、中二态写入后舞萌索引即时可查——此前
+    各分支只重建本游戏索引，对方侧滞后到下次全量重建。"""
+    import respx
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core import binding as binding_mod
+    from nonebot_plugin_awmc_helper.plugins import alias
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await _link_bbkk(songs)
+    binding = await binding_mod.binding_service.get("OneBot V11", "12345678")
+    assert binding is not None
+
+    # 中二态写入 → 共享给 (maimai, 8)，舞萌索引即时可查
+    await _assert_reply(
+        app,
+        alias.alias_local_apply,
+        "添加本地别名 3 测试反向共享",
+        "已成功为ID「3」添加别名「测试反向共享」到本地别名库"
+        "（已挂接的跨游戏同曲将同步生效）",
+        with_session=True,
+    )
+    assert [
+        (la.song_id, la.alias) for la in await store.get_local_aliases("maimai")
+    ] == [(8, "测试反向共享")]
+    rows, _ = await song_service.by_alias_detail("测试反向共享")
+    assert [s.id for s in rows] == [8]
+
+    # 舞萌态写入 → 共享给 (chunithm, 3)，中二索引即时可查
+    await binding_mod.binding_service.set_active_game(binding, "maimai")
+    with respx.mock(assert_all_called=False) as m:
+        m.get(f"{BASE}/aliases/maimaidx/aliases").respond(json={"message": "未找到"})
+        await _assert_reply(
+            app,
+            alias.alias_local_apply,
+            "添加本地别名 8 测试正向共享",
+            "已成功为ID「8」添加别名「测试正向共享」到本地别名库",
+            with_session=True,
+        )
+    assert {
+        (la.song_id, la.alias) for la in await store.get_local_aliases("chunithm")
+    } == {
+        (3, "测试反向共享"),
+        (3, "测试正向共享"),
+    }
+    rows, _ = await chu_song_service.by_alias_detail("测试正向共享")
+    assert [r.id for r in rows] == [3]
+
+
+_CHU_STRIP_HINT = (
+    "提示：别名库已合并谱面形态别名，无需添加「dx」前缀，直接搜索「测试共持」即可。"
+)
+_CHU_BLOCK_3 = "ID：3\n◆ 本游戏别名：\n- bbkkbkk\n- bk\n- 测试共持"
+# 快照别名按别名序输出（load_chu_aliases 沿 (source, song_id, alias) 主键序）
+_CHU_BLOCK_6 = "ID：6\n◆ 本游戏别名：\n- 索尼克色彩\n- 追星\n- 测试共持"
+
+
+async def _assert_chu_alias_forward(
+    app: App, text: str, nodes: list[str], fallback: str, *, fail: bool = False
+):
+    """中二态「有什么别名」多曲命中的转发/降级断言（构造与舞萌多曲分支
+    同形：message/messages 双参数；``fail=True`` 模拟协议端报错 → 降级普通
+    文本 ``fallback``）。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.plugins import alias
+
+    forward = _forward_nodes(nodes)
+    event = fake_group_message_event_v11(message=text, user_id=12345678)
+    async with app.test_matcher(alias.alias_song) as ctx:
+        bot = ctx.create_bot(
+            base=Bot,
+            adapter=nonebot.get_adapter(OnebotV11Adapter),
+            self_id=_SELF_ID,
+        )
+        ctx.receive_event(bot, event)
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
+        )
+        kwargs = {"exception": RuntimeError("protocol error")} if fail else {}
+        ctx.should_call_api(
+            "send_group_forward_msg",
+            {"group_id": 87654321, "message": forward, "messages": forward},
+            result=None,
+            **kwargs,
+        )
+        if fail:
+            ctx.should_call_send(
+                event,
+                Message(
+                    [MessageSegment.at(12345678), MessageSegment.text(f" {fallback}")]
+                ),
+                result=None,
+                bot=bot,
+            )
+        ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_chu_alias_multi_forward_strip_hint(app: App, chu_env):
+    """中二态多曲命中 + 前后缀剥离提示：提示并入**末转发节点**（对齐舞萌
+    多曲分支 ``blocks[-1]``；回归：此前转发路径下提示整条丢失）。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    for song_id in (3, 6):
+        await store.add_local_alias(song_id, "测试共持", "u1", game="chunithm")
+    await chu_song_service.reload_aliases()
+
+    await _assert_chu_alias_forward(
+        app,
+        "dx 测试共持有什么别名",
+        [
+            "找到2个相同别名的曲目：",
+            _CHU_BLOCK_3,
+            f"{_CHU_BLOCK_6}\n{_CHU_STRIP_HINT}",
+        ],
+        fallback="",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_alias_multi_fallback_strip_hint(app: App, chu_env):
+    """合并转发失败降级普通文本：提示仍在末曲块之后（与舞萌降级形态逐字
+    同构：header + ``======`` 分隔的曲块）。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    for song_id in (3, 6):
+        await store.add_local_alias(song_id, "测试共持", "u1", game="chunithm")
+    await chu_song_service.reload_aliases()
+
+    await _assert_chu_alias_forward(
+        app,
+        "dx 测试共持有什么别名",
+        ["找到2个相同别名的曲目：", _CHU_BLOCK_3, f"{_CHU_BLOCK_6}\n{_CHU_STRIP_HINT}"],
+        fallback=(
+            "找到2个相同别名的曲目：\n"
+            f"{_CHU_BLOCK_3}\n======\n{_CHU_BLOCK_6}\n{_CHU_STRIP_HINT}"
+        ),
+        fail=True,
+    )

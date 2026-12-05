@@ -506,6 +506,24 @@ def build_chart_info_v3(
         # AJC OP 只依赖定数，照常渲染
         tot = (ch.get("notes") or {}).get("total") or 0
         rt = chu_rating_table(float(ch["const"]))
+        # 个人增益角标（Q72，2026-12-05 用户方案）：已游玩且未达 SSS+ 的行，
+        # 在 SSS+ 列（推分目标列）Ra 数值的右上角做薄荷上标 `+x.xx`（增益
+        # 语义与推分宽卡新值同色）——x 随数值实际宽度紧跟其后（超列宽时右
+        # 对齐收口），y 取数值顶部的上标位；整元素严格在行内，不触表头顶带、
+        # 不碰容错小字行。未绑定/未游玩/已 MAX 无角标，版式零变化。
+        _gain = (song.get("score_gains") or {}).get(dk.lower())
+        if _gain is not None:
+            _ss_cx = (bot_cols[0][1] + bot_cols[0][2]) / 2
+            _badge = f"+{_gain:.2f}"
+            _bx = _ss_cx + f_num(19).getlength(f"{rt['SSSp']:.2f}") / 2 + 3
+            _bw = f_num(12).getlength(_badge)
+            _gx1 = bot_cols[0][2]
+            if _bx + _bw > _gx1 - 3:  # 稳妥收口：不越列右缘
+                _bx = _gx1 - 3 - _bw
+            draw_ss_text(
+                im, (_bx, row_cy - 16), _badge, f_num, 12, TEXT_MINT, anchor="ls"
+            )
+
         for ci, (tkey, max_loss) in enumerate(tier_specs):
             x0, x1, col = bot_cols[ci][1], bot_cols[ci][2], bot_cols[ci][3]
             cx = (x0 + x1) / 2.0
@@ -533,6 +551,8 @@ def build_chart_info_v3(
         "固定判定换算：1 ATTACK (绿) = 51 JUSTICE (小J)   ·   1 MISS = 101 JUSTICE"
         "   ·   容错以「a绿 + b小J」表示（不足 1 绿仅显 J）"
     )
+    if song.get("score_gains"):
+        note_str += "   ·   SSS+ 右上角 +x.xx = 推到 SSS+（1,009,000）的 Ra 增益"
     kit._paste_ink_centered(
         im,
         (600, note_y + (by1 - note_y) / 2.0),

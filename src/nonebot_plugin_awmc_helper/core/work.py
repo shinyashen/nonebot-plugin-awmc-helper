@@ -14,7 +14,8 @@
   在 :mod:`core.store`（``add_alias_exclude``/``remove_alias_exclude``）。
 
 本地别名跨游戏共享写入（D7 拍板项）在 ``store.add_local_alias``（写入侧内联
-``music_work_member`` 查询，避免 store → work 循环 import）。
+``music_work_member`` 查询，避免 store → work 循环 import）；写入后的双游戏
+索引热更新见 :func:`reload_alias_indexes`。
 """
 
 import asyncio
@@ -200,3 +201,20 @@ async def aliases_of(game: str, song_id: int) -> tuple[list[str], list[str]]:
 async def excluded_norms(game: str, song_id: int) -> set[str]:
     """该曲的继承黑名单归一键集（展示层提示用）。"""
     return (await store.load_alias_excludes(game)).get(song_id, set())
+
+
+async def reload_alias_indexes() -> None:
+    """本地别名写入后**双游戏**别名索引热更新（共享写入的读侧收口，D7）。
+
+    ``store.add_local_alias`` 对已挂接同曲默认给对方游戏一并写行，而两个
+    曲库服务各持一份内存索引：只重建当前游戏会让对方侧（原生组与继承组）
+    滞后到下次全量重建——「添加本地别名」两个分支统一调本函数。对方曲库
+    未加载时不触发加载（中二侧按就绪态跳过；舞萌侧为幂等追加，曲库加载
+    时本就全量重建索引）。
+    """
+    from .songs import song_service
+    from .chunithm_songs import chu_song_service
+
+    await song_service.reload_alias_index()
+    if chu_song_service.is_loaded():
+        await chu_song_service.reload_aliases()

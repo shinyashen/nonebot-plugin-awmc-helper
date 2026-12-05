@@ -151,6 +151,55 @@ async def test_search_title_exact_first(db):
 
 
 @pytest.mark.asyncio
+async def test_search_designer_equivalence_exact_first(db, monkeypatch):
+    """谱师查歌等价类包含式 + 精确命中置前（Q78①，对齐舞萌 by_note_designer）：
+
+    - 实名包含式：查询 Techno Kitchen 命中 CN 曲 3/6/2175，JP 视图另有 JP-only
+      的 2267（合作串「Techno Kitchen + ?」只挂在 2267 的 WE 谱——WE 谱师不
+      参与，2267 经其 MASTER 署名命中）；仅 WE 署名的曲（805 厨二級・亜馬森杯）
+      不命中；
+    - 查询别名（中文昵称）：「杰克」→ Jack → 3（ADV）/27（EXP）；昵称不出
+      现于署名，恒走包含式；
+    - 排序：署名与查询全等的曲在前——快照无「精确与部分命中并存」的真实
+      谱面对，借真实曲行 3 把 ADVANCED 署名改写为（构造）合作串验证。"""
+    from nonebot_plugin_awmc_helper.core import designer
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+
+    # 别名图为进程态（舞萌侧用例可能升温）：置空保证 needle 集只含查询别名
+    monkeypatch.setattr(designer, "_alias_graph_memo", None)
+    await _load_library()
+
+    rows = await chu_song_service.search_designer("Techno Kitchen")
+    assert [r.id for r in rows] == [3, 6, 2175]
+    assert [
+        r.id for r in await chu_song_service.search_designer("Techno Kitchen", "jp")
+    ] == [3, 2175, 2267]
+    # 归一包含式：大小写/空白差异不敏（与舞萌谱师查歌同原语）
+    assert [r.id for r in await chu_song_service.search_designer("technokitchen")] == [
+        3,
+        6,
+        2175,
+    ]
+    assert await chu_song_service.search_designer("厨二級・亜馬森杯") == []
+
+    # 查询别名：中文昵称 → 等价类代表名
+    assert {r.id for r in await chu_song_service.search_designer("杰克")} == {3, 27}
+
+    # 精确命中置前：（构造）合作串署名 = 部分命中
+    catalog = await chu_song_service.ensure_loaded()
+    adv = next(
+        c
+        for c in catalog[3].charts
+        if c.difficulty == ChuDifficulty.ADVANCED and not c.is_we
+    )
+    assert adv.note_designer == "Jack"
+    adv.note_designer = "Jack×Test（构造）"
+    rows = await chu_song_service.search_designer("Jack")
+    assert [r.id for r in rows] == [27, 3]
+
+
+@pytest.mark.asyncio
 async def test_search_level_value_skips_we_and_null(db):
     """定数搜索：bas/adv（定数 NULL）与 WE 不参与；宿主谱面命中即整曲命中。"""
     from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service

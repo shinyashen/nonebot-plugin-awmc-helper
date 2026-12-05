@@ -100,9 +100,38 @@ def test_recommend_filters(rows):
 
 
 def test_recommend_top_cap(rows):
-    """top 截断：默认 10。"""
+    """top 截断：默认 10；None 取全量（调用方先分组再截取的口径）。"""
     from nonebot_plugin_awmc_helper.core.games.chunithm import recommend
 
     scores = [_score(3, 4, 900_000 + i) for i in range(15)]
     items = recommend.recommend_score_up(scores, rows)
     assert len(items) == 10
+    full = recommend.recommend_score_up(scores, rows, top=None)
+    assert len(full) == 15
+    assert full[:10] == items  # 全量 = 截断集的超集且序一致
+
+
+def test_recommend_target_score(rows):
+    """目标分数参数（Q77② A）：边际 = ds + 目标档加成 − 当前 rating；
+    已达目标线零增益不入候选；目标超 SSS+ 加成封顶 2.15。"""
+    from nonebot_plugin_awmc_helper.core.games.chunithm import recommend
+
+    # id 3 MASTER 12.5，当前 1,000,000（rating 13.50）：
+    # 目标 1,005,000（SS+ 加成 1.5）→ 增益 12.5+1.5-13.50 = 0.5
+    scores = [_score(3, 3, 1_000_000, rating=13.50)]
+    items = recommend.recommend_score_up(scores, rows, target_score=1_005_000)
+    assert len(items) == 1
+    assert items[0].gain == pytest.approx(0.5, abs=1e-6)
+    assert items[0].target_score == 1_005_000
+    assert items[0].target_rating == pytest.approx(12.5 + 1.5)
+    # 当前 1,007,600（SSS 档）≥ 目标 1,005,000 → 零增益不入候选
+    items = recommend.recommend_score_up(
+        [_score(3, 3, 1_007_600)], rows, target_score=1_005_000
+    )
+    assert items == []
+    # 目标超 SSS+ → 加成封顶 2.15（与缺省目标等价）
+    base = recommend.recommend_score_up([_score(3, 3, 1_000_000, rating=13.5)], rows)
+    over = recommend.recommend_score_up(
+        [_score(3, 3, 1_000_000, rating=13.5)], rows, target_score=1_010_000
+    )
+    assert base[0].gain == pytest.approx(over[0].gain, abs=1e-6)

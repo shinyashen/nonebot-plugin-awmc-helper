@@ -141,8 +141,8 @@ async def _(
                     text = (
                         f" 推荐推分：{item.row.title}（ID {item.row.id}）\n"
                         f"{item.chart.difficulty.name} {item.chart.level}"
-                        f"（{item.ds:.1f}）当前 {item.score / 10000:.2f}% → "
-                        f"SSS+ rating 可得 +{item.gain:.2f}"
+                        f"（{item.ds:.1f}）当前 {item.score:,} → "
+                        f"SSS+（1,009,000）rating 可得 +{item.gain:.2f}"
                     )
                     await (
                         UniMessage.text(text)

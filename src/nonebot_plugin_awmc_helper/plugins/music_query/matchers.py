@@ -12,6 +12,7 @@ from re import Match
 
 from nonebot import on_regex
 from nonebot.params import RegexMatched
+from nonebot.adapters import Event
 from nonebot_plugin_uninfo import Session, UniSession
 from nonebot_plugin_alconna.uniseg import UniMessage
 
@@ -74,6 +75,7 @@ def _explicit_game(match: "Match[str]", index: int) -> "GameId | None":
 @handle_errors()
 async def _(
     session: Session = UniSession(),
+    event: Event | None = None,
     binding: UserBinding = SessionBinding(),
     match: Match[str] = RegexMatched(),
 ):
@@ -81,6 +83,7 @@ async def _(
     cmd = match.group(2)
     rest = (match.group(3) or "").strip()
     if game == GAME_CHUNITHM:
+        # session/event 透传：单结果详情卡 best-effort 附 Ra 增益角标（Q72）
         if not cmd and not rest:
             await _reply(chu_query.NOT_FOUND).finish(at_sender=True)
         if cmd == "定数":
@@ -89,29 +92,29 @@ async def _(
                 ds1, ds2, page = parse_range_args(a_list, "定数")
             except ValueError as e:
                 await _reply(str(e)).finish(at_sender=True)
-            await chu_query.search("ds", (ds1, ds2), page)
+            await chu_query.search("ds", (ds1, ds2), page, session=session, event=event)
         elif cmd == "bpm":
             a_list = rest.split()
             try:
                 b1, b2, page = parse_range_args(a_list, "bpm")
             except ValueError as e:
                 await _reply(str(e)).finish(at_sender=True)
-            await chu_query.search("bpm", (b1, b2), page)
+            await chu_query.search("bpm", (b1, b2), page, session=session, event=event)
         elif cmd == "曲师":
             if not rest:
                 await _reply("曲师查歌「曲师」「页数」").finish(at_sender=True)
             name, page = _split_page(rest.split())
-            await chu_query.search("artist", name, page)
+            await chu_query.search("artist", name, page, session=session, event=event)
         elif cmd == "谱师":
             if not rest:
                 await _reply("谱师查歌「谱师」「页数」").finish(at_sender=True)
             name, page = _split_page(rest.split())
-            await chu_query.search("designer", name, page)
+            await chu_query.search("designer", name, page, session=session, event=event)
         else:
             if not rest:
                 await _reply(chu_query.NOT_FOUND).finish(at_sender=True)
             title, page = _split_page(rest.split())
-            await chu_query.search("title", title, page)
+            await chu_query.search("title", title, page, session=session, event=event)
         return
     if not cmd and not rest:
         await _reply(NOT_FOUND).finish(at_sender=True)
@@ -182,6 +185,7 @@ async def _(
 @handle_errors()
 async def _(
     session: Session = UniSession(),
+    event: Event | None = None,
     binding: UserBinding = SessionBinding(),
     match: Match[str] = RegexMatched(),
 ):
@@ -190,7 +194,7 @@ async def _(
 
     # 不收游戏前缀（曲名歧义保护）：按会话当前游戏分派
     if await resolve_session_game(session, None) == GAME_CHUNITHM:
-        await chu_query.lookup_name(name, page)
+        await chu_query.lookup_name(name, page, session=session, event=event)
         return
 
     error_msg = (
@@ -267,6 +271,7 @@ async def _(
 @handle_errors()
 async def _(
     session: Session = UniSession(),
+    event: Event | None = None,
     binding: UserBinding = SessionBinding(),
     match: Match[str] = RegexMatched(),
 ):
@@ -274,7 +279,7 @@ async def _(
     # 显式游戏前缀（中二 id / chu id）单次执行（D3）；无前缀按当前游戏
     game = await resolve_session_game(session, _explicit_game(match, 1))
     if game == GAME_CHUNITHM:
-        await chu_query.id_query(int(_id))
+        await chu_query.id_query(int(_id), session=session, event=event)
         return
     # 数字 id 解析单源 core ``resolve_raw_chart``（6 位宴 diff_id 定位 / DX 展示
     # id 回查 / 形状推类型，与「是什么歌」别名入口同口径）
@@ -313,11 +318,12 @@ help_registry.declare(
             games=_MULTI_GAME,
             name="查歌",
             aliases=("定数查歌", "bpm查歌", "曲师查歌", "谱师查歌"),
-            brief="按标题/定数/BPM/曲师/谱师查歌（列表 25/页）",
+            brief="按标题/定数/BPM/曲师/谱师查歌（舞萌 25/页、中二 24/页）",
             detail=(
                 "格式：查歌 <标题> [页]｜定数查歌 <定数|最小-最大> [页]\n"
                 "bpm查歌 <bpm|最小-最大> [页]（页码作第二参数，如 13.5-14.0 2）\n"
-                "曲师查歌 <曲师> [页]（大小写不敏感）｜谱师查歌 <谱师> [页]"
+                "曲师查歌 <曲师> [页]（大小写不敏感）｜谱师查歌 <谱师> [页]\n"
+                "（列表图舞萌 25/页、中二 24/页）"
             ),
         ),
         CommandSpec(
@@ -327,15 +333,18 @@ help_registry.declare(
             brief="别名/标题/ID 反查曲目（别名优先，出谱面卡）",
             detail=(
                 "格式：<名称>是什么歌 [页]；别名优先，其次 ID、最后标题关键词。\n"
-                "支持别名、宴谱、纯数字 id 等形态；命中柚子投票中的曲目时给出提示。\n"
-                "标准/DX 前缀区分谱面类型：候选仅一首双类型曲时直接命中该曲。"
+                "【舞萌】支持别名、宴谱、纯数字 id 等形态；命中柚子投票中的曲目时"
+                "给出提示；标准/DX 前缀区分谱面类型：候选仅一首双类型曲时直接"
+                "命中该曲。\n"
+                "【中二】支持别名、纯数字 id；别名未命中时依次按日服标题、"
+                "相似标题兜底。"
             ),
         ),
         CommandSpec(
             matcher=query_chart,
             games=_MULTI_GAME,
             name="id <数字>",
-            brief="按 ID 出谱面卡（DX 展示 id / 宴谱 diff_id）",
+            brief="按 ID 出谱面卡（舞萌兼容 DX 展示 id / 宴谱 diff_id）",
         ),
     ],
 )

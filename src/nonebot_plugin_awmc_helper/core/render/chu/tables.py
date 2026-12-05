@@ -8,13 +8,14 @@
 缺失抛 FileNotFoundError——调用方按文本降级链处理）。
 """
 
-from typing import TYPE_CHECKING
+from typing import TypeVar
+from collections.abc import Sequence
 
 from PIL import Image, ImageDraw
 
 from . import kit
 from . import assets as chu_assets
-from .b50 import _ui_sprite, _lamp_badge, _rank_badge
+from .b50 import _ui_sprite
 from .kit import (
     WHITE,
     DARK_TEXT,
@@ -26,38 +27,10 @@ from .kit import (
     theme_img,
     truncate_px,
     draw_ss_text,
-    linear_grad_h,
     chu_credit_text,
-    theme_img_optional,
-    _paste_ink_centered,
     draw_rect_frosted_panel,
     generate_mint_dynamic_bg,
 )
-
-if TYPE_CHECKING:
-    from ...games.chunithm.enums import ChuRankType, ChuFullComboType
-
-PAGE_W = 1200
-"""画幅宽（song_list 同款；高度随行数延展）。"""
-
-_PANEL = (50, 0, 1150)
-"""磨砂面板左右缘（x0, x1 固定，y 由调用方按行数计算）。"""
-
-_IN_X0, _IN_X1 = 52, 1148
-"""面板内窗（score_info 同口径）。"""
-
-_HDR_H = 48
-"""表头行高（chart_info 中卡同款：彩色顶条 + 列名）。"""
-
-_TITLE_Y = 70
-_CHROME_TOP = 150
-"""标题带（动态底 chara/Logo + 大标题）到面板上缘的跨度。"""
-
-_CHROME_BOTTOM = 130
-"""面板下缘到画布底的跨度（页码 + 署名）。"""
-
-_ACCENT = (38, 168, 140)
-"""表格族默认强调色（NEW 20 区 mint）。"""
 
 _GRID_W = 1400
 """封面网格画幅宽（b50 同宽，C2 v3 实战 demo 契约）。"""
@@ -77,8 +50,19 @@ _LABEL_CX = 111
 """节标签中心 x（demo 标签区 46..176，与该节首行上下居中）。"""
 
 _GROUP_GAP = 30
-_MAX_ROWS = 40
-"""条件化封面表单页行数上限（组不拆、凑满即分页，单组超限独占一页）。"""
+
+CHU_TABLE_PAGE_ROWS = 40
+"""条件化封面表（定数表/完成表/制霸表/进度未游玩段）单页行数上限：按组序
+贪心打包、**整组不拆**（凑满即分页；单组超限独占一页，谱面零丢弃）。
+
+与舞萌 ``table_layout.COND_TABLE_PAGE_ROWS``（40 行/页）同名同职。画幅换算
+（12 列 × 步距 96，页高 ≈ 568 + 行数 × 96，1400 宽直出不缩放）：40 行 =
+4408px；舞萌条件化表格 40 行（13 列）= 4080px 原图 ×0.8 缩放后实发 3264px。
+⏳ 阈值取值待用户裁定（原 Q74，2026-12-05）：改这里即全表族同步生效。
+"""
+
+GRID_PAGE_CELLS = CHU_TABLE_PAGE_ROWS * _COLS
+"""封面网格单页最大格数（行上限 × 12 列；无分节的连续清单按此切页）。"""
 
 _BAR_POS = (230, 136)
 """完成表统计栏贴位（940×146 于 1400 画幅居中，demo (230,136)）。"""
@@ -129,159 +113,8 @@ _DIFF_SLOT_KEYS: "tuple[str, ...]" = ("basic", "advanced", "expert", "master")
 """制霸达成点槽序（BAS→MAS，色取 :data:`_CONQUEST_PROG_COLORS`）。"""
 
 
-_STAMP_COLORS: "dict[str, tuple[int, int, int]]" = {
-    "天地": (151, 86, 219),
-    "绝": (66, 158, 226),
-    "勇": (238, 152, 40),
-    "hard": (232, 86, 105),
-    "clear": (106, 122, 138),
-    "failed": (232, 86, 105),
-}
-"""中二章法达成标用色（CLEAR 徽章汉字锚定色；评级档另走 mint）。"""
-
-_NONE_COLOR = (156, 168, 182)
-"""未游玩/缺项灰。"""
-
-
 def _diff_accent(diff_key: str) -> "tuple[int, int, int]":
     return kit.DIFF_SPECS.get(diff_key, kit.DIFF_SPECS["master"])["accent"]
-
-
-def _stamp_color(stamp: str, played: bool) -> "tuple[int, int, int]":
-    if not played:
-        return _NONE_COLOR
-    if stamp in _STAMP_COLORS:
-        return _STAMP_COLORS[stamp]
-    return _ACCENT  # 评级档/其他 → mint
-
-
-def _base(
-    height: int,
-    title: str,
-    sub: str,
-    *,
-    theme: str,
-    footer: str,
-) -> Image.Image:
-    """动态延展底 + 标题带 + 页脚（song_list 同骨架）。"""
-    im = generate_mint_dynamic_bg(PAGE_W, height, theme=theme)
-    chara = theme_img_optional("chara_left.png", theme)
-    if chara is not None:
-        chara.thumbnail((156, 187), Image.Resampling.LANCZOS)
-        im.alpha_composite(chara, (1000, 0))
-    logo = theme_img_optional("chunithm_cn_2026.png", theme)
-    if logo is not None:
-        logo.thumbnail((230, 110), Image.Resampling.LANCZOS)
-        im.alpha_composite(logo, (20, 20))
-    draw_ss_text(
-        im,
-        (600, _TITLE_Y),
-        title,
-        f_title,
-        52,
-        WHITE,
-        anchor="mm",
-        stroke_width=4,
-        stroke_fill=kit.TITLE_STROKE,
-    )
-    draw_ss_text(
-        im,
-        (600, _TITLE_Y + 52),
-        sub,
-        f_title,
-        20,
-        WHITE,
-        anchor="mm",
-        stroke_width=2,
-        stroke_fill=kit.TITLE_STROKE,
-    )
-    draw_ss_text(
-        im,
-        (600, height - 92),
-        footer,
-        f_title,
-        26,
-        WHITE,
-        anchor="mm",
-        stroke_width=3,
-        stroke_fill=kit.TITLE_STROKE,
-    )
-    draw_ss_text(
-        im,
-        (600, height - 32),
-        chu_credit_text(),
-        f_main,
-        16,
-        TEXT_MINT,
-        anchor="mm",
-        stroke_width=2,
-        stroke_fill=WHITE,
-    )
-    return im
-
-
-def _table_panel(
-    im: Image.Image,
-    y0: int,
-    y1: int,
-    headers: "list[tuple[str, int, int]]",
-    *,
-    accent: "tuple[int, int, int]",
-) -> Image.Image:
-    """磨砂面板 + 彩色顶条表头（chart_info 中卡语法；列名居中）。
-
-    ``draw_rect_frosted_panel`` 返回新画布（阴影层 composite），接回后
-    就地画表头并返回。"""
-    x0, _, x1 = _PANEL
-    im = draw_rect_frosted_panel(
-        im, (x0, y0, x1, y1), fill_alpha=240, border_grad=False, top_bar=False
-    )
-    d = ImageDraw.Draw(im)
-    d.rectangle(
-        [_IN_X0, y0 + 2, _IN_X1 - 1, y0 + _HDR_H - 1], fill=(242, 250, 252, 250)
-    )
-    d.line(
-        [(_IN_X0, y0 + _HDR_H), (_IN_X1 - 1, y0 + _HDR_H)],
-        fill=(186, 224, 226, 255),
-        width=2,
-    )
-    for txt, cx0, cx1 in headers:
-        d = ImageDraw.Draw(im)
-        d.rectangle([cx0, y0 + 2, cx1 - 1, y0 + 6], fill=(*accent, 255))
-        d.line(
-            [(cx0, y0 + 7), (cx0, y0 + _HDR_H - 1)],
-            fill=(214, 234, 236, 200),
-            width=1,
-        )
-        _paste_ink_centered(
-            im,
-            ((cx0 + cx1) / 2, y0 + 7 + (_HDR_H - 7) / 2),
-            txt,
-            f_num if txt.isascii() else f_title,
-            15,
-            (*accent, 255),
-        )
-    return im
-
-
-def _zebra(im: Image.Image, y0: int, i: int, row_h: int) -> None:
-    if i % 2 == 1:
-        ImageDraw.Draw(im).rectangle(
-            [_IN_X0, y0, _IN_X1 - 1, y0 + row_h - 1], fill=(238, 250, 249, 190)
-        )
-    if i > 0:
-        ImageDraw.Draw(im).line(
-            [(_IN_X0, y0), (_IN_X1 - 1, y0)], fill=(212, 236, 234, 210), width=1
-        )
-
-
-def _page_height(n_rows: int, row_h: int, *, extra: int = 0) -> int:
-    return _CHROME_TOP + _HDR_H + n_rows * row_h + _CHROME_BOTTOM + extra
-
-
-# ---------------------------------------------------------------------------
-# 定数表（成绩染色）：定数 | ID | 曲名 | 难度 | 达成标
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -305,7 +138,7 @@ def pack_groups(
     used = 0
     for label, cells in groups:
         rows = _group_rows(cells)
-        if current and used + rows > _MAX_ROWS:
+        if current and used + rows > CHU_TABLE_PAGE_ROWS:
             pages.append(current)
             current = []
             used = 0
@@ -916,208 +749,15 @@ def render_cover_grid(
     return im
 
 
-def render_progress(
-    rows: "list[dict]", *, title: str, theme: str = kit.DEFAULT_CHU_THEME
-) -> Image.Image:
-    """版本进度：CN 批次分区行 + 渐变进度条（码降序）。
-
-    ``rows`` 条目：``{name, code, played, total}``；``title`` 含合计
-    （「全库 · 12/345（3.5%）」）。
-    """
-    row_h = 48
-    height = _page_height(len(rows), row_h)
-    im = _base(
-        height,
-        "版本进度",
-        title,
-        theme=theme,
-        footer="分区 = 国服批次（谱面级版本码降序）",
-    )
-    y0 = _CHROME_TOP
-    headers = [
-        ("批次", 52, 402),
-        ("码", 402, 502),
-        ("游玩/总数", 502, 652),
-        ("进度", 662, 1032),
-        ("达成率", 1032, 1148),
-    ]
-    im = _table_panel(im, y0, y0 + _HDR_H + len(rows) * row_h, headers, accent=_ACCENT)
-    bar_x0, bar_x1 = 672, 1022
-    for i, r in enumerate(rows):
-        ry = y0 + _HDR_H + i * row_h
-        cy = ry + row_h / 2.0
-        _zebra(im, ry, i, row_h)
-        draw_ss_text(
-            im,
-            (64, cy),
-            truncate_px(r["name"], f_main(15), 330),
-            f_main,
-            15,
-            DARK_TEXT,
-            anchor="lm",
-        )
-        _paste_ink_centered(im, (452, cy), str(r["code"]), f_num, 13, GRAY_TEXT)
-        _paste_ink_centered(
-            im, (577, cy), f"{r['played']}/{r['total']}", f_num, 15, DARK_TEXT
-        )
-        # 进度条：浅色轨道 + mint→冰青渐变填充（宽 = pct）
-        pct = r["played"] / r["total"] if r["total"] else 0.0
-        by = int(cy) - 8
-        ImageDraw.Draw(im).rounded_rectangle(
-            [bar_x0, by, bar_x1, by + 16], radius=8, fill=(226, 240, 240, 255)
-        )
-        if pct > 0:
-            fill_w = max(16, round((bar_x1 - bar_x0) * pct))
-            bar = linear_grad_h(fill_w, 16, (64, 214, 178), (112, 196, 246))
-            im.alpha_composite(bar, (bar_x0, by))
-        draw_ss_text(im, (1090, cy), f"{pct:.1%}", f_num, 15, _ACCENT, anchor="rm")
-    return im
-
-
-# ---------------------------------------------------------------------------
-# 成绩列表：Ra | SCORE | 评级/连击徽章 | CLEAR | 难度 | ID | 曲名
-# ---------------------------------------------------------------------------
-
-
-def render_score_list(
-    rows: "list[dict]", *, title: str, theme: str = kit.DEFAULT_CHU_THEME
-) -> Image.Image:
-    """成绩列表行卡（mint 表格 + b50 官方徽章精灵）。
-
-    ``rows`` 条目：``{ra, score, rank, fc, clear, diff_key, song_id, title}``
-    （rating 降序；rank/fc 为枚举、None 跳过徽章）。
-    """
-    row_h = 48
-    height = _page_height(len(rows), row_h)
-    im = _base(
-        height,
-        "成绩列表",
-        title,
-        theme=theme,
-        footer=f"共 {len(rows)} 条 · rating 降序",
-    )
-    y0 = _CHROME_TOP
-    headers = [
-        ("Ra", 52, 172),
-        ("SCORE", 172, 382),
-        ("评级", 382, 470),
-        ("连击", 480, 568),
-        ("CLEAR", 578, 698),
-        ("难度", 698, 818),
-        ("ID", 818, 898),
-        ("曲名", 898, 1148),
-    ]
-    im = _table_panel(
-        im, y0, y0 + _HDR_H + len(rows) * row_h, headers, accent=(66, 158, 226)
-    )
-    for i, r in enumerate(rows):
-        ry = y0 + _HDR_H + i * row_h
-        cy = ry + row_h / 2.0
-        _zebra(im, ry, i, row_h)
-        ra = r["ra"]
-        _paste_ink_centered(
-            im, (112, cy), f"{ra:.2f}" if ra is not None else "-", f_num, 16, TEXT_MINT
-        )
-        _paste_ink_centered(im, (277, cy), f"{r['score']:,}", f_num, 16, DARK_TEXT)
-        rank: "ChuRankType | None" = r["rank"]
-        if rank is not None:
-            im.alpha_composite(_rank_badge(rank, (74, 22)), (389, int(cy) - 11))
-        fc: "ChuFullComboType | None" = r["fc"]
-        if fc is not None:
-            im.alpha_composite(_lamp_badge(fc, (74, 22)), (487, int(cy) - 11))
-        clear: "str | None" = r["clear"]
-        if clear:
-            color = _STAMP_COLORS.get(clear, DARK_TEXT)
-            _paste_ink_centered(
-                im, (638, cy), clear, f_num if clear.isascii() else f_title, 14, color
-            )
-        _paste_ink_centered(
-            im, (758, cy), r["diff_key"].upper(), f_num, 13, _diff_accent(r["diff_key"])
-        )
-        _paste_ink_centered(im, (858, cy), str(r["song_id"]), f_num, 13, GRAY_TEXT)
-        draw_ss_text(
-            im,
-            (910, cy),
-            truncate_px(r["title"], f_main(15), 226),
-            f_main,
-            15,
-            DARK_TEXT,
-            anchor="lm",
-        )
-    return im
-
-
-# ---------------------------------------------------------------------------
-# 推分推荐：双行行卡（# + 曲名 + 增益 / 难度定数 + 当前 → 目标）
-# ---------------------------------------------------------------------------
-
-
-def render_recommend(
-    rows: "list[dict]", *, theme: str = kit.DEFAULT_CHU_THEME
-) -> Image.Image:
-    """推分推荐 Top N：边际 rating 增益降序（C3 中二口径）。
-
-    ``rows`` 条目：``{idx, title, diff_key, ds, score, rating, target_score,
-    target_rating, gain}``。
-    """
-    row_h = 64
-    height = _page_height(len(rows), row_h, extra=10)
-    im = _base(
-        height,
-        "推分推荐",
-        "边际 rating 增益（推到 SSS+ 1,009,000）",
-        theme=theme,
-        footer=f"Top {len(rows)} · 增益 = 定数 + 2.15 − 当前 rating",
-    )
-    y0 = _CHROME_TOP
-    headers = [("#", 52, 102), ("曲名", 102, 702), ("当前 → 目标", 702, 1148)]
-    im = _table_panel(
-        im, y0, y0 + _HDR_H + len(rows) * row_h, headers, accent=(238, 152, 40)
-    )
-    for i, r in enumerate(rows):
-        ry = y0 + _HDR_H + i * row_h
-        _zebra(im, ry, i, row_h)
-        # 行 1：# + 曲名 + 右侧增益
-        cy1 = ry + 22.0
-        _paste_ink_centered(im, (77, cy1), str(r["idx"]), f_num, 18, TEXT_MINT)
-        draw_ss_text(
-            im,
-            (114, cy1),
-            truncate_px(r["title"], f_main(16), 560),
-            f_main,
-            16,
-            DARK_TEXT,
-            anchor="lm",
-        )
-        gain = r["gain"]
-        draw_ss_text(im, (1130, cy1), f"＋{gain:.2f}", f_num, 18, _ACCENT, anchor="rm")
-        # 行 2：难度定数 + 当前 → 目标
-        cy2 = ry + 46.0
-        diff_s = f"{r['diff_key'].upper()} {r['ds']:.1f}"
-        draw_ss_text(
-            im,
-            (114, cy2),
-            diff_s,
-            f_num,
-            13,
-            _diff_accent(r["diff_key"]),
-            anchor="lm",
-        )
-        route = (
-            f"{r['score']:,}（{r['rating']:.2f}）→ SSS+ "
-            f"{r['target_score']:,}（{r['target_rating']:.2f}）"
-        )
-        draw_ss_text(im, (420, cy2), route, f_num, 13, GRAY_TEXT, anchor="lm")
-    return im
-
-
 __all__ = [
-    "PAGE_W",
+    "CHU_TABLE_PAGE_ROWS",
+    "GRID_PAGE_CELLS",
     "pack_groups",
+    "progress_shown",
+    "render_card_sections",
     "render_cover_grid",
-    "render_progress",
-    "render_recommend",
-    "render_score_list",
+    "render_progress_sections",
+    "render_rise_sections",
 ]
 
 
@@ -1208,6 +848,39 @@ def render_card_sections(
     return im
 
 
+# 三段总览展示上限（与舞萌 tables/sheet.py ``_PROGRESS_*`` 同值；段头计数
+# 与页脚剩余数仍按全量计，只限绘制条数）
+PROGRESS_PLAYED_LIMIT = 30
+"""三段总览完成/未完成段常规展示上限（行卡数）。"""
+PROGRESS_PLAYED_LIMIT_FULL = 60
+"""三段总览仅完成（无未完成/未游玩）时完成段展示上限（NB 同款放宽）。"""
+PROGRESS_NOTPLAYED_LIMIT = 100
+"""三段总览未游玩网格展示条数上限。"""
+
+
+_ShownT = TypeVar("_ShownT")
+"""三段展示切片的元素类型（渲染层传行卡 dict，调用方预热传 (曲, 成绩) 元组）。"""
+
+
+def progress_shown(
+    completed: Sequence[_ShownT],
+    unfinished: Sequence[_ShownT],
+    notplayed: Sequence[_ShownT],
+) -> "tuple[list[_ShownT], list[_ShownT], list[_ShownT]]":
+    """三段总览的展示切片（上限语义对齐舞萌 ``combo_progress_card``：完成段
+    30、仅完成时放宽 60；未完成 30；未游玩 100）。
+
+    渲染层与调用方的曲绘预热共用同一份切片（与元素类型无关）——此前未游玩
+    段无上限，全库条件的未游玩谱面全量铺图（图高随曲库规模失控）。"""
+    only_completed = not unfinished and not notplayed
+    cap = PROGRESS_PLAYED_LIMIT_FULL if only_completed else PROGRESS_PLAYED_LIMIT
+    return (
+        list(completed[:cap]),
+        list(unfinished[:PROGRESS_PLAYED_LIMIT]),
+        list(notplayed[:PROGRESS_NOTPLAYED_LIMIT]),
+    )
+
+
 def render_progress_sections(
     completed: "list[dict]",
     unfinished: "list[dict]",
@@ -1221,7 +894,8 @@ def render_progress_sections(
     """进度三段总览（舞萌 ``draw_plan`` 逐项同构）：
 
     - 段头：``_section_title`` 同构——C5 ``title_lengthen`` 1:1 贴
-      (475, y−47)、文案 f_title 25 居中 (700, y)；行卡自 y+63 起；
+      (475, y−47)、文案 f_title 25 居中 (700, y)；行卡自 y+63 起；段头
+      计数按**全量**，绘制条数经 :func:`progress_shown` 截断；
     - 已完成/未完成 = C1 行卡段（5 列 276/114 网格）；
     - 未游玩 = ``_while_pic`` 同构封面小卡：20 列 × 步距 65、起点 x=55，
       曲绘 55×55、难度框外扩 4px（border_* 缩 63）、id 小字 (x+36, y+3)；
@@ -1229,8 +903,8 @@ def render_progress_sections(
     """
     from .b50 import render_score_card
 
-    comp, unf = completed[:30], unfinished[:30]
-    n_rows = (-(-len(notplayed) // 20)) if notplayed else 0
+    comp, unf, pending = progress_shown(completed, unfinished, notplayed)
+    n_rows = (-(-len(pending) // 20)) if pending else 0
     grid_h = 63 + n_rows * 65 + 20
     height = 160 + sum(_card_section_height(len(r)) for r in (comp, unf)) + grid_h + 160
     im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
@@ -1268,7 +942,7 @@ def render_progress_sections(
             )
         y += _card_section_height(len(rows))
     _section(y, f"未游玩谱面「{len(notplayed)}」个")
-    for i, cell in enumerate(notplayed):
+    for i, cell in enumerate(pending):
         r, c = divmod(i, 20)
         x = 55 + c * 65
         yy = y + 63 + r * 65
@@ -1380,26 +1054,30 @@ def render_rise_sections(
     old_items: "list[dict]",
     new_items: "list[dict]",
     *,
-    footer: str,
     service: "str | None" = None,
     theme: str = kit.DEFAULT_CHU_THEME,
 ) -> Image.Image:
     """推分推荐（舞萌 ``draw_rise`` 同构）：旧/新版本两栏，每栏宽卡 460×150、
     起点 (200,120)/(700,120)、步距 140；栏头 title.png 273×80 @ (314/814,30)
-    + 文案 18pt (450/950,68)；页脚免责文案 25pt + 署名 18pt。
+    + 文案 18pt (450/950,68)；页脚免责文案 25pt + 署名 18pt（无统计行——
+    舞萌 draw_rise 页脚同样只有免责声明）。
+
+    每栏只画前 5 行；画布高度按**截断后**行数计（入参超 5 条时不再按
+    全量条数撑高——否则卡与页脚之间留出整段空白）。
     """
-    n = max(len(old_items), len(new_items))
+    old_rows, new_rows = old_items[:5], new_items[:5]
+    n = max(len(old_rows), len(new_rows))
     content_end = 120 + (n - 1) * 140 + 150 if n else 120
     height = content_end + 160
     im = generate_mint_dynamic_bg(_GRID_W, height, theme=theme)
     cap = theme_img("title.png", theme).resize((273, 80), Image.Resampling.LANCZOS)
     for base_x, cap_x, cap_cx, label, items in (
-        (200, 314, 450, "旧版本谱面推荐", old_items),
-        (700, 814, 950, "新版本谱面推荐", new_items),
+        (200, 314, 450, "旧版本谱面推荐", old_rows),
+        (700, 814, 950, "新版本谱面推荐", new_rows),
     ):
         im.alpha_composite(cap, (cap_x, 50))
         draw_ss_text(im, (cap_cx, 88), label, f_title, 18, DARK_TEXT, anchor="mm")
-        for i, item in enumerate(items[:5]):
+        for i, item in enumerate(items):
             im.alpha_composite(_rise_card(item, theme), (base_x + 30, 140 + i * 140))
     draw_ss_text(
         im,

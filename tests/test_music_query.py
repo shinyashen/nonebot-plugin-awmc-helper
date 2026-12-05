@@ -1561,13 +1561,21 @@ async def test_chu_search_title_detail(app: App, chu_env):
 
 @pytest.mark.asyncio
 async def test_chu_search_jp_fallback_single(app: App, chu_env):
-    """CN 视图 miss → JP 视图兜底 +「日服限定」标注（SOMA TONE，Mate 代真实锚）。"""
+    """CN 视图 miss → JP 视图兜底 +「日服限定」标注在**图前**且紧跟 at 留
+    一个空格（对齐舞萌 ``_render_jp_result`` 单曲：``_reply(标注).image()``；
+    SOMA TONE，Mate 代真实锚）。"""
     from nonebot_plugin_awmc_helper.core.songs import SINGLE_JP_NOTE
     from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
 
     row = await chu_song_service.by_id(3024, "jp")
     assert row is not None
-    await _assert_chu_detail(app, "search", "中二查歌 SOMA", row, suffix=SINGLE_JP_NOTE)
+    await _assert_image_reply(
+        app,
+        "search",
+        "中二查歌 SOMA",
+        lambda: _chu_detail_png(row),
+        prefix=SINGLE_JP_NOTE,
+    )
 
 
 @pytest.mark.asyncio
@@ -1666,27 +1674,117 @@ async def test_chu_search_text_list(app: App, chu_env):
     )
 
 
-@pytest.mark.asyncio
-async def test_chu_search_list_image(app: App, chu_env):
-    """查歌 >5 首命中出列表图（C7 曲卡 24/页，对齐舞萌 >5 列表图分支）。"""
+def _chu_list_png(rows, *, page: int = 1):
+    """与 handler 同源的列表图拼装：当前页切片 + **全量**曲数（页脚页码依据）。"""
     from nonebot_plugin_awmc_helper.core.render.chu import adapt
     from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
     from nonebot_plugin_awmc_helper.core.render.tools import image_to_bytes
-    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
     from nonebot_plugin_awmc_helper.core.render.chu.song_list import draw_song_list
 
-    rows = await chu_song_service.search_level_value(1, 15)
-    assert len(rows) > 5
     dicts = [
         adapt.list_dict(
             r,
             chu_assets.jacket_image(r.id, theme="mint"),
             chu_assets.version_logo_image(r),
         )
-        for r in rows[:24]
+        for r in rows[(page - 1) * 24 : page * 24]
     ]
-    png = image_to_bytes(draw_song_list(dicts, 1))
-    await _assert_image_reply(app, "search", "定数查歌 1-15", lambda: png)
+    return image_to_bytes(draw_song_list(dicts, page, total=len(rows)))
+
+
+@pytest.mark.asyncio
+async def test_chu_search_list_image(app: App, chu_env):
+    """查歌 >5 首命中出列表图（C7 曲卡双列，对齐舞萌 >5 列表图分支）；
+    单页结果无翻页提示、页脚按全量曲数计。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    rows = await chu_song_service.search_level_value(1, 15)
+    assert len(rows) > 5
+    await _assert_image_reply(
+        app, "search", "定数查歌 1-15", lambda: _chu_list_png(rows)
+    )
+
+
+@pytest.mark.asyncio
+async def test_chu_search_list_paging(app: App, chu_env, monkeypatch):
+    """多页列表翻页：页脚「第 n/N 页 · 共 X 首」按**全量**曲数计算、曲卡为
+    第 n 页切片、图后翻页提示指向下一页（对齐舞萌 ``_render_result`` 列表
+    分支）；末页/单页不附提示，越界页码回落末页（对齐舞萌 draw_song_list
+    clamp 语义）。回归：渲染层曾按本页条数算总页数，翻页后页脚恒显
+    「第 1/1 页」。
+
+    快照 CN 视图仅 8 曲（造材只取真实快照）：真实结果行重复 7 轮凑 56 首
+    / 3 页构造翻页场景。"""
+    from nonebot_plugin_awmc_helper.core.render.chu import song_list
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    base = await chu_song_service.search_level_value(1, 15)
+    rows = base * 7
+    total_pages = -(-len(rows) // 24)
+    assert total_pages == 3
+
+    async def _fake_search(lo, hi, scope="cn"):
+        return list(rows)
+
+    monkeypatch.setattr(chu_song_service, "search_level_value", _fake_search)
+    footers: list[str] = []
+    cards: list[str] = []
+    real_text, real_card = song_list.draw_ss_text, song_list.render_song_card_v2
+
+    def _spy_text(im, xy, text, *a, **k):
+        if text.startswith("第 "):
+            footers.append(text)
+        return real_text(im, xy, text, *a, **k)
+
+    def _spy_card(song, *, theme):
+        cards.append(song["id"])
+        return real_card(song, theme=theme)
+
+    monkeypatch.setattr(song_list, "draw_ss_text", _spy_text)
+    monkeypatch.setattr(song_list, "render_song_card_v2", _spy_card)
+    # (输入页码, 生效页码)：9 = 越界回落末页；翻页提示仅在有下一页时附
+    for given, page in ((1, 1), (2, 2), (3, 3), (9, 3)):
+        expected = _chu_list_png(rows, page=page)  # 期望图也经 spy，先算后清零
+        footers.clear()
+        cards.clear()
+        hint = (
+            f"第 {page} 页，共 {len(rows)} 首，可用「查歌 <标题> {page + 1}」翻页"
+            if page < total_pages
+            else ""
+        )
+        text = "定数查歌 1-15" if given == 1 else f"定数查歌 1-15 {given}"
+        await _assert_image_reply(
+            app,
+            "search",
+            text,
+            lambda: expected,
+            suffix=hint,
+        )
+        assert footers == [f"第 {page}/{total_pages} 页 · 共 {len(rows)} 首"]
+        assert cards == [str(r.id) for r in rows[(page - 1) * 24 : page * 24]]
+
+
+@pytest.mark.asyncio
+async def test_chu_what_song_jp_single_note_before_image(app: App, chu_env):
+    """是什么歌命中单首日服限定曲：标注在**图前**且紧跟 at 留一个空格
+    （对齐舞萌 ``song_lookup_reply``：``_reply(标注).image()`` 形态），
+    「您要找的是不是这首？」仍在图后。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.songs import SINGLE_JP_NOTE
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    await store.add_local_alias(2490, "测试日服单首", "u1", game="chunithm")
+    await chu_song_service.reload_aliases()
+    row = await chu_song_service.by_id(2490, "jp")
+    assert row is not None
+    await _assert_image_reply(
+        app,
+        "search_alias_song",
+        "测试日服单首是什么歌",
+        lambda: _chu_detail_png(row),
+        prefix=SINGLE_JP_NOTE,
+        suffix="您要找的是不是这首？",
+    )
 
 
 @pytest.mark.asyncio

@@ -37,7 +37,6 @@ from ...constants import (
     SYNC_FILE,
     COMBO_FILE,
     DEFAULT_THEME,
-    SERVICE_DISPLAY,
     ds_text,
     chart_display_id,
 )
@@ -206,7 +205,7 @@ def song_play_data(
         dr,
         600,
         830,
-        credit_text(service and SERVICE_DISPLAY.get(service, service)),
+        credit_text(service),
         color=color,
         size=20,
         stroke=3,
@@ -248,7 +247,7 @@ def song_play_banquet_data(
         utage_diff,
         jp=jp,
         play=True,
-        credit=credit_text(service and SERVICE_DISPLAY.get(service, service)),
+        credit=credit_text(service),
     )
     mr = ImageDraw.Draw(im)
     overlay = Image.new("RGBA", im.size, (0, 0, 0, 0))

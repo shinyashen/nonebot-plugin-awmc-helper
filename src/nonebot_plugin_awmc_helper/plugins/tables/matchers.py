@@ -42,7 +42,9 @@ from ...core.plates import (
 from ...core.binding import (
     SessionQueryBinding,
     at_tolerant,
+    query_binding,
     strip_at_segments,
+    peek_query_binding_game,
     resolve_query_binding_game,
 )
 from ...core.sources import Capability
@@ -54,6 +56,9 @@ from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 from ...core.games.registry import (
     CHU_GATE,
     MAI_GATE,
+    GAME_PREFIX_HEADS,
+    game_gate,
+    group_game_enabled,
     resolve_session_game,
 )
 
@@ -79,21 +84,25 @@ progress_cmd = on_regex(
     rule=Rule(_not_chu_game_prefixed),
 )
 # 中二定数表穿透入口（D3 显式前缀单次执行）：仅「chu/chunithm + 空白」
-# 形态（无既有舞萌语义冲突）；标级条件可选，handler 内解析
+# 形态（无既有舞萌语义冲突）；条件可选（标级/定数/分类版本等，Q73 条件化），
+# handler 内解析；页码显式携带时只渲该页
 chunithm_ds_table_cmd = on_regex(
-    r"^(?:chunithm|chu)\s+[·・]?\s*(?:(1[0-5]\+?)[\s·・]*)?定数表\s?([0-9]+)?$",
-    block=True,
+    r"^(?:chunithm|chu)\s+[·・]?\s*(.*?)定数表\s?([0-9]+)?$", block=True
 )
-# 中二成绩列表（C3）：条件化 `X成绩列表`（CHU_GATE 中二态专属；「chu 成绩
-# 列表」穿透形态 handler 内识别为全量列表）
+# 分数列表（双游戏分派；Q78③ 指令名对齐舞萌，2026-12-05）：显式
+# 「chu/chunithm/mai/maimai + 空白」头按该游戏执行（D3 穿透）；「中二/舞萌」
+# 紧贴前缀不识别（舞萌侧既有类别条件语义，D13——同 _not_chu_game_prefixed）
+score_list_cmd = on_regex(
+    at_tolerant(r"^((?i:chunithm|chu|maimai|mai)\s+)?(.*?)分数列表\s?([0-9]+)?$"),
+    block=True,
+    rule=game_gate(GAME_MAIMAI, GAME_CHUNITHM),
+)
+# 「成绩列表」= 中二态 C3 起的旧指令名，保留为别名（零破坏）
 chu_score_list_cmd = on_regex(
     at_tolerant(r"^(.+?)成绩列表\s?([0-9]+)?$"), block=True, rule=CHU_GATE
 )
 
 plate_help = on_fullmatch("牌子条件", block=True, rule=MAI_GATE)
-score_list_cmd = on_regex(
-    at_tolerant(r"^(.+?)分数列表\s?([0-9]+)?$"), block=True, rule=MAI_GATE
-)
 # priority=0：条件化表格 matcher（priority=1 的 `(.+?)(完成表|定数表)` 万能
 # 捕获在同层先注册先跑，会吞掉「更新完成表」——「更新」的单字解析曾命中
 # newness 条件；提权后 permission 不满足时非阻塞跳过，不误伤普通用户
@@ -108,37 +117,39 @@ update_plate = on_command(
 @chunithm_ds_table_cmd.handle()
 @handle_errors()
 async def _(
+    bot: Bot,
     session: Session = UniSession(),
     event: Event | None = None,
     groups: tuple = RegexGroup(),
 ):
-    """中二定数表穿透：显式 chu/chunithm 前缀按中二执行（D3），双态一致
-    （C3 起带成绩染色——绑定解析经 resolve_query_binding_game）。"""
-    level, page_raw = groups
-    page = parse_page(page_raw)
-    if level is None:
-        await UniMessage.text(chu_table.USAGE).finish(at_sender=True)
-    binding, profile = await resolve_query_binding_game(
-        session, event, GAME_CHUNITHM, unbound_hint="对方尚未绑定中二查分器，无法代查"
-    )
-    await chu_table.chunithm_ds_table(level, page, binding, profile)
-
-
-@chu_score_list_cmd.handle()
-@handle_errors("查询失败", except_with_message=(UserScoreError,))
-async def _(
-    session: Session = UniSession(),
-    event: Event | None = None,
-    groups: tuple = RegexGroup(),
-):
-    """中二成绩列表（C3）：全量（chu 成绩列表）/条件化（东方成绩列表等）。
-
-    条件解析同条件组合查询（静默口径一致——零条件/纯数字/未识别汉字不
-    回话）；@代查经 resolve_query_binding_game（D11）。"""
+    """中二定数表穿透：显式 chu/chunithm 前缀按中二执行（D3），双态一致。
+    图片 = 纯曲库封面网格，**不设绑定门禁**（Q73）；成绩只用于文本降级
+    染色，有查询凭据时 best-effort 拉取。群关中二静默（D9）。"""
+    if not await group_game_enabled(session, GAME_CHUNITHM):
+        return
     cond_text, page_raw = groups
-    page = parse_page(page_raw)
+    if not cond_text.strip():
+        await UniMessage.text(chu_table.USAGE).finish(at_sender=True)
+    binding, profile = await peek_query_binding_game(session, event, GAME_CHUNITHM)
+    await chu_table.chunithm_ds_table(
+        cond_text,
+        parse_page(page_raw),
+        bot,
+        session,
+        binding,
+        profile,
+        explicit=bool(page_raw),
+    )
+
+
+async def _chu_score_list(
+    session: Session, event: "Event | None", cond_text: str, page: int
+):
+    """中二分数列表（「成绩列表」别名同入口）：全量（空条件 /「chu/中二」头）
+    / 条件化（东方分数列表等）。条件解析同条件组合查询（静默口径一致——
+    零条件/纯数字/未识别汉字不回话）；@代查经 resolve_query_binding_game（D11）。"""
     clean = strip_chu_cond_head(cond_text).strip()
-    if clean in ("", "chu", "chunithm"):  # 「chu/中二 成绩列表」穿透 = 全量
+    if clean in ("", "chu", "chunithm"):  # 「chu/中二 分数列表」= 全量
         conds = []
     else:
         await prepare_chu_combo_env()
@@ -149,6 +160,18 @@ async def _(
         session, event, GAME_CHUNITHM, unbound_hint="对方尚未绑定中二查分器，无法代查"
     )
     await chu_table.chunithm_score_list(conds, page, binding, profile)
+
+
+@chu_score_list_cmd.handle()
+@handle_errors("查询失败", except_with_message=(UserScoreError,))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    groups: tuple = RegexGroup(),
+):
+    """「成绩列表」别名（中二态旧名，C3）：转入双游戏分数列表的中二链。"""
+    cond_text, page_raw = groups
+    await _chu_score_list(session, event, cond_text, parse_page(page_raw))
 
 
 def _parse_chu_cond(cond_text: str):
@@ -185,25 +208,44 @@ async def _(
         # 中二态「中二15定数表」字面语义（Q70 分派原则覆盖条件面）：剥
         # 「中二/中二节奏」头按中二执行；舞萌态保留类别 combo 语义（D13）
         chu_text = strip_chu_cond_head(cond_text)
+        if suffix == "定数表":
+            # 纯曲库路径免绑定（Q73）：不建行、不门禁，成绩仅作文本降级染色
+            opt_binding, opt_profile = await peek_query_binding_game(
+                session, event, GAME_CHUNITHM
+            )
+            await chu_table.chunithm_ds_table(
+                chu_text,
+                page,
+                bot,
+                session,
+                opt_binding,
+                opt_profile,
+                explicit=bool(page_raw),
+            )
+            return
         binding, profile = await resolve_query_binding_game(
             session,
             event,
             GAME_CHUNITHM,
             unbound_hint="对方尚未绑定中二查分器，无法代查",
         )
-        if suffix == "定数表":
-            await chu_table.chunithm_ds_table(chu_text, page, binding, profile)
-        elif suffix == "完成表":
+        # 显式页码 = 只渲对应页（Q74 对齐舞萌翻页模型）；默认发全（合并转发）
+        explicit = bool(page_raw)
+        if suffix == "完成表":
             # 制霸形状回认（版本字必带，如「X-VERSE银完成表」；日服领先代
             # xversex/mate = 预览查询）；未命中走既有条件链（「13sss完成表」
             # 等零回归）
             chu_clean = strip_at_segments(chu_text)
             query = chu_conquest.parse_conquest_query(chu_clean)
             if query is not None:
-                await chu_table.chunithm_conquest(query, page, binding, profile)
+                await chu_table.chunithm_conquest(
+                    query, page, bot, session, binding, profile, explicit=explicit
+                )
             conds = _parse_chu_cond(chu_text)
             if conds is not None:
-                await chu_table.chunithm_sheet(conds, page, binding, profile)
+                await chu_table.chunithm_sheet(
+                    conds, page, bot, session, binding, profile, explicit=explicit
+                )
         elif suffix == "进度":
             query = chu_conquest.parse_conquest_query(strip_at_segments(chu_text))
             if query is not None:
@@ -215,7 +257,18 @@ async def _(
                 else _parse_chu_cond(chu_text)
             )
             if conds is not None:
-                await chu_table.chunithm_progress(conds, binding, profile)
+                # 分类段（Q74 对齐舞萌）：已完成/未完成 = 行卡分数列表 80/页，
+                # 未游玩/未开始 = 封面网格分页
+                await chu_table.chunithm_progress(
+                    conds,
+                    category,
+                    page,
+                    bot,
+                    session,
+                    binding,
+                    profile,
+                    explicit=explicit,
+                )
         return
     await ensure_designer_rules()
 
@@ -293,12 +346,29 @@ async def _(
 @score_list_cmd.handle()
 @handle_errors("查询失败", except_with_message=(UserScoreError,))
 async def _(
-    binding: UserBinding = SessionQueryBinding(),
+    session: Session = UniSession(),
+    event: Event | None = None,
     groups: tuple = RegexGroup(),
 ):
-    """条件化分数列表（行卡版式泛化，80/页）：条件 → 成绩集，达成率降序。"""
-    cond_text, page_raw = groups
+    """条件化分数列表（双游戏分派，80/页）：显式 chu/mai 头按该游戏执行
+    （D3 穿透；群关该游戏时静默，D9），否则按会话生效游戏——舞萌 = 条件 →
+    成绩集达成率降序，中二 = 全量/条件化分数降序。"""
+    head, cond_text, page_raw = groups
     page = parse_page(page_raw)
+    game = await resolve_session_game(session, None)
+    if head:
+        explicit = GAME_PREFIX_HEADS[head.strip().lower()]
+        if explicit == game:
+            # 同游戏态保持原条件串：「chu 紫分数列表」等解构口径与旧名一致
+            cond_text = head + cond_text
+        else:
+            game = await resolve_session_game(session, explicit)
+            if game != explicit:
+                return
+    if game == GAME_CHUNITHM:
+        await _chu_score_list(session, event, cond_text, page)
+        return
+    binding = await query_binding(session, event)
     await ensure_designer_rules()
     parsed = parse_combo(cond_text, numeric_level=True)
     if parsed is None:
@@ -395,8 +465,12 @@ help_registry.declare(
                 "指日服现行版本）国服可查完成表预览、不计达成标志。\n"
                 "【中二】条件同中二条件50（sun/新曲/紫/sss+…，标级裸数字即"
                 "条件）：完成表全量清单 + 天地/绝/勇/hard/clear/rank 盖章；"
-                "版本进度 = CN 批次分区（版本进度/全进度 = 全库）；"
-                "定数表行尾附成绩染色；\n"
+                "版本进度 = CN 批次分区（版本进度/全进度 = 全库；"
+                "<条件>已完成进度/未完成进度 = 80/页分数降序清单、"
+                "<条件>未游玩进度 = 封面网格）；"
+                "定数表条件化（紫定数表/东方定数表/14.5定数表，封面网格"
+                "不依赖绑定、文本降级行尾附成绩染色）；"
+                "跨页表默认发全（合并转发）、显式页码只渲该页，越界提示页数；\n"
                 "【中二制霸表】<版本><银|将|神|金|彩|S|SSS|AJ>完成表/进度"
                 "（版本字必带，支持社区简称 xvx，如 X-VERSE银完成表、xvx将"
                 "进度、verse神进度）：官方版本制霸称号（银=全S/将=全SSS/"
@@ -414,13 +488,33 @@ help_registry.declare(
         ),
         CommandSpec(
             matcher=score_list_cmd,
-            games=frozenset({GAME_MAIMAI}),
+            games=frozenset({GAME_MAIMAI, GAME_CHUNITHM}),
             name="<条件>分数列表",
+            aliases=("成绩列表",),
             capability=Capability.SCORES_ALL,
-            brief="条件化成绩列表（80/页；@某人=代查）",
+            brief="条件化分数列表（80/页；@某人=代查）",
             detail=(
-                "格式：<条件串>分数列表 [页]，条件同条件50（13级/14.5定数/紫谱/"
-                "东方/fc…），按达成率降序（如 14.5分数列表、东方分数列表 2）。"
+                "格式：<条件串>分数列表 [页]，按当前游戏执行（chu/mai 前缀可临时"
+                "切换）；\n"
+                "【舞萌】条件同舞萌条件50（13级/14.5定数/紫谱/东方/fc…），"
+                "按达成率降序（如 14.5分数列表、东方分数列表 2）；\n"
+                "【中二】条件同中二条件50（东方/新曲/紫/sss+/aj/寸…），"
+                "按分数降序（如 14.5分数列表、东方分数列表 2）；"
+                "不带条件或「chu 分数列表」为全量；行格式 "
+                "rating｜score 评级 连击 CLEAR｜难度｜id｜曲名；"
+                "「成绩列表」为中二旧名，同效。"
+            ),
+            example="14.5分数列表 / 东方分数列表 2 / chu 分数列表",
+        ),
+        CommandSpec(
+            matcher=chu_score_list_cmd,
+            games=frozenset({GAME_CHUNITHM}),
+            name="成绩列表",
+            capability=Capability.SCORES_ALL,
+            brief="「成绩列表」= 中二分数列表旧名（同效，Q78③ 统一后保留）",
+            detail=(
+                "格式：<条件串>成绩列表 [页]（中二态专属）——与「<条件串>分数列表」"
+                "同链路同口径（80/页・分数降序），保留旧名零破坏。"
             ),
         ),
         CommandSpec(
@@ -435,27 +529,20 @@ help_registry.declare(
         CommandSpec(
             matcher=chunithm_ds_table_cmd,
             games=frozenset({GAME_CHUNITHM}),
-            name="chu <标级>定数表",
-            brief="中二标级定数表（文本版，仅曲库不依赖成绩）",
+            name="chu <条件>定数表",
+            brief="中二条件化定数表（封面网格图，免绑定；文本降级行尾附成绩染色）",
             detail=(
-                "格式：chu <标级>定数表 [页]（如 chu 14定数表 / chu 13+定数表 2）\n"
-                "中二曲库 EXPERT/MASTER/ULTIMA 谱面按标级过滤、定数降序，"
-                "行尾附个人成绩染色（达成标/CLEAR 徽章汉字）；\n"
-                "中二态下直接发送「<标级>定数表」同效。"
+                "格式：chu <条件>定数表 [页]（如 chu 14定数表 / chu 14.5定数表 / "
+                "chu 紫定数表 / chu 东方定数表 2）\n"
+                "中二曲库 EXPERT/MASTER/ULTIMA 定数谱面按条件过滤：单标级/定数"
+                "为连续网格（定数降序、每格标定数），其余条件按标级大组分节"
+                "（节内定数降序）；成绩类条件（fc/sss+/寸…）不适用；\n"
+                "图为纯曲库封面网格，未绑定查分器也可查看；文本降级行尾附个人"
+                "成绩染色（达成标/CLEAR 徽章汉字）；\n"
+                "跨页默认发全（合并转发）、显式页码只渲该页，越界提示页数；"
+                "中二态下直接发送「<条件>定数表」同效。"
             ),
-            example="chu 14定数表 / chu 13+定数表 2",
-        ),
-        CommandSpec(
-            matcher=chu_score_list_cmd,
-            games=frozenset({GAME_CHUNITHM}),
-            name="中二成绩列表",
-            capability=Capability.SCORES_ALL,
-            brief="中二全量/条件化成绩文本列表（rating 降序，@某人=代查）",
-            detail=(
-                "格式：chu 成绩列表 [页]（全量）｜ <条件串>成绩列表 [页]\n"
-                "条件同中二条件50（东方/新曲/紫/sss+/aj/寸…），行格式 "
-                "rating｜score 评级 连击 CLEAR｜难度｜id｜曲名。"
-            ),
+            example="chu 14定数表 / chu 14.5定数表 / chu 东方定数表 2",
         ),
         CommandSpec(
             matcher=update_plate,

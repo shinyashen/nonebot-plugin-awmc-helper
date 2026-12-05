@@ -1,10 +1,12 @@
-"""单曲成绩卡渲染（minfo 中二态，C3）：顶卡曲元信息 + 逐难度成绩表。
+"""单曲成绩卡渲染（minfo 中二态，C3）：定稿薄荷直角双栏卡（1200×900）。
 
-版式自 mint 主题件拼装（顶卡复用 ``chart_info.draw_top_card_v3``，槽位零
-变化；成绩表行高随谱面数自适应——宿主挂多张 WE 谱（Random ×6 真实形态）
-时不溢出）。成绩键匹配单源 :func:`match_song_scores`：普通谱
-``(song_id, difficulty)``、WE 谱 ``we_id``/宿主 id 双形态（与条件组合查询
-的键口径一致，落雪成绩 id 的 WE 语义以双键覆盖）。
+左栏曲元信息（曲绘/分类/版本 Logo/曲名/曲师/ID·BPM 双格）+ 右栏 **5 主
+难度固定成绩行**（BASIC→ULTIMA，行高固定 122px，``DIFF_LIST_5`` 定数循环，
+无谱位画灰行）。**WE 谱行不绘制**：定稿 C3 为 5 行开放式底线，WE 展示属
+未落地的可选增补——配对结果仍含 WE 谱，供「是否游玩过」判定与后续增补。
+成绩键匹配单源 :func:`match_song_scores`：普通谱 ``(song_id, difficulty)``、
+WE 谱 ``we_id``/宿主 id 双形态（与条件组合查询的键口径一致，落雪成绩 id
+的 WE 语义以双键覆盖）。
 
 数据入参全部为纯模型（ChuSongData/ChuScore），渲染函数不触库不触网
 （曲绘经 :func:`song_scores_bytes` 预热后注入）。

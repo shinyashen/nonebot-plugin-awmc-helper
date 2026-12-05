@@ -1,8 +1,9 @@
 """查歌族中二分派（C1）：中二态下的查歌/是什么歌/id 查询与 mint 出图。
 
 呈现形态**逐分支对齐舞萌查歌族**（2026-12-04 真机反馈修正）：
-- 查歌：1 首详情卡（mint C4 1200×1300）/ 2–5 首**文本列表** / >5 首
-  列表图（mint C7 曲卡双列 24/页）；
+- 查歌：1 首详情卡（mint C4 1200×1300；日服兜底命中的限定标注在图前，
+  对齐舞萌 ``_render_jp_result``）/ 2–5 首**文本列表** / >5 首列表图
+  （mint C7 曲卡双列 24/页，页脚页码按全量曲数计 + 图后翻页提示）；
 - 是什么歌（含数字入口）：1 首详情卡 +「您要找的是不是这首？」
   （日服标注在图前，对齐舞萌 ``song_lookup_reply``）/ 多首**文本列表
   全列**（「找到N首曲目」+※ id 提示，不分页——对齐舞萌多条目形态）；
@@ -24,7 +25,7 @@ from ...core.songs import SINGLE_JP_NOTE, list_jp_note
 from ...core.render.chu import adapt
 from ...core.render.chu import assets as chu_assets
 from ...core.render.tools import image_to_bytes
-from ...core.chunithm_songs import chu_song_service
+from ...core.chunithm_songs import chu_song_service, chu_entries_list_text
 from ...core.render.chu.song_list import PER_PAGE, draw_song_list
 from ...core.games.chunithm.fusion import ChuSongData
 from ...core.render.chu.chart_info import render_chart_info
@@ -55,6 +56,29 @@ def reply_text(text: str) -> UniMessage:
     return UniMessage.text(f" {text}")
 
 
+async def detail_gains(session, event, row: "ChuSongData") -> "dict[str, float] | None":
+    """详情卡 Ra 增益角标的数据侧（Q72，2026-12-05）：只读解析绑定（不建行
+    不门禁），有中二查询凭据时 best-effort 拉全量成绩 → adapt 增益表；
+    未绑定 / 数据源不支持 / 成绩链路失败一律 None（卡面版式零变化）。"""
+    from ...core.binding import peek_query_binding_game
+    from ...core.games.protocol import GAME_CHUNITHM
+
+    binding, profile = await peek_query_binding_game(session, event, GAME_CHUNITHM)
+    if binding is None or profile is None:
+        return None
+    from ...core.score import UserScoreError
+    from ...core.sources import ChuSourceBase, source_for
+
+    src = source_for(GAME_CHUNITHM, profile.service)
+    if not isinstance(src, ChuSourceBase):
+        return None
+    try:
+        scores = await src.chu_scores_all(binding, profile)
+    except UserScoreError:
+        return None
+    return adapt.score_gains_of(row, scores)
+
+
 async def _prefetch_jackets(rows: "list[ChuSongData]") -> None:
     """页内曲绘批量预取（best-effort：失败回占位图，不影响出图）。"""
     sem = asyncio.Semaphore(_JACKET_CONCURRENCY)
@@ -73,8 +97,12 @@ async def _finish_detail(
     header: str = "",
     hint: str = "",
     jp_before: bool = False,
+    gains: "dict[str, float] | None" = None,
 ) -> None:
     """单结果出详情卡（对齐舞萌单结果分支）。
+
+    ``gains``：Ra 增益角标表（:func:`detail_gains`，Q72）；None = 未绑定/
+    静默失败，卡面保持纯谱面信息形态。
 
     ``jp_before``：日服限定标注位置——是什么歌在图前（舞萌
     ``song_lookup_reply`` 形态）、id 指令在图后（舞萌 ``query_chart``
@@ -87,13 +115,16 @@ async def _finish_detail(
         chu_assets.jacket_image(row.id),
         chu_assets.version_logo_image(row),
     )
+    if gains:
+        d["score_gains"] = gains
     png = image_to_bytes(render_chart_info(d))
     pre = [
         part for part in (header, SINGLE_JP_NOTE if jp and jp_before else "") if part
     ]
     msg = UniMessage()
     if pre:
-        msg = msg.text("\n".join(pre))
+        # 图前文本紧跟 at 段，前导空格口径同 ``reply_text``
+        msg = msg.text(" " + "\n".join(pre))
     msg = msg.image(raw=png)
     post = [
         part for part in (SINGLE_JP_NOTE if jp and not jp_before else "", hint) if part
@@ -110,11 +141,15 @@ async def _finish_list(
     jp_flags: "list[bool] | None" = None,
     header: str = "",
     header_before: bool = False,
+    page_hint: bool = False,
 ) -> None:
     """多结果出列表图（24/页）；日服限定按本页 flags 附列表级说明。
 
     flags 与**全量行**对齐（JP 判定发生在定位层），翻页切片后仅统计本页
-    命中（对齐舞萌 list_jp_note 的「列表中包含/均为」口径）。"""
+    命中（对齐舞萌 list_jp_note 的「列表中包含/均为」口径）。``page_hint``：
+    确有下一页时图后附翻页提示（查歌列表分支，对齐舞萌 ``_render_result``；
+    相似标题兜底的列表图无翻页语义，不附）。"""
+    total = len(rows)
     start = (page - 1) * PAGE_SIZE
     page_rows = rows[start : start + PAGE_SIZE]
     if not page_rows:
@@ -136,7 +171,9 @@ async def _finish_list(
         )
         for r in page_rows
     ]
-    png = image_to_bytes(draw_song_list(dicts, page, jp_note=jp_note))
+    # 全量曲数必须传给渲染层：只传本页 dict 时页脚按本页条数算，翻页后
+    # 恒显「第 1/1 页 · 共 24 首」
+    png = image_to_bytes(draw_song_list(dicts, page, total=total, jp_note=jp_note))
     msg = UniMessage()
     if header and header_before:
         # 前缀文本在**图前**（舞萌相似标题分支 _reply(prefix).image() 形态）
@@ -144,6 +181,13 @@ async def _finish_list(
     msg = msg.image(raw=png)
     if header and not header_before:
         msg = msg.text(header)  # 图片段自身换行，勿加前导 \n
+    if page_hint and page < -(-total // PAGE_SIZE):
+        # 翻页提示对齐舞萌 _render_result 列表分支（图后文本，图片段自身换行）；
+        # 仅在确有下一页时附（末页页脚已含页码/总数；舞萌末页仍提示翻页属其
+        # 既有口径，未跟随）
+        msg = msg.text(
+            f"第 {page} 页，共 {total} 首，可用「查歌 <标题> {page + 1}」翻页"
+        )
     await msg.finish(at_sender=True)
 
 
@@ -164,12 +208,10 @@ def _text_lines(
       文案——但中二统一出文本而非 >5 图，用户口径 2026-12-04）。
     """
     if form == "lookup":
-        lines = [header or f"找到{len(rows)}首曲目："]
-        lines += [
-            f"{r.id}：{r.title}{'（日服限定）' if f else ''}"
-            for r, f in zip(rows, flags)
-        ]
-        lines.append("※ 请使用「id xxxxx」查询指定曲目")
+        # 列表格式单源 core（查分 minfo 歧义提示同格式，各持副本曾漂移）
+        return chu_entries_list_text(
+            rows, flags, hint="※ 请使用「id xxxxx」查询指定曲目", header=header
+        )
     else:
         lines = [
             f"「{r.id}」 {r.title}{'（日服限定）' if f else ''}"
@@ -187,19 +229,30 @@ async def render_rows(
     jp_flags: "list[bool] | None" = None,
     header: str = "",
     form: str = "search",
+    session=None,
+    event=None,
 ) -> None:
     """多结果分档出口（逐分支对齐舞萌）：1 首详情卡 / 是什么歌多首文本
-    全列 / 查歌 2–5 首文本 / 查歌 >5 首列表图（24/页）；空列表交调用方。"""
+    全列 / 查歌 2–5 首文本 / 查歌 >5 首列表图（24/页）；空列表交调用方。
+
+    ``session``/``event`` 提供时单结果分支 best-effort 取 Ra 增益角标（Q72，
+    未绑定零开销）。"""
     if not rows:
         return
     flags = jp_flags or [False] * len(rows)
     if len(rows) == 1:
+        # 单结果的日服限定标注一律在图前：是什么歌对齐舞萌 song_lookup_reply，
+        # 查歌日服兜底对齐舞萌 _render_jp_result（同为 _reply(标注).image() 形态）
+        gains = (
+            await detail_gains(session, event, rows[0]) if session is not None else None
+        )
         await _finish_detail(
             rows[0],
             flags[0],
             header=header,
             hint="您要找的是不是这首？" if form == "lookup" else "",
-            jp_before=form == "lookup",
+            jp_before=True,
+            gains=gains,
         )
         return
     if form == "lookup" or len(rows) <= 5:
@@ -208,10 +261,12 @@ async def render_rows(
             text += f"\n{header}"
         await reply_text(text).finish(at_sender=True)
         return
-    await _finish_list(rows, page, jp_flags=flags, header=header)
+    await _finish_list(
+        rows, page, jp_flags=flags, header=header, page_hint=form == "search"
+    )
 
 
-async def search(kind: str, query, page: int = 1) -> None:
+async def search(kind: str, query, page: int = 1, *, session=None, event=None) -> None:
     """五路查歌中二分派：CN 视图未命中 → JP 视图兜底 + 日服限定标注。
 
     ``kind`` ∈ {"title", "artist", "bpm", "ds", "designer"}；``query`` 为
@@ -235,11 +290,11 @@ async def search(kind: str, query, page: int = 1) -> None:
         rows = await chu_song_service.search_level_value(lo, hi)
         jp_rows = await chu_song_service.search_level_value(lo, hi, "jp")
     if rows:
-        await render_rows(rows, page)
+        await render_rows(rows, page, session=session, event=event)
         return
     if jp_rows:
         flags = [not r.is_cn for r in jp_rows]
-        await render_rows(jp_rows, page, jp_flags=flags)
+        await render_rows(jp_rows, page, jp_flags=flags, session=session, event=event)
         return
     if kind == "title":
         # 标题（两视图）全 miss → 别名兜底（用户实测口径 2026-12-03：
@@ -258,12 +313,14 @@ async def search(kind: str, query, page: int = 1) -> None:
                     f"直接搜索「{_stripped}」即可。"
                 )
             flags = [not r.is_cn for r in rows]
-            await render_rows(rows, page, jp_flags=flags, header=header)
+            await render_rows(
+                rows, page, jp_flags=flags, header=header, session=session, event=event
+            )
             return
     await reply_text(NOT_FOUND).finish(at_sender=True)
 
 
-async def lookup_name(name: str, page: int = 1) -> None:
+async def lookup_name(name: str, page: int = 1, *, session=None, event=None) -> None:
     """「是什么歌」中二链：CN 别名 → JP 别名 → 标题兜底（两视图）→ id。
 
     柚子投票提示为舞萌专属，不在此链（柚子源仅舞萌语境）；数字 id 走
@@ -276,7 +333,10 @@ async def lookup_name(name: str, page: int = 1) -> None:
         if hit is None:
             await reply_text(f"未找到ID为「{name}」的乐曲").finish(at_sender=True)
         row, jp = hit
-        await _finish_detail(row, jp, hint="您要找的是不是这首？", jp_before=True)
+        gains = await detail_gains(session, event, row) if session is not None else None
+        await _finish_detail(
+            row, jp, hint="您要找的是不是这首？", jp_before=True, gains=gains
+        )
         return
     rows, strip_info = await chu_song_service.by_alias_detail(name)
     if not rows:
@@ -291,7 +351,15 @@ async def lookup_name(name: str, page: int = 1) -> None:
                 f"提示：别名库已合并谱面形态别名，无需添加「{matched}」{pos}，"
                 f"直接搜索「{_stripped}」即可。"
             )
-        await render_rows(rows, page, jp_flags=jp_flags, header=header, form="lookup")
+        await render_rows(
+            rows,
+            page,
+            jp_flags=jp_flags,
+            header=header,
+            form="lookup",
+            session=session,
+            event=event,
+        )
         return
     # 别名 miss → **JP 视图标题兜底**（精确对齐舞萌 entries_for_name：
     # 是什么歌不查 CN 标题，JP 标题命中即按 song_lookup_reply 形态出——
@@ -300,7 +368,12 @@ async def lookup_name(name: str, page: int = 1) -> None:
     rows = await chu_song_service.search_title(name, "jp")
     if rows:
         await render_rows(
-            rows, page, jp_flags=[not r.is_cn for r in rows], form="lookup"
+            rows,
+            page,
+            jp_flags=[not r.is_cn for r in rows],
+            form="lookup",
+            session=session,
+            event=event,
         )
         return
     # 全 miss → CN 相似标题兜底（对齐舞萌 search_alias_song 尾部：
@@ -317,10 +390,11 @@ async def lookup_name(name: str, page: int = 1) -> None:
     await _finish_list(rows, page, header=prefix, header_before=True)
 
 
-async def id_query(song_id: int) -> None:
+async def id_query(song_id: int, *, session=None, event=None) -> None:
     """id 查询：CN 优先命中直出；JP-only 命中出日服限定标注详情。"""
     hit = await chu_song_service.resolve_id(song_id)
     if hit is None:
         await reply_text(f"未找到ID为「{song_id}」的乐曲").finish(at_sender=True)
     row, jp = hit
-    await _finish_detail(row, jp)
+    gains = await detail_gains(session, event, row) if session is not None else None
+    await _finish_detail(row, jp, gains=gains)

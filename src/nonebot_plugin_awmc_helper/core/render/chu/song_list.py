@@ -178,18 +178,22 @@ def draw_song_list(
     page: int = 1,
     per_page: int = PER_PAGE,
     *,
+    total: "int | None" = None,
     jp_note: str = "",
     theme: str = kit.DEFAULT_CHU_THEME,
 ) -> Image.Image:
     """列表页拼装：mint 动态底 + 双列曲卡网格 + 标题/页码/署名。
 
-    ``rows`` 为 :mod:`.adapt` 拼好的列表卡 dict（含 jacket/ver_logo 注入），
-    分页由调用方先行切片（与舞萌 draw_song_list 的 clamp 语义一致由本函数
-    兜底）。
+    ``rows`` 为 :mod:`.adapt` 拼好的**当前页**曲卡 dict（含 jacket/ver_logo
+    注入），分页切片由调用方先行完成（本函数不再二次切片）；
+    ``total`` = 搜索结果**全量**曲数，页脚「第 n/N 页 · 共 X 首」据此算
+    总页数——只传当前页 dict 时必须一并传入，否则按本页条数算、多页结果
+    的页脚恒显「第 1/1 页」；缺省按 ``len(rows)`` 计。
     """
-    total_pages = max(1, -(-len(rows) // per_page))
+    count = len(rows) if total is None else total
+    total_pages = max(1, -(-count // per_page))
     page = max(1, min(page, total_pages))
-    page_rows = rows[(page - 1) * per_page : page * per_page]
+    page_rows = rows
 
     lines = -(-len(page_rows) // 2)
     height = 200 + lines * 145 + 200
@@ -225,7 +229,7 @@ def draw_song_list(
         if vl.width > 1:
             im.alpha_composite(vl, (x + vo[0], y + vo[1]))
 
-    footer = f"第 {page}/{total_pages} 页 · 共 {len(rows)} 首"
+    footer = f"第 {page}/{total_pages} 页 · 共 {count} 首"
     if jp_note:
         footer += f" · {jp_note}"
     draw_ss_text(

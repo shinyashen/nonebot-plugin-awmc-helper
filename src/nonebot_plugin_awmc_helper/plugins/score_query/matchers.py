@@ -32,6 +32,7 @@ from ...core.combo import (
 )
 from ...core.score import UserScoreError, score_service
 from ...core.songs import (
+    SINGLE_JP_NOTE,
     ChartEntry,
     song_service,
     utage_diff_of,
@@ -77,13 +78,14 @@ from ...core.sources import (
 )
 from ...core.net_score import net_best50_card
 from ...core.render.chu import b50 as chu_b50_render
+from ...core.render.chu import assets as chu_assets
 from ...core.render.chu import score_info as chu_score_info
 from ...core.chunithm_score import (
     cn_rows_of,
     strip_chu_cond_head,
     prepare_chu_combo_env,
 )
-from ...core.chunithm_songs import chu_song_service
+from ...core.chunithm_songs import chu_song_service, chu_entries_list_text
 from ...core.games.chunithm import combo as chu_combo
 from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 from ...core.games.registry import (
@@ -92,7 +94,10 @@ from ...core.games.registry import (
     session_game,
     group_game_enabled,
 )
-from ...core.games.chunithm.recommend import recommend_score_up
+from ...core.games.chunithm.recommend import (
+    SSS_PLUS_SCORE,
+    recommend_score_up,
+)
 
 # b50 双游戏复用（C2，D5/D11）：handler 按发起人会话生效游戏分派
 # （舞萌 B35+B15 ↔ 中二 B30+N20），绝不跨游戏返回；其余查分族暂维持
@@ -101,6 +106,17 @@ b50 = on_command("b50", aliases={"B50"}, block=True)
 # 中二 b50 显式前缀单次执行（D3）：chu/chunithm + b50（无舞萌语义冲突）
 chu_b50_prefix = on_regex(
     at_tolerant(r"^(?:chunithm|chu)\s+[bB]50(?:\s+(.+))?$"), block=True
+)
+# 舞萌前缀穿透（Q76，2026-12-05 补对称；D3 示例「mai minfo」）：priority 1
+# 缺省先于 priority 5 的 combo50/combo 松匹配（冲突分析见 multigame-architecture
+# §4.10——「mai」非两游戏条件词、中二侧别词只有汉字「舞萌」，英文头零冲突）；
+# 只收英文头 + 必带空白（「maimai」曲名等自由关键词不受影响）
+mai_b50_prefix = on_regex(
+    at_tolerant(r"^(?:maimai|mai)\s+[bB]50(?:\s+(.+))?$"), block=True
+)
+mai_minfo_prefix = on_regex(at_tolerant(r"^(?:maimai|mai)\s+minfo\s+(.+)$"), block=True)
+chu_minfo_prefix = on_regex(
+    at_tolerant(r"^(?:chunithm|chu)\s+minfo\s+(.+)$"), block=True
 )
 # 中二态「中二50 / 中二b50」字面语义（Q70 拍板）：舞萌态由 CHU_GATE 静默
 # 让给 combo50（中二类别 best50，D13 红线零破坏），中二态触发中二 b50
@@ -420,6 +436,41 @@ async def _(
     await _chu_b50(session, event, groups[0] or "")
 
 
+@mai_b50_prefix.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    groups: tuple = RegexGroup(),
+):
+    """「mai b50 [水鱼用户名]」任意游戏态单次穿透执行舞萌 b50（Q76）。"""
+    await _mai_b50(session, event, groups[0] or "")
+
+
+@mai_minfo_prefix.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    groups: tuple = RegexGroup(),
+):
+    """「mai minfo <键>」任意游戏态单次穿透执行舞萌单曲成绩卡（Q76）。"""
+    await _mai_minfo(session, event, groups[0])
+
+
+@chu_minfo_prefix.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    groups: tuple = RegexGroup(),
+):
+    """「chu minfo <键>」任意游戏态单次穿透执行中二单曲成绩卡（Q76 对称）。"""
+    if not await group_game_enabled(session, GAME_CHUNITHM):
+        return
+    await _chu_minfo(session, event, groups[0])
+
+
 @chu_50_cmd.handle()
 @handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
 async def _(
@@ -430,17 +481,8 @@ async def _(
     await _chu_b50(session, event, groups[0] or "")
 
 
-@b50.handle()
-@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
-async def _(
-    session: Session = UniSession(),
-    event: Event | None = None,
-    message: Message = CommandArg(),
-):
-    username = message.extract_plain_text().strip()
-    # D11：以发起人的会话生效游戏为准（只读不建行，带参公开代查同样生效）
-    if await session_game(session) == GAME_CHUNITHM:
-        await _chu_b50(session, event, username)
+async def _mai_b50(session: Session, event: "Event | None", username: str) -> None:
+    """舞萌 b50 主体（on_command 与「mai b50」前缀穿透共用，Q76）。"""
     if username:  # 水鱼公开代查：b50 <水鱼用户名>（extract_plain_text 丢弃 at 段，
         # 纯 at 触发下方绑定链；对齐 Hoshino 的参数取法）
         player, bests = await score_service.get_b50_by_username(username)
@@ -471,6 +513,20 @@ async def _(
                 theme=binding.theme or DEFAULT_THEME,
             )
     await UniMessage.image(raw=png).finish(at_sender=True)
+
+
+@b50.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    message: Message = CommandArg(),
+):
+    username = message.extract_plain_text().strip()
+    # D11：以发起人的会话生效游戏为准（只读不建行，带参公开代查同样生效）
+    if await session_game(session) == GAME_CHUNITHM:
+        await _chu_b50(session, event, username)
+    await _mai_b50(session, event, username)
 
 
 @ap50.handle()
@@ -758,16 +814,78 @@ async def _chu_combo_query(
     await UniMessage.image(raw=png).finish(at_sender=True)
 
 
+RISE_PER_SIDE = 5
+"""中二推分双栏每侧行数（render_rise_sections 每栏 5 行版式）。"""
+
+
+RISE_TARGET_MIN = 900_000
+"""推分目标分数下限（低于 S+ 线的档位无加成语义；用法校验用）。"""
+RISE_TARGET_MAX = SSS_PLUS_SCORE
+"""推分目标分数上限（= SSS+ 线；更高的目标等价封顶，直接拒）。"""
+
+
+def _parse_rise_args(text: str):
+    """推分参数解析（Q77② A+B，2026-12-05）：裸标级/裸定数 = 过滤（B）、
+    ≥6 位整数 = 目标分数（A）；至多各一，非法形态返回错误文案（None =
+    无参数）。过滤条件经 parse_chu_combo 数词条（仅收标级/定数两种）。"""
+    from ...core.games.chunithm import combo as chu_combo
+
+    tokens = text.split()
+    cond = None
+    target = None
+    for tok in tokens:
+        if tok.isdigit() and len(tok) >= 6:
+            if target is not None:
+                return None, "目标分数只能给一个"
+            value = int(tok)
+            if not RISE_TARGET_MIN <= value <= RISE_TARGET_MAX:
+                return None, (
+                    f"目标分数应在 {RISE_TARGET_MIN:,}–{RISE_TARGET_MAX:,}"
+                    "（有加成档位的分数线）"
+                )
+            target = value
+            continue
+        parsed = chu_combo.parse_chu_combo(tok, numeric_level=True)
+        if (
+            parsed is None
+            or len(parsed) != 1
+            or parsed[0].ctype
+            not in (
+                chu_combo.ChuCondType.LEVEL,
+                chu_combo.ChuCondType.DS,
+            )
+        ):
+            return None, (
+                f"「{tok}」不是标级/定数过滤（如 13+ / 14.5）或目标分数（如 1005000）"
+            )
+        if cond is not None:
+            return None, "标级/定数过滤只能给一个"
+        cond = parsed[0]
+    return (cond, target), None
+
+
 @chu_recommend_cmd.handle()
 @handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
 async def _(
     session: Session = UniSession(),
     event: Event | None = None,
+    message: Message = CommandArg(),
 ):
-    """中二推分推荐（C3）：全量成绩 × CN 曲库 → 边际增益 top10 出文本图。
+    """中二推分推荐（C3）：全量成绩 × CN 曲库 → 边际增益双栏出图。
 
-    边际 = 推到 SSS+ 的 rating 增益（定数 + 2.15 − 当前 rating）；候选
-    装配在纯库 recommend_score_up，子插件只消费结果（硬规则 1/2）。"""
+    边际 = 推到目标分数线的 rating 增益（定数 + 目标档加成 − 当前 rating，
+    缺省目标 SSS+）；参数（Q77② A+B）：裸标级/裸定数过滤候选（中二推分
+    13+ / 中二推分 14.5）、≥6 位整数目标分数线（中二推分 1005000），可组合
+    （中二推分 13+ 1005000）。候选装配在纯库 recommend_score_up，子插件只
+    消费结果（硬规则 1/2）。"""
+    args, err = _parse_rise_args(message.extract_plain_text().strip())
+    if err:
+        await UniMessage.text(
+            f" {err}\n 用法：中二推分 [标级|定数] [目标分数]"
+            "（如 中二推分 / 中二推分 13+ / 中二推分 14.5 1005000）"
+        ).finish(at_sender=True)
+    assert args is not None  # err 为真必已 finish；无参时 args = (None, None)
+    cond, target = args
     binding, profile = await resolve_query_binding_game(session, event, GAME_CHUNITHM)
     src = source_for(GAME_CHUNITHM, profile.service)
     if not isinstance(src, ChuSourceBase):
@@ -776,46 +894,72 @@ async def _(
         src.chu_scores_all(binding, profile, notify_slow=slow_notice()),
         chu_song_service.ensure_loaded(),
     )
-    items = recommend_score_up(scores, cn_rows_of(catalog))
+    rows = cn_rows_of(catalog)
+    if cond is not None:
+        # 过滤（Q77② B）：条件谓词套在谱面组上（浅拷贝行、只留命中谱面；
+        # chart 谓词按库内两参调用惯例——条件值经默认参绑定，显式传第三
+        # 参会被值绑定型条件误当条件值，见 combo 1060 行）
+        filtered = []
+        for row in rows:
+            predicate = cond.chart  # ChuCond.chart 可空（本条件恒非空）
+            charts = [
+                c
+                for c in row.charts
+                if not c.is_we and predicate is not None and predicate(row, c)
+            ]
+            if charts:
+                filtered.append(replace(row, charts=charts))
+        rows = filtered
+    # 取全量候选、按版本拆栏后每侧各取前 5（先全局截 top10 再拆栏会凑不满
+    # 一侧；舞萌 rise_recommend 的 per_side 口径，2026-12-05 对齐）
+    items = recommend_score_up(
+        scores, rows, top=None, target_score=target or SSS_PLUS_SCORE
+    )
     if not items:
-        await UniMessage.text(
-            " 没有可推分的谱面（SSS+ 及以上无边际，BAS/ADV 无定数不入候选）"
-        ).finish(at_sender=True)
+        target_note = (
+            f"（目标 {target:,}）"
+            if target
+            else "（SSS+ 及以上无边际，BAS/ADV 无定数不入候选）"
+        )
+        await UniMessage.text(f" 没有可推分的谱面{target_note}").finish(at_sender=True)
     # 双栏推荐（舞萌 draw_rise 同构：旧/新版本各 5 行；title.png 栏头）
     from ...core.render.chu import tables as chu_tables_render
     from ...core.render.tools import image_to_bytes
-    from ...core.games.chunithm.combo import CN_CURRENT_VERSION
+    from ...core.games.chunithm.combo import RATE_DISPLAY, CN_CURRENT_VERSION
     from ...core.games.chunithm.enums import rank_of_score
 
     def _rise_item(it) -> dict:
-        from ...core.games.chunithm.combo import RATE_DISPLAY
-
         return {
             "diff_key": it.chart.difficulty.name.lower(),
             "diff_label": it.chart.difficulty.name,
             "song_id": it.row.id,
             "title": it.row.title,
-            "old_ach": f"{it.score / 10000:.2f}%",
+            # 中二成绩惯用分数显示（Q77①，2026-12-05；舞萌达成率%写法不平移）
+            "old_ach": f"{it.score:,}",
             "old_ra": f"{it.rating:.2f}",
-            "new_ach": f"{it.target_score / 10000:.2f}%",
+            "new_ach": f"{it.target_score:,}",
             "new_ra": f"{it.target_rating:.2f}",
             "old_rank": RATE_DISPLAY.get(rank_of_score(it.score), ""),
-            "new_rank": "SSS+",
+            "new_rank": RATE_DISPLAY.get(rank_of_score(it.target_score), "SSS+"),
             "ds": it.ds,
             "gain": it.gain,
         }
 
     old_items = [
         _rise_item(it) for it in items if it.chart.version_cn != CN_CURRENT_VERSION
-    ]
+    ][:RISE_PER_SIDE]
     new_items = [
         _rise_item(it) for it in items if it.chart.version_cn == CN_CURRENT_VERSION
-    ]
+    ][:RISE_PER_SIDE]
+    await chu_assets.ensure_jackets(
+        [
+            (it["song_id"], r.image if (r := catalog.get(it["song_id"])) else None)
+            for it in (*old_items, *new_items)
+        ]
+    )
     png = chu_tables_render.render_rise_sections(
         old_items,
         new_items,
-        footer=f"B30 {len(old_items)} 条 · N20 {len(new_items)} 条 · "
-        f"增益 = 定数 + 2.15 − 当前 rating",
         service=profile.service,
         theme=profile.theme or DEFAULT_CHU_THEME,
     )
@@ -853,10 +997,37 @@ async def _(
     await _chu_combo_query(parsed, binding, profile)
 
 
+async def _mai_minfo(session: Session, event: "Event | None", key: str) -> None:
+    """舞萌 minfo 主体（on_command 与「mai minfo」前缀穿透共用，Q76）。"""
+    binding = await query_binding(session, event)
+    if score_service.view_of(binding.service) == "jp":
+        # 数据源为日服视图（现即 NET）：曲走 JP 视图解析 + NET 成绩链路
+        await _minfo_net(key, binding)
+    entries = await _minfo_entries(key, "cn")
+    if (
+        len(entries) == 1 and entries[0][2] is None and entries[0][0] >= UTAGE_ID_BASE
+    ):  # 单条目宴谱（6 位 diff_id、无主类型偏好）→ 宴成绩卡
+        await _minfo_utage_card(entries[0], binding)
+    if len({s.id for _, s, _ in entries}) > 1:  # 关键词命中多曲：列 id（不查成绩）
+        await _finish_entry_list(entries)
+    prefer = entries[0][2] if len(entries) == 1 else None
+    info = await score_service.get_minfo(
+        entries[0][1], binding, prefer, notify_slow=slow_notice()
+    )
+    if info is None:  # 该谱面类型无成绩（或整曲未游玩）→ 文本提示，不画空卡
+        await UniMessage.text(" 尚未游玩过该曲目").finish(at_sender=True)
+    if len(entries) > 1:  # 双谱曲且玩过：列 id 让用户指定看哪张
+        await _finish_entry_list(entries)
+    song = entries[0][1]
+    await _send_play_card(song, info, binding, prefer)
+
+
 async def _resolve_chu_song(key: str) -> "tuple[ChuSongData, bool]":
     """中二 minfo 曲定位（CN 优先 JP 兜底打标，对齐舞萌 resolve_raw_chart
     口径）：数字 id 直查（8xxx WE 条目 id 经 we_id 归宿主行——「WE 谱归原曲
-    展示」），别名/标题走 CN → JP 两级；多命中列 id 终止。"""
+    展示」）；名称键走 CN 别名 → JP 别名 → CN 标题 → JP 标题四级（对齐舞萌
+    ``entries_for_name(cn_title=True)``，minfo 以曲名为主要输入）；多命中
+    列 id 终止（格式与「是什么歌」同源 core ``chu_entries_list_text``）。"""
     catalog = await chu_song_service.ensure_loaded()
     if key.isdigit():
         hit = await chu_song_service.resolve_id(int(key))
@@ -873,18 +1044,28 @@ async def _resolve_chu_song(key: str) -> "tuple[ChuSongData, bool]":
             None,
         )
         if host is not None:
-            return host, False
+            return host, not host.is_cn
     rows, _ = await chu_song_service.by_alias_detail(key)
     if not rows:
         rows, _ = await chu_song_service.by_alias_detail(key, "jp")
     if not rows:
+        # 曲名兜底（CN 标题 → JP 标题）：别名未收录的曲名此前直接「没有
+        # 找到」，与 docstring 不符——2026-12-05 对齐舞萌 minfo 的曲名定位
+        rows = await chu_song_service.search_title(key)
+    if not rows:
+        rows = await chu_song_service.search_title(key, "jp")
+    if not rows:
         await UniMessage.text(f" 没有找到「{key}」对应的乐曲").finish(at_sender=True)
-    if len(rows) > 1:  # 多命中列 id（对齐舞萌 minfo 歧义形态）
-        lines = "\n".join(f"{r.id}｜{r.title}" for r in rows[:10])
-        await UniMessage.text(f" {lines}\n※ 请使用「minfo <ID>」指定曲目").finish(
-            at_sender=True
+    if len(rows) > 1:  # 多命中列 id（对齐舞萌 minfo 歧义形态，前 10 条）
+        # 日服限定按行的事实属性判定（别名/标题可能来自 JP 视图的 JP-only 曲）
+        text = chu_entries_list_text(
+            rows,
+            [not r.is_cn for r in rows],
+            hint="※ 请使用「minfo <ID>」查询指定曲目",
+            limit=10,
         )
-    return rows[0], False
+        await UniMessage.text(f" {text}").finish(at_sender=True)
+    return rows[0], not rows[0].is_cn
 
 
 async def _chu_minfo(session: Session, event: Event | None, key: str) -> None:
@@ -892,7 +1073,8 @@ async def _chu_minfo(session: Session, event: Event | None, key: str) -> None:
 
     WE 谱归原曲展示（谱面挂宿主行、成绩按 we_id/宿主 id 双键匹配，
     render/chu/score_info 单源）；全部谱面无成绩 → 文本「尚未游玩过该
-    曲目」（对齐舞萌口径，不画空卡）。"""
+    曲目」（对齐舞萌口径，不画空卡）。卡面署名带数据源（service 随
+    profile，品牌名映射在 chu_credit_text 单点）。"""
     binding, profile = await resolve_query_binding_game(session, event, GAME_CHUNITHM)
     src = source_for(GAME_CHUNITHM, profile.service)
     if not isinstance(src, ChuSourceBase):
@@ -903,11 +1085,13 @@ async def _chu_minfo(session: Session, event: Event | None, key: str) -> None:
     if not chu_score_info.has_any_score(pairs):
         await UniMessage.text(" 尚未游玩过该曲目").finish(at_sender=True)
     png = await chu_score_info.song_scores_bytes(
-        row, pairs, theme=profile.theme or DEFAULT_CHU_THEME
+        row, pairs, theme=profile.theme or DEFAULT_CHU_THEME, service=profile.service
     )
     msg = UniMessage()
     if jp:
-        msg += "※ 该歌曲为日服限定\n"
+        # 标注措辞单源 SINGLE_JP_NOTE（勿各持副本）；图前文本紧跟 at 段，
+        # 前导空格口径同各回复文本
+        msg += UniMessage.text(f" {SINGLE_JP_NOTE}\n")
     msg += UniMessage.image(raw=png)
     await msg.finish(at_sender=True)
 
@@ -932,27 +1116,7 @@ async def _(
     if await session_game(session) == GAME_CHUNITHM:
         await _chu_minfo(session, event, key)
         return
-    binding = await query_binding(session, event)
-    if score_service.view_of(binding.service) == "jp":
-        # 数据源为日服视图（现即 NET）：曲走 JP 视图解析 + NET 成绩链路
-        await _minfo_net(key, binding)
-    entries = await _minfo_entries(key, "cn")
-    if (
-        len(entries) == 1 and entries[0][2] is None and entries[0][0] >= UTAGE_ID_BASE
-    ):  # 单条目宴谱（6 位 diff_id、无主类型偏好）→ 宴成绩卡
-        await _minfo_utage_card(entries[0], binding)
-    if len({s.id for _, s, _ in entries}) > 1:  # 关键词命中多曲：列 id（不查成绩）
-        await _finish_entry_list(entries)
-    prefer = entries[0][2] if len(entries) == 1 else None
-    info = await score_service.get_minfo(
-        entries[0][1], binding, prefer, notify_slow=slow_notice()
-    )
-    if info is None:  # 该谱面类型无成绩（或整曲未游玩）→ 文本提示，不画空卡
-        await UniMessage.text(" 尚未游玩过该曲目").finish(at_sender=True)
-    if len(entries) > 1:  # 双谱曲且玩过：列 id 让用户指定看哪张
-        await _finish_entry_list(entries)
-    song = entries[0][1]
-    await _send_play_card(song, info, binding, prefer)
+    await _mai_minfo(session, event, key)
 
 
 @ginfo.handle()
@@ -1008,7 +1172,9 @@ help_registry.declare(
                 "带参数=水鱼公开代查（无需绑定）；@某人 代查以发起人当前游戏为准，"
                 "优先用对方该游戏绑定，对方未绑定时 QQ 平台回退水鱼按 QQ 公开查询。\n"
                 "水鱼公开查询凭据优先级：绑定用户名 > QQ 号。\n"
-                "舞萌数据源为日服 NET 时按日服定数与现行版本组装。"
+                "舞萌数据源为日服 NET 时按日服定数与现行版本组装。\n"
+                "「chu b50」「mai b50」为显式前缀穿透：任意游戏态单次执行对应"
+                "游戏的 b50（不切换当前游戏）。"
             ),
         ),
         CommandSpec(
@@ -1136,12 +1302,52 @@ help_registry.declare(
             matcher=chu_recommend_cmd,
             name="中二推分",
             capability=Capability.SCORES_ALL,
-            brief="推分推荐：定数×分数增量对 rating 的边际 Top10（@某人=代查）",
+            brief="推分推荐：定数×分数增量对 rating 的边际（@某人=代查）",
             detail=(
-                "格式：中二推分（chu推分 同效）\n"
-                "边际 = 推到 SSS+（1,009,000）的 rating 增益（定数 +2.15 封顶"
-                "−当前 rating），按增益降序推荐；\n"
-                "SSS+ 及以上无边际、BAS/ADV 无定数不入候选。"
+                "格式：中二推分 [标级|定数] [目标分数]（chu推分 同效）\n"
+                "边际 = 推到目标分数线的 rating 增益（定数 + 目标档加成 − 当前"
+                "rating），按增益降序推荐；\n"
+                "【参数】（Q77②）裸标级/裸定数过滤候选（如 中二推分 13+ / "
+                "中二推分 14.5）；≥6 位整数为目标分数线（如 中二推分 1005000，"
+                "900000–1009000）；可组合（中二推分 13+ 1005000）；\n"
+                "缺省目标 SSS+（1,009,000）；已达目标线无边际、BAS/ADV 无定数"
+                "不入候选；每侧各取 5 出双栏图。"
+            ),
+            example="中二推分 / 中二推分 13+ / 中二推分 14.5 1005000",
+        ),
+        CommandSpec(
+            matcher=mai_b50_prefix,
+            games=_MULTI_GAMES,
+            name="mai b50",
+            capability=Capability.B50,
+            brief="「mai b50」显式前缀穿透（任意游戏态单次执行舞萌 b50）",
+            detail=(
+                "格式：mai b50 [水鱼用户名]——任意游戏态（含中二态）单次执行"
+                "舞萌 b50，不切换当前游戏；参数与 @代查语义同 b50。"
+                "群关闭中二时中二态用户的「chu b50」静默（D9）。"
+            ),
+        ),
+        CommandSpec(
+            matcher=mai_minfo_prefix,
+            games=_MULTI_GAMES,
+            name="mai minfo",
+            capability=Capability.MINFO,
+            brief="「mai minfo」显式前缀穿透（任意游戏态单次执行舞萌单曲成绩卡）",
+            detail=(
+                "格式：mai minfo <ID|曲名|别名> [@某人]——任意游戏态单次执行"
+                "舞萌 minfo，不切换当前游戏；解析与代查语义同 minfo。"
+            ),
+        ),
+        CommandSpec(
+            matcher=chu_minfo_prefix,
+            games=_CHU_GAMES,
+            name="chu minfo",
+            capability=Capability.MINFO,
+            brief="「chu minfo」显式前缀穿透（任意游戏态单次执行中二单曲成绩卡）",
+            detail=(
+                "格式：chu minfo <ID|曲名|别名> [@某人]——任意游戏态单次执行"
+                "中二 minfo（曲名定位走 CN/JP 别名与标题），不切换当前游戏；"
+                "群关闭中二时静默（D9）。"
             ),
         ),
         CommandSpec(
@@ -1158,7 +1364,9 @@ help_registry.declare(
                 "6 位 id（宴谱 diff_id）出宴谱成绩卡：buddy 双人谱的达成率为\n"
                 "左右两机台合计（上限 202%），评级章按 ÷2 档位（SSS+=201）；\n"
                 "【中二】8xxx WE 条目 id 归原曲展示（WE 谱随宿主出卡）；"
-                "全部谱面无成绩提示「尚未游玩过该曲目」。"
+                "全部谱面无成绩提示「尚未游玩过该曲目」。\n"
+                "「chu minfo」「mai minfo」为显式前缀穿透：任意游戏态单次执行"
+                "对应游戏的单曲成绩卡（不切换当前游戏）。"
             ),
         ),
         CommandSpec(

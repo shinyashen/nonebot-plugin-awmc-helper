@@ -39,6 +39,37 @@ CHU_DIFF_DISPLAY: dict[ChuDifficulty, str] = {
 """中二难度 → 展示名（查歌详情/列表文本单源；WE 谱另行附 kanji+star）。"""
 
 
+def chu_entries_list_text(
+    rows: "list[ChuSongData]",
+    flags: "list[bool]",
+    *,
+    hint: str,
+    limit: "int | None" = None,
+    header: "str | None" = None,
+) -> str:
+    """中二曲目列表文本（「是什么歌」多条目 / 查分 minfo 歧义提示共用格式，
+    对齐舞萌 ``songs.entries_list_text``）。
+
+    关键词命中多曲无法唯一确定时列出 id 让用户指定：``hint`` 为末行完整
+    提示句（各指令自填）；``limit`` 截断条目数（超出时表头注明）；日服限定
+    按 ``flags`` 逐条标注 + 列表级说明（措辞与舞萌同源 ``list_jp_note``）。
+    中二条目 = 曲目（一曲一套谱面，无舞萌 SD/DX 双类型之分），计数单位
+    用「首曲目」。``header`` 可覆写首行（相似标题兜底的前缀形态）。
+    """
+    from .songs import list_jp_note  # 延迟导入：songs 模块带 maimai_py 重依赖
+
+    shown = rows if limit is None else rows[:limit]
+    omitted = "" if len(shown) == len(rows) else f"（以下仅列出前 {len(shown)} 个）"
+    lines = [header or f"找到{len(rows)}首曲目：{omitted}"]
+    lines += [
+        f"{r.id}：{r.title}{'（日服限定）' if f else ''}" for r, f in zip(shown, flags)
+    ]
+    lines.append(hint)
+    if note := list_jp_note([bool(f) for f in flags[: len(shown)]]):
+        lines.append(note)
+    return "\n".join(lines)
+
+
 def is_we_only(row: ChuSongData) -> bool:
     """是否 WE-only 独立行（全部谱面均为 WE；对齐舞萌「纯宴曲」判定）。"""
     return bool(row.charts) and all(c.is_we for c in row.charts)
@@ -307,15 +338,33 @@ class ChunithmSongService:
     async def search_designer(
         self, designer: str, view: str = "cn"
     ) -> "list[ChuSongData]":
-        """谱师查歌（包含式，大小写不敏感；落雪全难度带谱师）。"""
-        kw = designer.lower()
-        return [
-            row
-            for row in await self._view(view)
-            if any(
-                kw in (c.note_designer or "").lower() for c in row.charts if not c.is_we
-            )
-        ]
+        """谱师查歌（等价类包含式，精确命中置前——对齐舞萌 ``by_note_designer``）。
+
+        查询名经 :func:`core.designer.build_needles` 取等价类 needle 集（本名 +
+        假名折叠变体 + 查询别名/別名義图/curated 名义串），任一 needle 整串
+        包含于归一后的 ``note_designer`` 即命中——谱师匹配原语与舞萌谱师查歌、
+        随心配 S-10 单源（2026-12-05 用户定案，此前为裸 lower 子串、无排序）；
+        谱面署名与查询全等（忽略大小写）的曲排前。匹配域 = 非 WE 谱面。
+        """
+        from .designer import match as designer_match
+        from .designer import build_needles
+
+        needles = build_needles(designer)
+        want = designer.lower()
+        exact: "list[ChuSongData]" = []
+        partial: "list[ChuSongData]" = []
+        for row in await self._view(view):
+            names = [
+                (c.note_designer or "").strip()
+                for c in row.charts
+                if not c.is_we and c.note_designer
+            ]
+            if any(designer_match(n, needles) for n in names if n != "-"):
+                # 别名查询（昵称永不出现于署名）恒走包含式，全部落在 partial
+                (exact if any(n.lower() == want for n in names) else partial).append(
+                    row
+                )
+        return exact + partial
 
     async def by_alias_detail(
         self, alias: str, view: str = "cn"
