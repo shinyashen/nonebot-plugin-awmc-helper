@@ -145,37 +145,73 @@ def we_label_of(row: ChuSongData) -> str:
     return f"WORLD'S END  {we.we_kanji} {star}".strip()
 
 
-def score_gains_of(row: "ChuSongData", scores: "list") -> "dict[str, float]":
-    """详情卡 Ra 角标增益表（Q72，2026-12-05 用户定案）：EXP/MAS/ULT 逐谱面
-    「推到 SSS+ 的 Ra 增益」（与推分纯库同口径：ds + 2.15 − 当前 rating，
-    缺 rating 按公式回算）；未游玩 / 已达 SSS+ / 无增益不入表。键 = diff_key
-    （difficulty.name.lower()），消费方 ``chart_info`` 的 Ra/容错表 SSS+ 列
-    右上角角标。"""
-    from ...games.chunithm.enums import ChuDifficulty
-    from ...games.chunithm.recommend import SSS_PLUS_SCORE, chart_rating_of
+_TIER_SCORES: "dict[str, int]" = {
+    # Ra/容错表六档分数线（档位定义线 = 该档加成的下限分数；与
+    # recommend._BONUS_TIERS 阈值同源，加分小标按「打到该分数线」取 Ra 值）
+    "SSSp": 1_009_000,
+    "SSS": 1_007_500,
+    "SSp": 1_005_000,
+    "SS": 1_000_000,
+    "Sp": 990_000,
+    "S": 975_000,
+}
 
-    gains: "dict[str, float]" = {}
+_B30_CAP, _N20_CAP = 30, 20
+"""B30/N20 名单容量（加分小标的「侧满」判据，b50 渲染切片同口径）。"""
+
+
+def score_gains_of(row: "ChuSongData", chu_bests) -> "dict[str, dict[str, float]]":
+    """详情卡 Ra 加分小标表（Q72 v2，2026-12-05 用户定案，对齐舞萌 NB
+    ``new_best_score`` 语义）：EXP/MAS/ULT × 六档分数线，增益 = 打到该
+    分数线后**总 Rating 净增益**（非单曲 Ra 差）——
+
+    - 谱面按登场版本落侧：当前批次（``version_cn == CN_CURRENT_VERSION``）
+      → N20、旧版本 → B30，两侧独立结算（舞萌 b35/b15 分侧同构）；
+    - 该谱面已在侧内 → 该档 Ra − 既有 Ra（打不到既有值 = 无增益）；
+    - 未入侧且**侧未满** → 该档 Ra 全额入账（舞萌 ``↑RA`` 同形）；
+    - 未入侧且侧满 → 该档 Ra − 侧内最低（顶替末位）；
+    - <0.01 不显示（负增益/零增益自然落入）。
+
+    返回 ``{diff_key: {tier_key(=chu_rating_table 键): 增益}}``，消费方
+    ``chart_info`` 在 Ra/容错表对应单元格 Ra 值右上角画 ``↑x.xx``。
+    """
+    from ...games.chunithm.combo import CN_CURRENT_VERSION
+    from ...games.chunithm.enums import ChuDifficulty
+    from ...games.chunithm.recommend import chart_rating_of
+
+    gains: "dict[str, dict[str, float]]" = {}
     for c in row.charts:
-        if c.is_we or c.difficulty is ChuDifficulty.WORLDS_END or c.level_value is None:
+        if (
+            c.is_we
+            or c.version_cn is None
+            or c.level_value is None
+            or c.difficulty
+            not in (ChuDifficulty.EXPERT, ChuDifficulty.MASTER, ChuDifficulty.ULTIMA)
+        ):
             continue
-        s = next(
-            (
-                x
-                for x in scores
-                if x.id == row.id and x.level_index == c.difficulty.value
-            ),
-            None,
-        )
-        if s is None or s.score >= SSS_PLUS_SCORE:
-            continue
-        rating = (
-            s.rating
-            if s.rating is not None
-            else chart_rating_of(c.level_value, s.score)
-        )
-        gain = round(c.level_value + 2.15 - rating, 2)
-        if gain > 0:
-            gains[c.difficulty.name.lower()] = gain
+        # 当前批次谱面只在 N20 侧有意义（新曲分数不占 B30 池），反之亦然
+        side_is_new = c.version_cn == CN_CURRENT_VERSION
+        side = (chu_bests.new_bests if side_is_new else chu_bests.bests)[
+            : (_N20_CAP if side_is_new else _B30_CAP)
+        ]
+        full = len(side) >= (_N20_CAP if side_is_new else _B30_CAP)
+        key = (row.id, c.difficulty.value)
+        old = next((s.rating for s in side if (s.id, s.level_index) == key), None)
+        lowest = min((s.rating or 0.0 for s in side), default=0.0)
+        tier_gains: "dict[str, float]" = {}
+        for tier, tier_score in _TIER_SCORES.items():
+            value = round(chart_rating_of(c.level_value, tier_score), 2)
+            if old is not None:
+                gain = value - old if value >= old else 0.0
+            elif not full:
+                gain = value
+            else:
+                gain = value - lowest
+            gain = round(gain, 2)
+            if gain >= 0.01:
+                tier_gains[tier] = gain
+        if tier_gains:
+            gains[c.difficulty.name.lower()] = tier_gains
     return gains
 
 

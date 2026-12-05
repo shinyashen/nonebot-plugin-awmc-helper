@@ -1484,6 +1484,15 @@ async def chu_env(tmp_path, monkeypatch):
     await chu_song_service.inject(chu_fixtures.make_chu_catalog())
     binding = await binding_mod.binding_service.ensure("OneBot V11", "12345678")
     await binding_mod.binding_service.set_active_game(binding, "chunithm")
+    # 出图对拍用例不含加分小标（Q72 v2）：gains 管线在 QQ 临时水鱼档案下会
+    # 通过 peek（零凭据公开键），这里统一静默保持纯谱面卡断言；带 gains 的
+    # 管线行为另有专测（test_chu_detail_with_score_gains）
+    from nonebot_plugin_awmc_helper.plugins.music_query import chu as mq_chu_mod
+
+    async def _no_gains(_session, _event, _row):
+        return None
+
+    monkeypatch.setattr(mq_chu_mod, "detail_gains", _no_gains)
     yield
     chu_song_service._catalog = None
     chu_song_service._fingerprint = None
@@ -1648,6 +1657,81 @@ async def test_chu_id_query(app: App, chu_env):
     await _assert_chu_detail(
         app, "query_chart", "chu id 2490", jp_row, suffix=SINGLE_JP_NOTE
     )
+
+
+@pytest.mark.asyncio
+@requires_assets
+async def test_chu_detail_with_score_gains(app: App, chu_env, monkeypatch):
+    """详情卡加分小标管线（Q72 v2）：detail_gains 有值 → 卡面绘 `↑x.xx`
+    上标、与纯谱面卡字节不同；与出图对拍用例（fixture 统一静默）互补。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.plugins import music_query
+    from nonebot_plugin_awmc_helper.core.render.chu import adapt
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+    from nonebot_plugin_awmc_helper.core.render.tools import image_to_bytes
+    from nonebot_plugin_awmc_helper.plugins.music_query import chu as mq_chu_mod
+    from nonebot_plugin_awmc_helper.core.render.chu.chart_info import (
+        render_chart_info,
+    )
+
+    gains = {"master": {"SSSp": 0.65, "SSS": 0.5}}
+
+    import chu_fixtures
+
+    async def _fake_gains(_session, _event, _row):
+        return gains
+
+    monkeypatch.setattr(mq_chu_mod, "detail_gains", _fake_gains)
+
+    def _png(with_gains: bool) -> bytes:
+        row = chu_fixtures.make_chu_catalog()[3]
+        d = adapt.detail_dict(
+            row,
+            chu_assets.jacket_image(row.id),
+            chu_assets.version_logo_image(row),
+        )
+        if with_gains:
+            d["score_gains"] = gains
+        return image_to_bytes(render_chart_info(d))
+
+    event = fake_group_message_event_v11(message="中二 id 3")
+    async with app.test_matcher(music_query.query_chart) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
+        )
+        ctx.should_call_send(
+            event,
+            Message(
+                [
+                    MessageSegment.at(12345678),
+                    MessageSegment.image(
+                        f"base64://{base64.b64encode(_png(True)).decode()}"
+                    ),
+                ]
+            ),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_finished()
+    assert _png(True) != _png(False)  # 角标确实改变卡面（防空转桩）
 
 
 @pytest.mark.asyncio

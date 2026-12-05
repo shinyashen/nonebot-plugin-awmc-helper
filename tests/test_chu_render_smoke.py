@@ -21,10 +21,11 @@ def chu_assets_ready():
 
 
 @requires_assets
+@requires_assets
 def test_chu_detail_card_score_gains_badge(chu_assets_ready):
-    """详情卡 Ra 增益角标（Q72，2026-12-05 用户方案）：传入 ``score_gains``
-    时 Ra/容错表 SSS+ 列右上角绘薄荷 `+x.xx` 角标 + 说明条尾注；不传时同
-    区域无薄荷像素（版式零变化）。像素断言锚 = EXPERT 行 SSS+ 单元格右上角。"""
+    """详情卡 Ra 加分小标（Q72 v2，NB `↑N` 形态）：传入 ``score_gains``
+    （{diff: {tier: gain}}）时 Ra/容错表各档位单元格 Ra 数值右上角绘薄荷
+    `↑x.xx` 上标 + 说明条尾注；不传时同区域无薄荷像素（版式零变化）。"""
     import chu_fixtures
 
     from nonebot_plugin_awmc_helper.core.render.chu import kit, adapt
@@ -42,19 +43,91 @@ def test_chu_detail_card_score_gains_badge(chu_assets_ready):
     mint = kit.TEXT_MINT[:3]
 
     def _has_badge(im) -> bool:
-        # EXPERT 行 SSS+ 数值右上角的上标位（ry=964、行中 1002、上标带
-        # y≈977..990，x 随数值宽 305..346）
-        region = im.convert("RGB").crop((295, 968, 349, 996))
+        # EXPERT 行 Ra 表数据带（ry=964，数值带上半 970..1002）
+        region = im.convert("RGB").crop((216, 968, 1014, 1002))
         return any(
             all(abs(px[i] - mint[i]) <= 30 for i in range(3)) for px in region.getdata()
         )
 
     assert not _has_badge(plain)
-    gains = {"expert": 0.65, "master": 0.15, "ultima": 0.2}
-    d["score_gains"] = gains
+    d["score_gains"] = {
+        "expert": {"SSSp": 2.35, "SSS": 2.2, "S": 0.2},
+        "master": {"SSSp": 0.65},
+    }
     badged = render_chart_info(d)
     assert badged.size == plain.size
     assert _has_badge(badged)
+
+
+def test_chu_score_gains_nb_semantics():
+    """加分小标纯库语义（Q72 v2，对齐舞萌 NB new_best_score）：总 Rating
+    净增益、B30/N20 分侧、侧内替换 / 未满全额入账 / 侧满顶替末位、
+    <0.01 隐藏。锚：id3 MASTER 12.5 / ULTIMA 13.7（B30 侧，version 10000）、
+    id2816 MASTER 13.2（N20 侧，当前批次 24000）。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core.render.chu import adapt
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import (
+        ChuBests,
+        ChuScore,
+    )
+
+    catalog = chu_fixtures.make_chu_catalog()
+
+    def _bests(b30, n20=()):
+        return ChuBests(bests=list(b30), selections=[], new_bests=list(n20))
+
+    def _fill():
+        return [
+            ChuScore(id=2000 + i, level_index=3, score=1_000_000, rating=14.25)
+            for i in range(29)
+        ]
+
+    # A) 侧内替换：id3 MASTER 既有 14.00 → SSSp 14.65 / SSS 14.50 有增益、
+    #    SSp 14.00 平（<0.01 隐藏）、SS 及以下倒退隐藏
+    b30 = [ChuScore(id=3, level_index=3, score=1_000_000, rating=14.0), *_fill()]
+    gains = adapt.score_gains_of(catalog[3], _bests(b30))
+    assert gains["master"] == {"SSSp": 0.65, "SSS": 0.5}
+
+    # B) 未入侧且侧满（30 条均为 14.25，id3 MASTER 不在名单）：id3 ULTIMA
+    #    → 各档 − 侧内最低 14.25；S 档 13.70 < 最低 → 隐藏
+    b30_full = [
+        ChuScore(id=2000 + i, level_index=3, score=1_000_000, rating=14.25)
+        for i in range(30)
+    ]
+    gains = adapt.score_gains_of(catalog[3], _bests(b30_full))
+    assert gains["ultima"] == {
+        "SSSp": 1.6,
+        "SSS": 1.45,
+        "SSp": 0.95,
+        "SS": 0.45,
+        "Sp": 0.05,
+    }
+
+    # C) 未入侧且未满（25 条 < 30）→ 该档 Ra 全额入账（舞萌 ↑RA 同形）
+    b30_short = [
+        ChuScore(id=2000 + i, level_index=3, score=1_000_000, rating=14.25)
+        for i in range(25)
+    ]
+    gains = adapt.score_gains_of(catalog[3], _bests(b30_short))
+    assert gains["ultima"]["SSSp"] == 15.85
+    assert gains["ultima"]["S"] == 13.7
+
+    # D) 分侧：id2816 MASTER（当前批次 → N20 侧）；B30 里同键的 15.30 不
+    #    参与（侧别隔离），N20 满（20 条，最低 15.00）→ SSSp 15.35−15.00
+    n20 = [
+        ChuScore(id=5000 + i, level_index=3, score=1_000_000, rating=15.0)
+        for i in range(20)
+    ]
+    b30_wrong = [
+        ChuScore(id=2000 + i, level_index=3, score=1_000_000, rating=10.0)
+        for i in range(29)
+    ]
+    b30_wrong.append(ChuScore(id=2816, level_index=3, score=1_000_000, rating=15.3))
+    gains = adapt.score_gains_of(catalog[2816], _bests(b30_wrong, n20))
+    # SSSp 15.35 / SSS 15.20 高于最低 → 有增益；SSp 及以下低于既有最低 →
+    # 倒退不入表
+    assert gains["master"] == {"SSSp": 0.35, "SSS": 0.2}
 
 
 @requires_assets

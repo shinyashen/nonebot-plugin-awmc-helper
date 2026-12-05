@@ -506,35 +506,31 @@ def build_chart_info_v3(
         # AJC OP 只依赖定数，照常渲染
         tot = (ch.get("notes") or {}).get("total") or 0
         rt = chu_rating_table(float(ch["const"]))
-        # 个人增益角标（Q72，2026-12-05 用户方案）：已游玩且未达 SSS+ 的行，
-        # 在 SSS+ 列（推分目标列）Ra 数值的右上角做薄荷上标 `+x.xx`（增益
-        # 语义与推分宽卡新值同色）——x 随数值实际宽度紧跟其后（超列宽时右
-        # 对齐收口），y 取数值顶部的上标位；整元素严格在行内，不触表头顶带、
-        # 不碰容错小字行。未绑定/未游玩/已 MAX 无角标，版式零变化。
-        _gain = (song.get("score_gains") or {}).get(dk.lower())
-        if _gain is not None:
-            _ss_cx = (bot_cols[0][1] + bot_cols[0][2]) / 2
-            _badge = f"+{_gain:.2f}"
-            _bx = _ss_cx + f_num(19).getlength(f"{rt['SSSp']:.2f}") / 2 + 3
-            _bw = f_num(12).getlength(_badge)
-            _gx1 = bot_cols[0][2]
-            if _bx + _bw > _gx1 - 3:  # 稳妥收口：不越列右缘
-                _bx = _gx1 - 3 - _bw
-            draw_ss_text(
-                im, (_bx, row_cy - 16), _badge, f_num, 12, TEXT_MINT, anchor="ls"
-            )
-
         for ci, (tkey, max_loss) in enumerate(tier_specs):
             x0, x1, col = bot_cols[ci][1], bot_cols[ci][2], bot_cols[ci][3]
             cx = (x0 + x1) / 2.0
             ra_col = (*col, 255) if ci == 0 else DARK_TEXT
             tol_s = format_chu_tolerance(tot, max_loss)
-            kit._paste_ink_centered(
-                im, (cx, row_cy - 7.0), f"{rt[tkey]:.2f}", f_num, 19, ra_col
-            )
+            ra_str = f"{rt[tkey]:.2f}"
+            kit._paste_ink_centered(im, (cx, row_cy - 7.0), ra_str, f_num, 19, ra_col)
             kit._paste_ink_centered(
                 im, (cx, row_cy + 13.0), tol_s, f_main, 12, GRAY_TEXT
             )
+            # 加分小标（Q72 v2，2026-12-05 用户定案，对齐舞萌 NB `↑N`）：
+            # 打到该档分数线后的总 Rating 净增益（adapt.score_gains_of 单
+            # 源，B30/N20 分侧）——薄荷上标 `↑x.xx` 贴 Ra 数值右上角，x 随
+            # 数值宽度（超列宽右对齐收口）、y 取上标位，严格在行内；
+            # <0.01 / 负增益在 adapt 侧已滤，无键即无标，版式零变化
+            _gain = (song.get("score_gains") or {}).get(dk.lower(), {}).get(tkey)
+            if _gain is not None:
+                _badge = f"↑{_gain:.2f}"
+                _bx = cx + f_num(19).getlength(ra_str) / 2 + 2
+                _bw = f_num(11).getlength(_badge)
+                if _bx + _bw > x1 - 2:
+                    _bx = x1 - 2 - _bw
+                draw_ss_text(
+                    im, (_bx, row_cy - 15), _badge, f_num, 11, TEXT_MINT, anchor="ls"
+                )
 
         # 第 7 列 AJC OP：干净单值，墨迹严格居中于列中心与行正中
         x0, x1, col = bot_cols[6][1], bot_cols[6][2], bot_cols[6][3]
@@ -552,7 +548,7 @@ def build_chart_info_v3(
         "   ·   容错以「a绿 + b小J」表示（不足 1 绿仅显 J）"
     )
     if song.get("score_gains"):
-        note_str += "   ·   SSS+ 右上角 +x.xx = 推到 SSS+（1,009,000）的 Ra 增益"
+        note_str += "   ·   ↑x.xx = 达线后总 Rating 净增益（分侧）"
     kit._paste_ink_centered(
         im,
         (600, note_y + (by1 - note_y) / 2.0),

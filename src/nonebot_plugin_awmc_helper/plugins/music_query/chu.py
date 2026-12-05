@@ -56,7 +56,9 @@ def reply_text(text: str) -> UniMessage:
     return UniMessage.text(f" {text}")
 
 
-async def detail_gains(session, event, row: "ChuSongData") -> "dict[str, float] | None":
+async def detail_gains(
+    session, event, row: "ChuSongData"
+) -> "dict[str, dict[str, float]] | None":
     """详情卡 Ra 增益角标的数据侧（Q72，2026-12-05）：只读解析绑定（不建行
     不门禁），有中二查询凭据时 best-effort 拉全量成绩 → adapt 增益表；
     未绑定 / 数据源不支持 / 成绩链路失败一律 None（卡面版式零变化）。"""
@@ -66,17 +68,19 @@ async def detail_gains(session, event, row: "ChuSongData") -> "dict[str, float] 
     binding, profile = await peek_query_binding_game(session, event, GAME_CHUNITHM)
     if binding is None or profile is None:
         return None
-    from ...core.score import UserScoreError
     from ...core.sources import ChuSourceBase, source_for
 
     src = source_for(GAME_CHUNITHM, profile.service)
     if not isinstance(src, ChuSourceBase):
         return None
     try:
-        scores = await src.chu_scores_all(binding, profile)
-    except UserScoreError:
+        # 总 Rating 净增益模拟需要 B30/N20 侧列表 → 拉 b50（与 scores_all
+        # 同端点量级；可选增强路径——任何失败（凭据/网络/解析）一律静默
+        # 丢角标，绝不影响详情卡主输出）
+        result = await src.chu_b50(binding, profile)
+    except Exception:  # noqa: BLE001——best-effort，见上
         return None
-    return adapt.score_gains_of(row, scores)
+    return adapt.score_gains_of(row, result.bests)
 
 
 async def _prefetch_jackets(rows: "list[ChuSongData]") -> None:
@@ -97,7 +101,7 @@ async def _finish_detail(
     header: str = "",
     hint: str = "",
     jp_before: bool = False,
-    gains: "dict[str, float] | None" = None,
+    gains: "dict[str, dict[str, float]] | None" = None,
 ) -> None:
     """单结果出详情卡（对齐舞萌单结果分支）。
 
