@@ -1550,6 +1550,7 @@ async def _assert_chu_detail(
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_chu_search_title_detail(app: App, chu_env):
     """中二态「中二查歌 <标题>」→ mint 谱面详情卡出图（C4 定稿版式）。"""
     from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
@@ -1560,6 +1561,7 @@ async def test_chu_search_title_detail(app: App, chu_env):
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_chu_search_jp_fallback_single(app: App, chu_env):
     """CN 视图 miss → JP 视图兜底 +「日服限定」标注在**图前**且紧跟 at 留
     一个空格（对齐舞萌 ``_render_jp_result`` 单曲：``_reply(标注).image()``；
@@ -1587,6 +1589,7 @@ async def test_chu_search_we_only_excluded(app: App, chu_env):
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_chu_prefix_penetrates_from_maimai(app: App, songs, chu_env):
     """舞萌态「chu 查歌」显式前缀穿透（D3）：chu_env 提供的中二库被命中。"""
     from mocks import sample_songs, seed_service
@@ -1606,6 +1609,7 @@ async def test_chu_prefix_penetrates_from_maimai(app: App, songs, chu_env):
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_mai_prefix_penetrates_from_chu(app: App, songs, chu_env):
     """中二态「mai 查歌」显式前缀穿透（D3）：按舞萌执行出舞萌数据。"""
     from mocks import sample_songs, seed_service
@@ -1629,6 +1633,7 @@ async def test_mai_prefix_penetrates_from_chu(app: App, songs, chu_env):
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_chu_id_query(app: App, chu_env):
     """「中二 id 3」→ CN 详情卡；「chu id 2490」→ JP-only 标注详情卡。"""
     from nonebot_plugin_awmc_helper.core.songs import SINGLE_JP_NOTE
@@ -1646,6 +1651,7 @@ async def test_chu_id_query(app: App, chu_env):
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_chu_what_song_alias(app: App, chu_env):
     """中二态「bbkkbkk是什么歌」：别名单结果出详情卡 +「您要找的是不是
     这首？」（对齐舞萌 ``song_lookup_reply`` 单条目形态）。"""
@@ -1693,6 +1699,7 @@ def _chu_list_png(rows, *, page: int = 1):
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_chu_search_list_image(app: App, chu_env):
     """查歌 >5 首命中出列表图（C7 曲卡双列，对齐舞萌 >5 列表图分支）；
     单页结果无翻页提示、页脚按全量曲数计。"""
@@ -1706,6 +1713,7 @@ async def test_chu_search_list_image(app: App, chu_env):
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_chu_search_list_paging(app: App, chu_env, monkeypatch):
     """多页列表翻页：页脚「第 n/N 页 · 共 X 首」按**全量**曲数计算、曲卡为
     第 n 页切片、图后翻页提示指向下一页（对齐舞萌 ``_render_result`` 列表
@@ -1765,6 +1773,7 @@ async def test_chu_search_list_paging(app: App, chu_env, monkeypatch):
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_chu_what_song_jp_single_note_before_image(app: App, chu_env):
     """是什么歌命中单首日服限定曲：标注在**图前**且紧跟 at 留一个空格
     （对齐舞萌 ``song_lookup_reply``：``_reply(标注).image()`` 形态），
@@ -1884,6 +1893,7 @@ async def test_chu_what_song_multi_text(app: App, chu_env):
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_chu_what_song_numeric_hint(app: App, chu_env):
     """是什么歌数字入口：详情卡 +「您要找的是不是这首？」（对齐舞萌
     search_alias_song 数字分支）。"""
