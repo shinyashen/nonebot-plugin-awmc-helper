@@ -43,18 +43,55 @@ def test_counts_match_mizukibo_snapshot(simai):
 
 
 def test_counts_dx_five_columns(simai):
-    """DX 5 列 = tap/hold/slide/touch/break（ラグトレイン MASTER）。"""
+    """DX 5 列 = tap/hold/slide/touch/break（ラグトレイン MASTER，水鱼官方值）。"""
     song = simai.parse_simai(_load("11355"))
     c = song.difficulties[5].counts()
-    # tap 552 = 水鱼 551 + 1（无星链头 tap 的边缘方言残差，见笔记 §2）
+    # tap 551 含非破坏滑键星头、不含破坏滑头（2026-12-04 全库对拍修订口径）
     assert [c["tap"], c["hold"], c["slide"], c["touch"], c["break"]] == [
-        552,
+        551,
         84,
         96,
         30,
         11,
     ]
     assert not song.difficulties[5].warnings
+
+
+def test_break_slide_head_folds_into_slide(simai):
+    """破坏滑键头官方折进滑键本体：tap/break 列都不重复计（全库对拍口径）。
+
+    非破坏滑键头仍计 tap 列（官方把星星头算 tap）；b 滑头 ring 保留
+    is_break=True 供渲染，但物量归滑键 token。
+    """
+    text = "&bpm=120\n&inote_5=\n(120){4}5b>1[4:1],6,7,\n"
+    diff = simai.parse_simai(text).difficulties[5]
+    c = diff.counts()
+    assert [c["tap"], c["hold"], c["slide"], c["touch"], c["break"]] == [2, 0, 1, 0, 1]
+    # 头环 note 存在且带 break 样式（渲染用），并标记 slide_head
+    head = next(
+        n for n in diff.notes if isinstance(n, simai.SimaiTap) and n.is_slide_head
+    )
+    assert head.is_break
+    assert head.position == 4  # 内部 0 基位（= 按钮 5，滑键起点）
+    # 对照：非破坏滑键头计入 tap 列
+    diff2 = simai.parse_simai(text.replace("5b>1", "5>1")).difficulties[5]
+    assert diff2.counts()["tap"] == 3
+    assert diff2.counts()["break"] == 0
+
+
+def test_seconds_duration_dialect(simai):
+    """落雪绝对秒时长方言 ``[#秒]`` / ``[值##秒]``（此前整步跳过）。"""
+    song = simai.parse_simai(
+        "&bpm=120\n&inote_2=\n(120){4}8h[#0.5],1,1,1,\n&inote_3=\n(120){4}2-7[0.283##1.4151],1,1,1,\n"
+    )
+    hold = next(n for n in song.difficulties[2].notes if isinstance(n, simai.SimaiHold))
+    assert hold.duration == pytest.approx(0.5, abs=0.01)
+    slide = next(
+        n for n in song.difficulties[3].notes if isinstance(n, simai.SimaiSlide)
+    )
+    assert slide.duration == pytest.approx(1.4151, abs=0.01)
+    assert not song.difficulties[2].warnings
+    assert not song.difficulties[3].warnings
 
 
 def test_counts_utage(simai):

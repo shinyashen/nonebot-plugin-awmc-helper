@@ -17,6 +17,7 @@ MIT），本模块负责：
 """
 
 import re
+from fractions import Fraction
 from dataclasses import field, dataclass
 
 from ._vendor.maiconverter_simai import parse_fragment
@@ -38,6 +39,16 @@ _SLIDE_DELAY_MEASURE = 0.25
 # 反引号伪 each 的步内偏移（上游口径：≈ma2 384 分辨率 1 tick）
 _BACKTICK_OFFSET = 0.0027
 
+# 落雪方言绝对秒时长：``[#秒]`` / ``[值##秒]``（末值为秒；首值来源不明，
+# 落雪渲染器同样不消费，忽略）
+_SEC_LEN_RE = re.compile(r"\[(?:[0-9.]+##)?#?([0-9.]+)\]")
+
+
+def _sec_ratio_token(seconds: float, bpm: float) -> str:
+    """秒时长 → 标准 ``[X:Y]`` 整数比 token（Y/X 小节，分数近似到 1/4096 小节）。"""
+    frac = Fraction(seconds * bpm / 240).limit_denominator(4096)
+    return f"[{frac.denominator}:{frac.numerator}]"
+
 
 @dataclass
 class SimaiTap:
@@ -49,6 +60,7 @@ class SimaiTap:
     is_ex: bool = False
     is_each: bool = False
     visual_only: bool = False  # $ / ? / !（无判定）
+    is_slide_head: bool = False  # 滑键头补 tap（非独立 note，判定归滑键）
 
 
 @dataclass
@@ -79,6 +91,7 @@ class SimaiSlide:
     is_ex: bool = False
     is_each: bool = False
     tapless: bool = False  # 头部不出 tap
+    is_chain_continuation: bool = False  # 连接滑 token 的后续段（物量按 token 折算）
 
 
 @dataclass
@@ -119,29 +132,36 @@ class SimaiDifficulty:
         return end
 
     def counts(self) -> dict[str, int]:
-        """物量计数（对拍水鱼物量口径）：
+        """物量计数（对拍水鱼/落雪官方 dump 口径，全库对拍 2026-12-04）：
 
-        - tap 列 = 非破坏 tap（含滑键头补 tap，含 ``$`` 无判定）；
-        - hold/slide/touch 列 = 全量（slide 按段计）；
-        - break 列 = 全部带 ``b`` 标记的 note（滑键按 token 计 1 次）。
+        - tap 列 = 非破坏 tap（含**非破坏**滑键头补 tap，含 ``$`` 无判定）；
+          破坏滑键的头官方折进滑键本体，不计 tap；
+        - hold/slide/touch 列 = 全量（slide **按段计**——全库判别实验
+          867:102 压倒性支持段口径，连接滑链每段独立计）；
+        - break 列 = 带 ``b`` 标记的 note（滑键每段自带 b 各计 1 次，
+          b 滑头不重复计）。
         """
         result = {"tap": 0, "hold": 0, "slide": 0, "touch": 0, "break": 0}
         for n in self.notes:
             if isinstance(n, SimaiTap):
                 if not n.is_break:
                     result["tap"] += 1
+                elif not n.is_slide_head:
+                    result["break"] += 1
             elif isinstance(n, SimaiHold):
                 result["hold"] += 1
+                if n.is_break:
+                    result["break"] += 1
             elif isinstance(n, SimaiSlide):
                 result["slide"] += 1
+                if n.is_break:
+                    result["break"] += 1
             elif isinstance(n, SimaiTouch):
                 # touch 长条归 hold 列（水鱼物量口径），touch 列只计 touch 点
                 if n.duration:
                     result["hold"] += 1
                 else:
                     result["touch"] += 1
-            if getattr(n, "is_break", False):
-                result["break"] += 1
         return result
 
 
@@ -239,8 +259,23 @@ def _parse_body(body: str, suffix: int, base_bpm: float) -> SimaiDifficulty:
             step = step[: m.start()] + step[m.end() :]
         step = step.strip()
 
+        # 落雪方言：绝对秒时长（落雪渲染器同口径，durationMs = 值×1000，
+        # 见 lxns-renderer/chart-canvas.pretty.js）——``[#秒]`` 单值 /
+        # ``[值##秒]`` 双值（首值为 departed 附加参数，物量/时长不消费，
+        # 忽略）。秒 → 小节比换算（语法只收整数比，用分数近似）。
+        if "[#" in step or "##" in step:
+            step = _SEC_LEN_RE.sub(
+                lambda m: _sec_ratio_token(float(m.group(1)), bpm), step
+            )
+
         try:
-            events = parse_fragment(_normalize_chain(step))
+            # 按 / 拆并发组逐组解析：同组内的连续滑键段 = 一条连接滑 token
+            # （官方物量按 token 计 1 次 slide/break，头 tap 只出一次）
+            group_events = [
+                parse_fragment(_normalize_chain(g))
+                for g in (p.strip() for p in step.split("/"))
+                if g
+            ]
         except Exception as e:  # 语法错误 / 未知 token：跳步记 warning
             diff.warnings.append(
                 f"后缀 {suffix} @ {measure:.4f} 小节：{step!r}（{type(e).__name__}）"
@@ -251,116 +286,127 @@ def _parse_body(body: str, suffix: int, base_bpm: float) -> SimaiDifficulty:
         head_positions: set[int] = set()  # 本步已出 tap 的位（滑键头去重）
         offset = 0.0
         raw_notes: list[_RawNote] = []
-        for event in events:
-            etype = event["type"]
-            if etype == "bpm":
-                new_bpm = event["value"]
-                if new_bpm != bpm:
-                    bpm_events.append((measure, new_bpm))
-                    bpm = new_bpm
-                continue
-            if etype == "divisor":
-                divisor = int(event["value"])
-                continue
+        for events in group_events:
+            # 组内滑键段编组：首段出 tap（连接滑 token 只有一个头环），
+            # 余段标记为链后续段（tapless；物量仍按段计）
+            slide_seen = False
+            for event in events:
+                etype = event["type"]
+                if etype == "bpm":
+                    new_bpm = event["value"]
+                    if new_bpm != bpm:
+                        bpm_events.append((measure, new_bpm))
+                        bpm = new_bpm
+                    continue
+                if etype == "divisor":
+                    divisor = int(event["value"])
+                    continue
 
-            modifier = event.get("modifier", "")
-            visual = any(c in modifier for c in "?!$")
-            is_break = "b" in modifier
-            is_ex = "x" in modifier
-            at = measure + offset
-            offset = offset + _BACKTICK_OFFSET if "`" in modifier else 0.0
+                modifier = event.get("modifier", "")
+                visual = any(c in modifier for c in "?!$")
+                is_break = "b" in modifier
+                is_ex = "x" in modifier
+                at = measure + offset
+                offset = offset + _BACKTICK_OFFSET if "`" in modifier else 0.0
 
-            if etype == "tap":
-                raw_notes.append(
-                    _RawNote(
-                        "tap",
-                        at,
-                        data={
-                            "position": event["button"],
-                            "is_break": is_break,
-                            "is_ex": is_ex,
-                            "visual_only": visual,
-                        },
-                    )
-                )
-                head_positions.add(event["button"])
-            elif etype == "hold":
-                raw_notes.append(
-                    _RawNote(
-                        "hold",
-                        at,
-                        duration=event["duration"] or 0.0,
-                        data={
-                            "position": event["button"],
-                            "is_break": is_break,
-                            "is_ex": is_ex,
-                            "visual_only": visual,
-                        },
-                    )
-                )
-                head_positions.add(event["button"])
-            elif etype == "slide":
-                is_chain = "*" in modifier
-                # 链段不出头 tap（水鱼物量口径：仅首段/独立滑出 tap）
-                tapless = visual or is_chain or event["start_button"] in head_positions
-                raw_notes.append(
-                    _RawNote(
-                        "slide",
-                        at,
-                        duration=event["duration"] or 0.0,
-                        data={
-                            "start_pos": event["start_button"],
-                            "end_pos": event["end_button"],
-                            "shape": event["pattern"],
-                            "reflect_pos": event["reflect_position"],
-                            "is_break": is_break,
-                            "is_ex": is_ex,
-                            "tapless": tapless,
-                            "equivalent_bpm": event["equivalent_bpm"],
-                        },
-                    )
-                )
-                if not tapless:
-                    # 头 tap 不继承 break（水鱼物量口径：b 标记按 token 计 1 次，
-                    # 滑键本的破坏不计在头部 tap 上）
+                if etype == "tap":
                     raw_notes.append(
                         _RawNote(
                             "tap",
                             at,
                             data={
-                                "position": event["start_button"],
-                                "is_break": False,
+                                "position": event["button"],
+                                "is_break": is_break,
                                 "is_ex": is_ex,
-                                "visual_only": False,
+                                "visual_only": visual,
                             },
                         )
                     )
-                    head_positions.add(event["start_button"])
-            elif etype == "touch_tap":
-                raw_notes.append(
-                    _RawNote(
-                        "touch",
-                        at,
-                        data={
-                            "sensor": event["region"],
-                            "position": event["location"],
-                            "fire": "f" in modifier,
-                        },
+                    head_positions.add(event["button"])
+                elif etype == "hold":
+                    raw_notes.append(
+                        _RawNote(
+                            "hold",
+                            at,
+                            duration=event["duration"] or 0.0,
+                            data={
+                                "position": event["button"],
+                                "is_break": is_break,
+                                "is_ex": is_ex,
+                                "visual_only": visual,
+                            },
+                        )
                     )
-                )
-            elif etype == "touch_hold":
-                raw_notes.append(
-                    _RawNote(
-                        "touch",
-                        at,
-                        duration=event["duration"] or 0.0,
-                        data={
-                            "sensor": event["region"],
-                            "position": event["location"],
-                            "fire": "f" in modifier,
-                        },
+                    head_positions.add(event["button"])
+                elif etype == "slide":
+                    is_continuation = slide_seen
+                    slide_seen = True
+                    # 链段不出头 tap（连接滑 token 只有一个头环，判定归滑键）
+                    tapless = (
+                        visual
+                        or is_continuation
+                        or event["start_button"] in head_positions
                     )
-                )
+                    raw_notes.append(
+                        _RawNote(
+                            "slide",
+                            at,
+                            duration=event["duration"] or 0.0,
+                            data={
+                                "start_pos": event["start_button"],
+                                "end_pos": event["end_button"],
+                                "shape": event["pattern"],
+                                "reflect_pos": event["reflect_position"],
+                                "is_break": is_break,
+                                "is_ex": is_ex,
+                                "tapless": tapless,
+                                "equivalent_bpm": event["equivalent_bpm"],
+                                "is_chain_continuation": is_continuation,
+                            },
+                        )
+                    )
+                    if not tapless:
+                        # 头 tap 继承滑键的 b 标记（游戏内头环同色）；物量口径
+                        # （counts()）：b 滑头折进滑键本体，tap/break 列都不重复计
+                        raw_notes.append(
+                            _RawNote(
+                                "tap",
+                                at,
+                                data={
+                                    "position": event["start_button"],
+                                    "is_break": is_break,
+                                    "is_ex": is_ex,
+                                    "visual_only": False,
+                                    "is_slide_head": True,
+                                },
+                            )
+                        )
+                        head_positions.add(event["start_button"])
+                elif etype == "touch_tap":
+                    raw_notes.append(
+                        _RawNote(
+                            "touch",
+                            at,
+                            data={
+                                "sensor": event["region"],
+                                "position": event["location"],
+                                "fire": "f" in modifier,
+                            },
+                        )
+                    )
+                elif etype == "touch_hold":
+                    raw_notes.append(
+                        _RawNote(
+                            "touch",
+                            at,
+                            duration=event["duration"] or 0.0,
+                            data={
+                                "sensor": event["region"],
+                                "position": event["location"],
+                                "fire": "f" in modifier,
+                            },
+                        )
+                    )
 
         # each 判定：同步非 touch note 数 ≥2（滑键头补 tap 参与计数）
         non_touch = [r for r in raw_notes if r.kind != "touch"]
@@ -392,6 +438,7 @@ def _build_note(raw: _RawNote, bpm: float) -> list[SimaiNote]:
                 is_ex=d["is_ex"],
                 is_each=d["is_each"],
                 visual_only=d["visual_only"],
+                is_slide_head=d.get("is_slide_head", False),
             )
         ]
     if raw.kind == "hold":
@@ -423,6 +470,7 @@ def _build_note(raw: _RawNote, bpm: float) -> list[SimaiNote]:
                 is_ex=d["is_ex"],
                 is_each=d["is_each"],
                 tapless=d["tapless"],
+                is_chain_continuation=d.get("is_chain_continuation", False),
             )
         ]
         return notes
