@@ -25,14 +25,15 @@ MOANT_ROUTE = "https://dw.moant.cn:34225/api/chartFile"
 SIMAIHUB_DL = "https://simaihub.dev/api/chart/{id}/download"
 
 
-def _simaihub_zip_mock(m, *, song_id: int, maidata: str):
-    """SimaiHub 第三级兜底 mock：下载 API → CDN zip（内存构造）。"""
+def _simaihub_zip_mock(m, *, song_id: int, maidata: str, audio: bytes = b"zip-audio"):
+    """SimaiHub 第三级兜底 mock：下载 API → CDN zip（内存构造，含 track.mp3）。"""
     import io
     import zipfile
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("maidata.txt", maidata)
+        zf.writestr("track.mp3", audio)
     m.post(SIMAIHUB_DL.format(id=song_id)).respond(
         json={"base_url": f"https://storage-cdn.simaihub.dev/{song_id}/base.zip"}
     )
@@ -510,11 +511,16 @@ async def test_build_preview_moant_fallback_hit(
         moant_hit = m.get(
             MOANT_ROUTE, params={"musicId": "199", "file": "maidata.txt"}
         ).respond(text=(SNAPSHOTS / "199.txt").read_text())
-        m.get(f"{BASE}/maimai/music/199.mp3").respond(content=b"fake-audio")
+        # 随源音频：moant 文本命中后顺带取 track.mp3，渲染不再取落雪音频
+        moant_audio = m.get(
+            MOANT_ROUTE, params={"musicId": "199", "file": "track.mp3"}
+        ).respond(content=b"fake-audio")
         result = await build_preview(entry, 3)
 
     assert lxns_404.called
     assert moant_hit.called
+    assert moant_audio.called
+    assert fake_render[0]["has_audio"]  # 兜底音频直供渲染，不取落雪
     assert result.path.exists()
     assert result.path.parent == cache_dir
     assert result.label  # 难度标签照常构造
@@ -600,12 +606,12 @@ async def test_build_preview_simaihub_last_resort_hit(
         m.get(url__regex=rf"^{BASE}/maimai/chart/\d+\.txt").respond(status_code=404)
         m.get(MOANT_ROUTE).respond(status_code=404)
         _simaihub_zip_mock(m, song_id=199, maidata=(SNAPSHOTS / "199.txt").read_text())
-        m.get(f"{BASE}/maimai/music/199.mp3").respond(content=b"fake-audio")
         result = await build_preview(entry, 3)
 
     assert result.path.exists()
     assert fake_render
     assert fake_render[0]["chart"].difficulty == 5  # 后缀 _5 = Master
+    assert fake_render[0]["has_audio"]  # zip 内音频直供渲染，不取落雪
 
 
 @pytest.mark.asyncio

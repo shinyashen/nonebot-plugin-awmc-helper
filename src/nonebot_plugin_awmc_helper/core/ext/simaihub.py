@@ -20,7 +20,7 @@ dxdata+gamerch 双证官方值）；存量修订曲继承社区文件血统的�
 import io
 import zipfile
 
-from . import ExtError, ext_request
+from . import ExtError, FallbackChartBundle, ext_request
 from ...constants import official_chart_id_candidates
 
 SIMAIHUB_BASE = "https://simaihub.dev"
@@ -31,31 +31,29 @@ _UA = (
 )
 
 
-async def fetch_chart_text(root_id: int, *, dx: bool) -> tuple[str, int] | None:
-    """按根 id 拉取 simai 谱面文本，返回 (文本, 命中的官方 id)。
+async def fetch_chart_text(root_id: int, *, dx: bool) -> FallbackChartBundle | None:
+    """按根 id 拉取 simai 谱面文本（含随源音频），命中返回 bundle。
 
     候选 id 与落雪/moant 同构（官方 id 命名空间零转换）；双探均无谱面返回
     None（调用方维持落雪的 ChartNotAvailableError 语义）。
     """
     primary, fallback = official_chart_id_candidates(root_id, dx=dx)
-    text = await _fetch_chart_file(primary)
-    if text is not None:
-        return text, primary
-    text = await _fetch_chart_file(fallback)
-    if text is not None:
-        return text, fallback
-    return None
+    bundle = await _fetch_chart_file(primary)
+    if bundle is not None:
+        return bundle
+    return await _fetch_chart_file(fallback)
 
 
-async def fetch_chart_text_by_id(official_id: int) -> str | None:
+async def fetch_chart_text_by_id(official_id: int) -> FallbackChartBundle | None:
     """按官方谱面 id 直接拉取（宴谱 diff_id 同构路径）。"""
     return await _fetch_chart_file(official_id)
 
 
-async def _fetch_chart_file(official_id: int) -> str | None:
-    """取单谱面：下载 API 换 CDN 直链 → zip 内存解包出 maidata。
+async def _fetch_chart_file(official_id: int) -> FallbackChartBundle | None:
+    """取单谱面：下载 API 换 CDN 直链 → zip 内存解包出 maidata + track.mp3。
 
     404/响应异常/zip 内无 maidata 返回 None；其余 HTTP 错误抛 ExtError。
+    zip 缺音频（audio 恒可缺）不影响命中。
     """
     resp = await ext_request(
         "POST",
@@ -89,12 +87,17 @@ async def _fetch_chart_file(official_id: int) -> str | None:
         raise ExtError(f"SimaiHub 兜底谱面包拉取失败（HTTP {zip_resp.status_code}）")
     try:
         with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as zf:
+            names = set(zf.namelist())
+            if "maidata.txt" not in names:
+                # 缺 maidata 按无谱面处理（最后一级不新增错误面，与 moant
+                # 占位响应同款语义）
+                return None
             text = zf.read("maidata.txt").decode("utf-8", errors="replace")
-    except (zipfile.BadZipFile, KeyError):
-        # 坏包/缺 maidata 按无谱面处理（最后一级不新增错误面，与 moant
-        # 占位响应同款语义）
+            # 音频恒可缺：缺 track.mp3 不影响命中
+            audio = zf.read("track.mp3") if "track.mp3" in names else None
+    except zipfile.BadZipFile:
         return None
     # 与 moant 同款防御：必须含谱面正文键才算有效
     if "&inote_" not in text:
         return None
-    return text
+    return FallbackChartBundle(text, official_id, audio)

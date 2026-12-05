@@ -23,6 +23,7 @@ import json
 import base64
 import asyncio
 from typing import Any
+from dataclasses import dataclass
 from collections.abc import Callable, Awaitable
 
 import httpx
@@ -37,6 +38,20 @@ _RETRY_BACKOFF = 0.5
 
 class ExtError(Exception):
     """外部接口业务错误（message 面向用户可读）。"""
+
+
+@dataclass
+class FallbackChartBundle:
+    """谱面兜底源的取谱结果：谱面文本 + 命中官方 id + 随源音频（可缺）。
+
+    兜底源（moant/SimaiHub）自身带整曲音频（track.mp3），灾难恢复场景
+    （落雪系不可达）下文本与音频一起带回，渲染不再向落雪取音频；主源
+    （落雪 assets2）的音频走独立接口，bundle.audio 恒 None。
+    """
+
+    text: str
+    official_id: int
+    audio: bytes | None = None
 
 
 class ExtNetworkError(ExtError):

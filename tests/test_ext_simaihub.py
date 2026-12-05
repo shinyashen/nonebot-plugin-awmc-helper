@@ -15,14 +15,17 @@ import pytest
 SIMAIHUB = "https://simaihub.dev"
 
 _FAKE_MAIDATA = "&title=テスト\n&inote_5=\n(120){4}1,2,3,\n"
+_FAKE_AUDIO = b"fake-mp3-bytes"
 
 
-def _zip_bytes(maidata: str | None) -> bytes:
+def _zip_bytes(maidata: str | None, *, audio: bool = True) -> bytes:
     """构造与真实 base.zip 同构的内存包（缺 maidata 时只放别的文件）。"""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         if maidata is not None:
             zf.writestr("maidata.txt", maidata)
+        if audio:
+            zf.writestr("track.mp3", _FAKE_AUDIO)
         zf.writestr("bg.png", b"fake-png")
     return buf.getvalue()
 
@@ -42,9 +45,10 @@ async def test_fetch_chart_text_hit():
     cdn = respx.get("https://storage-cdn.simaihub.dev/199/base.zip").respond(
         content=_zip_bytes(_FAKE_MAIDATA)
     )
-    text, official_id = await simaihub.fetch_chart_text(199, dx=False)
-    assert text == _FAKE_MAIDATA
-    assert official_id == 199
+    bundle = await simaihub.fetch_chart_text(199, dx=False)
+    assert bundle.text == _FAKE_MAIDATA
+    assert bundle.official_id == 199
+    assert bundle.audio == _FAKE_AUDIO  # zip 内置 track.mp3 随谱带回
     # Cloudflare 必须带浏览器 UA（裸 UA 实测全断）
     assert dl.calls[0].request.headers["user-agent"].startswith("Mozilla/5.0")
     assert cdn.called
@@ -64,9 +68,9 @@ async def test_fetch_chart_text_dx_fallback_probe():
     respx.get("https://storage-cdn.simaihub.dev/355/base.zip").respond(
         content=_zip_bytes(_FAKE_MAIDATA)
     )
-    text, official_id = await simaihub.fetch_chart_text(355, dx=True)
-    assert official_id == 355
-    assert text == _FAKE_MAIDATA
+    bundle = await simaihub.fetch_chart_text(355, dx=True)
+    assert bundle.official_id == 355
+    assert bundle.text == _FAKE_MAIDATA
 
 
 @pytest.mark.asyncio
@@ -98,6 +102,23 @@ async def test_fetch_chart_text_zip_without_maidata_is_none():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_fetch_chart_text_zip_without_audio_ok():
+    """zip 缺 track.mp3 → audio 为 None 但命中不受影响。"""
+    from nonebot_plugin_awmc_helper.core.ext import simaihub
+
+    respx.post(f"{SIMAIHUB}/api/chart/8/download").respond(
+        json={"base_url": "https://storage-cdn.simaihub.dev/8/base.zip"}
+    )
+    respx.get("https://storage-cdn.simaihub.dev/8/base.zip").respond(
+        content=_zip_bytes(_FAKE_MAIDATA, audio=False)
+    )
+    bundle = await simaihub.fetch_chart_text_by_id(8)
+    assert bundle.text == _FAKE_MAIDATA
+    assert bundle.audio is None
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_fetch_chart_text_api_error_raises():
     """下载 API 5xx → ExtError（与 moant 同款透传语义）。"""
     from nonebot_plugin_awmc_helper.core.ext import ExtError, simaihub
@@ -119,4 +140,6 @@ async def test_fetch_chart_text_by_id_utage():
     respx.get("https://storage-cdn.simaihub.dev/111355/base.zip").respond(
         content=_zip_bytes(_FAKE_MAIDATA)
     )
-    assert await simaihub.fetch_chart_text_by_id(111355) == _FAKE_MAIDATA
+    bundle = await simaihub.fetch_chart_text_by_id(111355)
+    assert bundle.text == _FAKE_MAIDATA
+    assert bundle.audio == _FAKE_AUDIO

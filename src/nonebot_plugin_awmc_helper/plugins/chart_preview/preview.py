@@ -16,6 +16,7 @@ from nonebot import logger
 from nonebot_plugin_localstore import get_cache_dir
 
 from ...config import plugin_config
+from ...core.ext import FallbackChartBundle
 from ...core.simai import parse_simai
 from ...core.songs import ChartEntry, utage_diff_of
 from ...core.types import SongType, LevelIndex
@@ -153,6 +154,9 @@ class _PreparedPreview:
     clip_start: float
     clip_end: float | None
     notes_start: float | None
+    # 兜底源随谱面带回的音频（SimaiHub zip 内置 / moant track.mp3）：非
+    # None 时渲染直接使用，不再向落雪取音频（灾难恢复场景落雪可能不可达）
+    fallback_audio: bytes | None = None
 
 
 def cache_dir() -> Path:
@@ -389,57 +393,59 @@ def cached_path(
     return out if out.exists() else None
 
 
-async def _load_chart_text(root_id: int, *, dx: bool) -> tuple[str, int]:
+async def _load_chart_text(root_id: int, *, dx: bool) -> FallbackChartBundle:
     """落雪优先取谱面文本；仅 404（ChartNotAvailableError）时按开关逐级回退
     moant → SimaiHub 兜底源。
 
     回退关闭或兜底也无谱面时原样抛落雪的 ChartNotAvailableError（保留
     「素材站没有该谱面数据」语义）；网络错误/5xx 不回退，直接透传——
     兜底只补「落雪没有」而非「落雪暂时坏了」。SimaiHub 为最后一级灾难
-    恢复源（落雪系之外独立基建，详见 core/ext/simaihub.py 模块文档）。
+    恢复源（落雪系之外独立基建，详见 core/ext/simaihub.py 模块文档）；
+    兜底命中时音频随 bundle 带回（灾难场景落雪音频可能同样不可达）。
     """
     try:
-        return await fetch_chart_text(root_id, dx=dx)
+        return FallbackChartBundle(*(await fetch_chart_text(root_id, dx=dx)))
     except ChartNotAvailableError as exc:
         if plugin_config.awmc_chart_preview_moant_fallback:
             hit = await moant_fetch_chart_text(root_id, dx=dx)
             if hit is not None:
-                text, official_id = hit
                 logger.info(
-                    f"谱面预览兜底：moant 命中官方 id {official_id}（root {root_id}）"
+                    f"谱面预览兜底：moant 命中官方 id {hit.official_id}"
+                    f"（root {root_id}）"
                 )
-                return text, official_id
+                return hit
         if plugin_config.awmc_chart_preview_simaihub_fallback:
             hit = await simaihub_fetch_chart_text(root_id, dx=dx)
             if hit is not None:
-                text, official_id = hit
                 logger.info(
-                    f"谱面预览兜底：SimaiHub 命中官方 id {official_id}"
+                    f"谱面预览兜底：SimaiHub 命中官方 id {hit.official_id}"
                     f"（root {root_id}）"
                 )
-                return text, official_id
+                return hit
         raise exc
 
 
-async def _load_chart_text_by_id(official_id: int) -> str:
+async def _load_chart_text_by_id(official_id: int) -> FallbackChartBundle:
     """宴谱 diff_id 直取的兜底版本（语义同 :func:`_load_chart_text`）。"""
     try:
-        return await fetch_chart_text_by_id(official_id)
+        return FallbackChartBundle(
+            text=await fetch_chart_text_by_id(official_id), official_id=official_id
+        )
     except ChartNotAvailableError as exc:
         if plugin_config.awmc_chart_preview_moant_fallback:
-            text = await moant_fetch_chart_text_by_id(official_id)
-            if text is not None:
+            hit = await moant_fetch_chart_text_by_id(official_id)
+            if hit is not None:
                 logger.info(
                     f"谱面预览兜底：moant 命中官方 id {official_id}（宴谱直取）"
                 )
-                return text
+                return hit
         if plugin_config.awmc_chart_preview_simaihub_fallback:
-            text = await simaihub_fetch_chart_text_by_id(official_id)
-            if text is not None:
+            hit = await simaihub_fetch_chart_text_by_id(official_id)
+            if hit is not None:
                 logger.info(
                     f"谱面预览兜底：SimaiHub 命中官方 id {official_id}（宴谱直取）"
                 )
-                return text
+                return hit
         raise exc
 
 
@@ -486,9 +492,12 @@ async def prepare_preview(
 
     buddy_chart = None
     buddy_stats: ChartStats | None = None
+    fallback_audio: bytes | None = None
     if is_utage:
         # 宴谱文件以 diff_id 命名（宿主曲 id 对应的是普通谱，不能拿来渲染）
-        simai_text = await _load_chart_text_by_id(display_id)
+        bundle = await _load_chart_text_by_id(display_id)
+        simai_text = bundle.text
+        fallback_audio = bundle.audio
         simai_suffix, buddy_suffix = _pick_utage_suffixes(simai_text, utage_diff)
         site_chart = parse_site_chart(simai_text, difficulty=simai_suffix).get(
             simai_suffix
@@ -502,7 +511,9 @@ async def prepare_preview(
             if buddy_chart is None:
                 raise ValueError("素材站缺少该 buddy 宴谱的 2P 谱面数据")
     else:
-        simai_text, _official_id = await _load_chart_text(song.id, dx=dx)
+        bundle = await _load_chart_text(song.id, dx=dx)
+        simai_text = bundle.text
+        fallback_audio = bundle.audio
         simai_suffix = _SUFFIX_BY_INDEX[index]
         site_chart = parse_site_chart(simai_text, difficulty=simai_suffix).get(
             simai_suffix
@@ -568,6 +579,7 @@ async def prepare_preview(
         clip_start=clip_start,
         clip_end=clip_end,
         notes_start=notes_start,
+        fallback_audio=fallback_audio,
     )
 
 
@@ -591,10 +603,14 @@ async def render_prepared(prepared: _PreparedPreview) -> PreviewResult:
         _write_stats(result)
         return result
 
-    try:
-        audio = await fetch_music(prepared.song_id)
-    except ChartNotAvailableError:
-        audio = None  # 个别无音频场景：出无声视频
+    if prepared.fallback_audio is not None:
+        # 兜底源随谱面带回的音频优先（灾难恢复场景落雪可能不可达）
+        audio = prepared.fallback_audio
+    else:
+        try:
+            audio = await fetch_music(prepared.song_id)
+        except ChartNotAvailableError:
+            audio = None  # 个别无音频场景：出无声视频
     hit_sounds = None
     if plugin_config.awmc_chart_preview_hit_sounds:
         hit_sounds = await fetch_hit_sounds()

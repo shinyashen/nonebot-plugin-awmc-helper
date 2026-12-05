@@ -22,15 +22,24 @@ def _chart_route(m, music_id: str):
     return m.get(ROUTE, params={"musicId": music_id, "file": "maidata.txt"})
 
 
+def _audio_route(m, music_id: str):
+    """随源音频路由（文本命中后顺带取 track.mp3）。"""
+    return m.get(ROUTE, params={"musicId": music_id, "file": "track.mp3"}).respond(
+        content=b"fake-audio"
+    )
+
+
 @pytest.mark.asyncio
 async def test_fetch_chart_dx_uses_offset_id(moant):
     """DX 谱面：官方 id = 根 id+10000（BLACK ROSE 1001 → musicId=11001）。"""
     with respx.mock(assert_all_called=False) as m:
         route = _chart_route(m, "11001").respond(text="&title=BLACK ROSE\n&inote_2=\n")
-        text, official = await moant.fetch_chart_text(1001, dx=True)
+        _audio_route(m, "11001")
+        bundle = await moant.fetch_chart_text(1001, dx=True)
     assert route.called
-    assert "BLACK ROSE" in text
-    assert official == 11001
+    assert "BLACK ROSE" in bundle.text
+    assert bundle.official_id == 11001
+    assert bundle.audio == b"fake-audio"
 
 
 @pytest.mark.asyncio
@@ -38,9 +47,10 @@ async def test_fetch_chart_sd_direct_hit(moant):
     """SD 谱面：根 id 直接命中（True Love Song = 8）；防御性去 BOM。"""
     with respx.mock(assert_all_called=False) as m:
         _chart_route(m, "8").respond(text="\ufeff&title=TLS\n&inote_2=\n")
-        text, official = await moant.fetch_chart_text(8, dx=False)
-    assert text.startswith("&title=")
-    assert official == 8
+        _audio_route(m, "8")
+        bundle = await moant.fetch_chart_text(8, dx=False)
+    assert bundle.text.startswith("&title=")
+    assert bundle.official_id == 8
 
 
 @pytest.mark.asyncio
@@ -51,9 +61,10 @@ async def test_fetch_chart_sd_fallback_offset(moant):
             status_code=404, json={"message": "not found", "success": False}
         )
         _chart_route(m, "11001").respond(text="&music_id=11001\n&inote_2=\n")
-        text, official = await moant.fetch_chart_text(1001, dx=False)
-    assert text.startswith("&music_id=")
-    assert official == 11001
+        _audio_route(m, "11001")
+        bundle = await moant.fetch_chart_text(1001, dx=False)
+    assert bundle.text.startswith("&music_id=")
+    assert bundle.official_id == 11001
 
 
 @pytest.mark.asyncio
@@ -100,6 +111,7 @@ async def test_fetch_chart_text_by_id_utage(moant):
         route = _chart_route(m, "111355").respond(
             text="&title=[協]ラグトレイン\n&inote_2=\n"
         )
-        text = await moant.fetch_chart_text_by_id(111355)
+        _audio_route(m, "111355")
+        bundle = await moant.fetch_chart_text_by_id(111355)
     assert route.called
-    assert "[協]" in text
+    assert "[協]" in bundle.text
