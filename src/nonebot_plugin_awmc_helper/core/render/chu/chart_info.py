@@ -548,7 +548,7 @@ def build_chart_info_v3(
         "   ·   容错以「a绿 + b小J」表示（不足 1 绿仅显 J）"
     )
     if song.get("score_gains"):
-        note_str += "   ·   ↑x.xx = 达线后总 Rating 净增益（分侧）"
+        note_str += "   ·   ↑x.xx = 达线后 Rating 上涨（合计差÷50，分侧）"
     kit._paste_ink_centered(
         im,
         (600, note_y + (by1 - note_y) / 2.0),

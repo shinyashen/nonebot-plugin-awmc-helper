@@ -86,23 +86,18 @@ def test_chu_score_gains_nb_semantics():
     # A) 侧内替换：id3 MASTER 既有 14.00 → SSSp 14.65 / SSS 14.50 有增益、
     #    SSp 14.00 平（<0.01 隐藏）、SS 及以下倒退隐藏
     b30 = [ChuScore(id=3, level_index=3, score=1_000_000, rating=14.0), *_fill()]
+    # 折算 = 合计差 ÷ 50（官方显示 Rating 口径），<0.01 隐藏
     gains = adapt.score_gains_of(catalog[3], _bests(b30))
-    assert gains["master"] == {"SSSp": 0.65, "SSS": 0.5}
+    assert gains["master"] == {"SSSp": 0.01, "SSS": 0.01}  # 0.65/50, 0.5/50
 
     # B) 未入侧且侧满（30 条均为 14.25，id3 MASTER 不在名单）：id3 ULTIMA
-    #    → 各档 − 侧内最低 14.25；S 档 13.70 < 最低 → 隐藏
+    #    → 各档 − 侧内最低 14.25；SS 0.45/50 = 0.009 → 隐藏
     b30_full = [
         ChuScore(id=2000 + i, level_index=3, score=1_000_000, rating=14.25)
         for i in range(30)
     ]
     gains = adapt.score_gains_of(catalog[3], _bests(b30_full))
-    assert gains["ultima"] == {
-        "SSSp": 1.6,
-        "SSS": 1.45,
-        "SSp": 0.95,
-        "SS": 0.45,
-        "Sp": 0.05,
-    }
+    assert gains["ultima"] == {"SSSp": 0.03, "SSS": 0.03, "SSp": 0.02}
 
     # C) 未入侧且未满（25 条 < 30）→ 该档 Ra 全额入账（舞萌 ↑RA 同形）
     b30_short = [
@@ -110,8 +105,8 @@ def test_chu_score_gains_nb_semantics():
         for i in range(25)
     ]
     gains = adapt.score_gains_of(catalog[3], _bests(b30_short))
-    assert gains["ultima"]["SSSp"] == 15.85
-    assert gains["ultima"]["S"] == 13.7
+    assert gains["ultima"]["SSSp"] == 0.32  # 15.85/50
+    assert gains["ultima"]["S"] == 0.27  # 13.7/50
 
     # D) 分侧：id2816 MASTER（当前批次 → N20 侧）；B30 里同键的 15.30 不
     #    参与（侧别隔离），N20 满（20 条，最低 15.00）→ SSSp 15.35−15.00
@@ -125,9 +120,9 @@ def test_chu_score_gains_nb_semantics():
     ]
     b30_wrong.append(ChuScore(id=2816, level_index=3, score=1_000_000, rating=15.3))
     gains = adapt.score_gains_of(catalog[2816], _bests(b30_wrong, n20))
-    # SSSp 15.35 / SSS 15.20 高于最低 → 有增益；SSp 及以下低于既有最低 →
-    # 倒退不入表
-    assert gains["master"] == {"SSSp": 0.35, "SSS": 0.2}
+    # SSSp 15.35 / SSS 15.20 高于最低 → 有增益；0.35/50 与 0.2/50 均
+    # <0.01 → 全部隐藏（空侧表）
+    assert "master" not in gains
 
 
 @requires_assets

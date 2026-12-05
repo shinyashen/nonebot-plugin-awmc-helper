@@ -159,18 +159,23 @@ _TIER_SCORES: "dict[str, int]" = {
 _B30_CAP, _N20_CAP = 30, 20
 """B30/N20 名单容量（加分小标的「侧满」判据，b50 渲染切片同口径）。"""
 
+_RATING_DIVISOR = 50
+"""官方显示 Rating = 名单合计 ÷ 50（B30 + 新曲 20 共 50 槽）——加分小标
+折算显示增量的除数（合计差 ÷ 50）。"""
+
 
 def score_gains_of(row: "ChuSongData", chu_bests) -> "dict[str, dict[str, float]]":
-    """详情卡 Ra 加分小标表（Q72 v2，2026-12-05 用户定案，对齐舞萌 NB
-    ``new_best_score`` 语义）：EXP/MAS/ULT × 六档分数线，增益 = 打到该
-    分数线后**总 Rating 净增益**（非单曲 Ra 差）——
+    """详情卡 Ra 加分小标表（Q72 v3，2026-12-05 用户定案，对齐舞萌 NB
+    ``new_best_score`` 语义并折算到显示 Rating 尺度）：EXP/MAS/ULT × 六档
+    分数线，增益 = 打到该分数线后**显示总分（Rating）的上涨量**（非单曲
+    Ra 差）——先按名单合计差结算再 ÷ ``_RATING_DIVISOR``：
 
     - 谱面按登场版本落侧：当前批次（``version_cn == CN_CURRENT_VERSION``）
       → N20、旧版本 → B30，两侧独立结算（舞萌 b35/b15 分侧同构）；
-    - 该谱面已在侧内 → 该档 Ra − 既有 Ra（打不到既有值 = 无增益）；
-    - 未入侧且**侧未满** → 该档 Ra 全额入账（舞萌 ``↑RA`` 同形）；
-    - 未入侧且侧满 → 该档 Ra − 侧内最低（顶替末位）；
-    - <0.01 不显示（负增益/零增益自然落入）。
+    - 该谱面已在侧内 → 合计差 = 该档 Ra − 既有 Ra（打不平既有值 = 零）；
+    - 未入侧且**侧未满** → 合计差 = 该档 Ra 全额；
+    - 未入侧且侧满 → 合计差 = 该档 Ra − 侧内最低（顶替末位）；
+    - 合计差 ÷ 50 折算显示增量，<0.01 不显示（负/零增益自然落入）。
 
     返回 ``{diff_key: {tier_key(=chu_rating_table 键): 增益}}``，消费方
     ``chart_info`` 在 Ra/容错表对应单元格 Ra 值右上角画 ``↑x.xx``。
@@ -207,9 +212,10 @@ def score_gains_of(row: "ChuSongData", chu_bests) -> "dict[str, dict[str, float]
                 gain = value
             else:
                 gain = value - lowest
-            gain = round(gain, 2)
-            if gain >= 0.01:
-                tier_gains[tier] = gain
+            gain = gain / _RATING_DIVISOR
+            if gain < 0.01:  # 折算后的显示增量 <0.01 不显示（用户口径）
+                continue
+            tier_gains[tier] = round(gain, 2)
         if tier_gains:
             gains[c.difficulty.name.lower()] = tier_gains
     return gains
