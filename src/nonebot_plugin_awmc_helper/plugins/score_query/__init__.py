@@ -39,4 +39,5 @@ from .matchers import (  # noqa: F401
     chu_minfo_prefix,
     mai_minfo_prefix,
     chu_recommend_cmd,
+    mai_star50_prefix,
 )

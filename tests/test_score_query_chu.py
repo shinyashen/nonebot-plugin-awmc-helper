@@ -242,6 +242,14 @@ async def test_game_prefix_penetration_routing(app: App, chu_env, monkeypatch):
     monkeypatch.setattr(sq_matchers, "_chu_minfo", _fake("chu-minfo"))
     monkeypatch.setattr(sq_matchers, "_chu_b50", _fake("chu-b50"))
 
+    star_calls: "list[tuple[int, str]]" = []
+
+    async def _fake_star(cap, session, event, arg):
+        star_calls.append((cap, arg))
+        await UniMessage.text(f" star50:{cap}:{arg}").finish(at_sender=True)
+
+    monkeypatch.setattr(sq_matchers, "_star_query", _fake_star)
+
     chu_uid, mai_uid = 57001, 57002
     b = await binding_service.ensure("OneBot V11", str(chu_uid))
     await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
@@ -268,7 +276,12 @@ async def test_game_prefix_penetration_routing(app: App, chu_env, monkeypatch):
     # 1) 中二态：mai 头穿透舞萌；chu 头同游戏直执行
     await _send(score_query.mai_b50_prefix, "mai b50", " mai-b50", chu_uid)
     await _send(score_query.mai_minfo_prefix, "mai minfo 3", " mai-minfo", chu_uid)
+    await _send(
+        score_query.mai_star50_prefix, "mai 7star50 rank2", " star50:7:rank2", chu_uid
+    )
+    await _send(score_query.mai_star50_prefix, "mai star50", " star50:5:", chu_uid)
     assert calls[-2:] == ["mai-b50:", "mai-minfo:3"]
+    assert star_calls == [(7, "rank2"), (5, "")]
     await _send(score_query.chu_minfo_prefix, "chu minfo 2816", " chu-minfo", chu_uid)
     assert calls[-1] == "chu-minfo:2816"
 

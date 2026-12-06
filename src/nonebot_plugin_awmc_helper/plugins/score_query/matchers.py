@@ -117,6 +117,11 @@ mai_b50_prefix = on_regex(
     at_tolerant(r"^(?:maimai|mai)\s+[bB]50(?:\s+(.+))?$"), block=True
 )
 mai_minfo_prefix = on_regex(at_tolerant(r"^(?:maimai|mai)\s+minfo\s+(.+)$"), block=True)
+# star50 系同样接入舞萌前缀穿透（2026-12-06 用户实测「mai 7star50 rank2」
+# 中二态静默）：星档可省（mai star50 = 5star50），参数同原指令（帮助/rkN/无）
+mai_star50_prefix = on_regex(
+    at_tolerant(r"^(?i:(?:maimai|mai)\s+([567])?star50(?:\s+(.+))?)$"), block=True
+)
 chu_minfo_prefix = on_regex(
     at_tolerant(r"^(?:chunithm|chu)\s+minfo\s+(.+)$"), block=True
 )
@@ -632,6 +637,21 @@ async def _star_query(
         view_ids={s.id for s in songs},
     )
     await UniMessage.image(raw=png).finish(at_sender=True)
+
+
+@mai_star50_prefix.handle()
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError, ExtError))
+async def _(
+    session: Session = UniSession(),
+    event: Event | None = None,
+    groups: tuple = RegexGroup(),
+):
+    """「mai [5/6/7]star50 [帮助|rkN]」任意游戏态单次执行舞萌 star50（D3/Q76 对称）。"""
+    cap_text = groups[0] if len(groups) > 0 else None
+    args = groups[1] if len(groups) > 1 else None
+    await _star_query(
+        int(cap_text) if cap_text else 5, session, event, (args or "").strip()
+    )
 
 
 async def _rank_query(cap: int, session: Session, event: Event | None, n: int) -> None:
@@ -1412,6 +1432,18 @@ help_registry.declare(
             detail=(
                 "格式：mai minfo <ID|曲名|别名> [@某人]——任意游戏态单次执行"
                 "舞萌 minfo，不切换当前游戏；解析与代查语义同 minfo。"
+            ),
+        ),
+        CommandSpec(
+            matcher=mai_star50_prefix,
+            games=_MULTI_GAMES,
+            name="mai star50",
+            capability=Capability.SCORES_ALL,
+            brief="「mai [5/6/7]star50」显式前缀穿透（任意游戏态单次执行舞萌 star50）",
+            detail=(
+                "格式：mai star50 / mai 5star50 / mai 6star50 / mai 7star50 "
+                "[帮助|rkN|@某人]——任意游戏态（含中二态）单次执行对应档位"
+                "star50，不切换当前游戏；参数与 @代查语义同原指令。"
             ),
         ),
         CommandSpec(
