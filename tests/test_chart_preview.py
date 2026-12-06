@@ -261,8 +261,11 @@ async def test_command_missing_difficulty_no_hint(app: App, db, cache_dir, songs
 
 
 @pytest.mark.asyncio
-async def test_command_chart_data_missing_no_hint(app: App, db, cache_dir, songs):
-    """素材站无谱面（落雪/moant/SimaiHub 三源全 404）→ 直接回错，不发「渲染中」提示。"""
+async def test_command_chart_data_missing_error_after_hint(
+    app: App, db, cache_dir, songs
+):
+    """素材站无谱面（落雪/moant/SimaiHub 三源全 404）→ 先发「渲染中」提示
+    （下载也算渲染前置，2026-12-06 口径），三源探毕后回错。"""
     from fake import fake_group_message_event_v11
 
     from nonebot_plugin_awmc_helper.core.songs import song_service
@@ -299,6 +302,19 @@ async def test_command_chart_data_missing_no_hint(app: App, db, cache_dir, songs
                     "card": "",
                     "nickname": "t",
                 },
+            )
+            ctx.should_call_send(
+                event,
+                Message(
+                    [
+                        MessageSegment.at(event.user_id),
+                        MessageSegment.text(
+                            " 谱面预览渲染中：约需 30–90 秒，完成后自动发送。"
+                        ),
+                    ]
+                ),
+                result=None,
+                bot=bot,
             )
             ctx.should_call_send(
                 event,

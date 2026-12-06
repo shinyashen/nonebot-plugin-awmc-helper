@@ -10,6 +10,7 @@ from nonebot.exception import FinishedException
 from nonebot_plugin_alconna.uniseg import UniMessage
 
 from .preview import (
+    _INDEX_NAMES,
     PreviewResult,
     cached_path,
     prepare_preview,
@@ -279,20 +280,29 @@ async def _(bot: Bot, event: Event, args=CommandArg()):
     else:
         entry = await _resolve_normal_entry(name)
 
-    # 先走渲染前置阶段：难度存在性、素材站有没有谱面等「找不到」类检查
-    # 全部在提示之前完成——失败直接回错，不让用户白等「渲染中」（QoL：
-    # 提示只发给真的会开始渲染的请求）。缓存完整命中返回 PreviewResult，
-    # 同样无提示直接发送
-    prepared = await prepare_preview(entry, index, range_token, speed)
-    if isinstance(prepared, PreviewResult):
-        await _deliver(bot, event, entry, prepared)
-    if cached_path(entry, index, range_token, speed) is None:
+    # 难度存在性是纯本地校验：提示之前快速回错（最常见的手滑不产生
+    # 「提示 → 立刻报错」噪音）
+    if not is_utage and entry[1].get_difficulty(entry[2], LevelIndex(index)) is None:
+        await UniMessage.text(f" 该曲目没有 {_INDEX_NAMES[index]} 难度").finish(
+            at_sender=True
+        )
+
+    # 提示先于一切网络抓取（2026-12-06 用户口径：兜底源下载也算渲染必要
+    # 前置过程，SimaiHub 单次可达 6.5MB / moant 音频 4.3MB，不让用户白等）；
+    # 缓存已命中的快路径不提示直接发送。「素材站没有谱面」类失败在提示
+    # 之后回错（代价 = 极罕见的多源全缺时多一条提示，收益 = 下载期有反馈）
+    need_render = cached_path(entry, index, range_token, speed) is None
+    if need_render:
         hint = (
             " 片段渲染中：约需 20–60 秒，完成后自动发送。"
             if range_token
             else " 谱面预览渲染中：约需 30–90 秒，完成后自动发送。"
         )
         await UniMessage.text(hint).send(at_sender=True)
+    prepared = await prepare_preview(entry, index, range_token, speed)
+    if isinstance(prepared, PreviewResult):
+        await _deliver(bot, event, entry, prepared)
+        return
     result = await render_prepared(prepared)
     await _deliver(bot, event, entry, result)
 
