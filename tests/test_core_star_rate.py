@@ -236,3 +236,70 @@ def test_entry_rate_and_cap_columns():
     assert entry_rate(e, 6) == 12.288
     assert entry_rate(e, 5) == 11.037
     assert entry_rate(_entry(2), 5) == 8.0
+
+
+@pytest.mark.asyncio
+async def test_rank_rows_same_title_distinct_value(monkeypatch):
+    """同一曲白谱/紫谱同时在帧：单曲 rate 逐行携带，不许按曲名查表。
+
+    实测 rank2 玩家 "Can Do" ST MASTER（13.4/12.669）与 Re:MASTER
+    （13.7/13.238）同入 top50；按曲名建映射时紫谱值覆盖白谱值，白谱行
+    显示成「13.7 -> 12.67」（2026-12-06 用户实测）。
+    """
+    from nonebot_plugin_awmc_helper.core import star_rate
+    from nonebot_plugin_awmc_helper.core.render import best50
+
+    frame = [
+        {
+            "name": "Can Do",
+            "kind": "ST",
+            "diff": "Re:MASTER",
+            "level": "13+",
+            "const": 13.7,
+            "estimated": False,
+            "score": 1842,
+            "max": 1842,
+            "star": 7,
+            "value": 13.238,
+            "rare": 0,
+        },
+        {
+            "name": "Can Do",
+            "kind": "ST",
+            "diff": "MASTER",
+            "level": "13",
+            "const": 13.4,
+            "estimated": False,
+            "score": 1743,
+            "max": 1743,
+            "star": 7,
+            "value": 12.669,
+            "rare": 0,
+        },
+    ]
+
+    async def _index():
+        return {
+            ("Can Do", "sd", 3): [(1001, 13.4)],
+            ("Can Do", "sd", 4): [(1001, 13.7)],
+        }
+
+    captured = {}
+
+    async def _fake_draw(player_name, rows, **kwargs):
+        captured["rows"] = rows
+        captured["sub_of"] = kwargs["sub_of"]
+        return b""
+
+    monkeypatch.setattr(star_rate, "_rank_chart_index", _index)
+    monkeypatch.setattr(best50, "star50_bytes", _fake_draw)
+
+    await star_rate.rank50_card(_entry(1, full=12.944), frame, 7, 2, theme="prism_plus")
+
+    rows = captured["rows"]
+    assert [r.id for r in rows] == [1001, 1001]
+    # 副行各自取本行的 value，定数与 rate 必须对得上
+    assert [captured["sub_of"](r) for r in rows] == [
+        "13.7 -> 13.24",
+        "13.4 -> 12.67",
+    ]

@@ -266,11 +266,14 @@ class RankRow(ScoreExtend):
     """排行榜帧行：ScoreExtend 子类 + 渲染临时属性槽。
 
     帧数据服务端已按公式算完（star/value/rare/estimated），消费方零复算；
-    三个槽均为渲染层消费：``rare_bonus`` 希少 chip、``star_est`` 定数缺失
-    星号、``plain_slots`` 无连击/Sync 的灰圆擦除底图标记。
+    ``rare_bonus`` 希少 chip、``star_est`` 定数缺失星号、``plain_slots``
+    无连击/Sync 的灰圆擦除底图标记均为渲染层消费。``rate_value`` 为该行
+    单曲 rate——**必须逐行携带**：同一曲的白谱/紫谱可同时入帧（实测
+    "Can Do" ST MASTER 13.4 与 Re:MASTER 13.7 同在 top50），按曲名查表会
+    互相覆盖（2026-12-06 用户实测白谱行显示成紫谱 rate）。
     """
 
-    __slots__ = ["plain_slots", "rare_bonus", "star_est"]
+    __slots__ = ["plain_slots", "rare_bonus", "rate_value", "star_est"]
 
 
 @dataclass
@@ -415,6 +418,7 @@ async def rank_frame_rows(frame: list[dict], index: dict) -> list[RankRow]:
         row.rare_bonus = t.get("rare") or 0
         row.star_est = bool(t.get("estimated"))
         row.plain_slots = True
+        row.rate_value = t["value"]
         rows.append(row)
     return rows
 
@@ -443,14 +447,10 @@ async def rank50_card(
     rating = getattr(entry, _RATE_ATTR[cap])
     rank, band_min = rank_of(rating, cap)
     rows = await rank_frame_rows(frame, await _rank_chart_index())
-    value_by_title = {t["name"]: t["value"] for t in frame}
 
     def sub_of(s: RankRow) -> str:
         # 单曲 rate 两位小数：自有 star50 卡定稿口径（三位怼上右侧 DX 分）
-        return (
-            f"{s.level_value:.1f}{'*' if s.star_est else ''}"
-            f" -> {value_by_title[s.title]:.2f}"
-        )
+        return f"{s.level_value:.1f}{'*' if s.star_est else ''} -> {s.rate_value:.2f}"
 
     return await star50_bytes(
         entry.name,
