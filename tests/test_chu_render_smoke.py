@@ -45,8 +45,12 @@ def test_chu_detail_card_score_gains_badge(chu_assets_ready):
     def _has_badge(im) -> bool:
         # EXPERT 行 Ra 表数据带（ry=964，数值带上半 970..1002）
         region = im.convert("RGB").crop((216, 968, 1014, 1002))
+        px = region.load()  # getdata 自 Pillow 12 弃用（14 移除）
+        w, h = region.size
         return any(
-            all(abs(px[i] - mint[i]) <= 30 for i in range(3)) for px in region.getdata()
+            all(abs(px[x, y][i] - mint[i]) <= 30 for i in range(3))
+            for y in range(h)
+            for x in range(w)
         )
 
     assert not _has_badge(plain)

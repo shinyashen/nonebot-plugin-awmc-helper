@@ -1468,6 +1468,11 @@ async def chu_env(tmp_path, monkeypatch):
         return chu_assets.jacket_path(_song_id)
 
     monkeypatch.setattr(chu_assets, "ensure_jacket", _no_fetch)
+    # 曲绘缓存目录钉到 tmp 并预置有效 PNG（确定性：曲绘视为已缓存，存量
+    # 用例不触发「生成中」提示；提示路径另有专测）
+    jdir = tmp_path / "chu_jackets"
+    jdir.mkdir(exist_ok=True)
+    monkeypatch.setattr(chu_assets, "jacket_cache_dir", lambda: jdir)
     import chu_fixtures
 
     from nonebot_plugin_awmc_helper.core import store
@@ -1481,7 +1486,14 @@ async def chu_env(tmp_path, monkeypatch):
     await store.save_chu_aliases(
         "lxns", {item["song_id"]: item["aliases"] for item in raw}
     )
-    await chu_song_service.inject(chu_fixtures.make_chu_catalog())
+    catalog = chu_fixtures.make_chu_catalog()
+    await chu_song_service.inject(catalog)
+    from PIL import Image
+
+    for row in catalog.values():
+        Image.new("RGBA", (4, 4), (10, 10, 10, 255)).save(
+            chu_assets.jacket_path(row.id)
+        )
     binding = await binding_mod.binding_service.ensure("OneBot V11", "12345678")
     await binding_mod.binding_service.set_active_game(binding, "chunithm")
     # 出图对拍用例不含加分小标（Q72 v2）：gains 管线在 QQ 临时水鱼档案下会
@@ -1642,6 +1654,67 @@ async def test_mai_prefix_penetrates_from_chu(app: App, songs, chu_env):
 
 
 @pytest.mark.asyncio
+async def test_chu_id_query_uncached_jacket_hint(app: App, chu_env):
+    """曲绘未缓存 → 先发「生成中」提示再出卡（2026-12-06 时序口径：
+    网络获取也算出卡必要前置，不让用户白等）。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.plugins import music_query
+    from nonebot_plugin_awmc_helper.core.render.chu import assets as chu_assets
+
+    chu_assets.jacket_path(3).unlink()  # 曲绘未落盘 → 提示应触发
+    event = fake_group_message_event_v11(message="中二 id 3")
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+
+    row = await chu_song_service.by_id(3)
+    assert row is not None
+    png = _chu_detail_png(row)
+    async with app.test_matcher(music_query.query_chart) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
+        )
+        ctx.should_call_send(
+            event,
+            Message(
+                [
+                    MessageSegment.at(event.user_id),
+                    MessageSegment.text(" 中二查歌生成中：完成后自动发送。"),
+                ]
+            ),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_call_send(
+            event,
+            Message(
+                [
+                    MessageSegment.at(event.user_id),
+                    MessageSegment.image(f"base64://{base64.b64encode(png).decode()}"),
+                ]
+            ),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_finished()
+
+
 @requires_assets
 async def test_chu_id_query(app: App, chu_env):
     """「中二 id 3」→ CN 详情卡；「chu id 2490」→ JP-only 标注详情卡。"""

@@ -282,7 +282,11 @@ async def _(bot: Bot, event: Event, args=CommandArg()):
 
     # 难度存在性是纯本地校验：提示之前快速回错（最常见的手滑不产生
     # 「提示 → 立刻报错」噪音）
-    if not is_utage and entry[1].get_difficulty(entry[2], LevelIndex(index)) is None:
+    prefer = entry[2]
+    if (
+        prefer is not None
+        and entry[1].get_difficulty(prefer, LevelIndex(index)) is None
+    ):
         await UniMessage.text(f" 该曲目没有 {_INDEX_NAMES[index]} 难度").finish(
             at_sender=True
         )
