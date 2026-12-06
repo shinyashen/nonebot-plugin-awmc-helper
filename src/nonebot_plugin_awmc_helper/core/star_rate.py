@@ -302,7 +302,7 @@ def board_of(entries, cap: int) -> RankBoard:
         v = e.raw.get("constVersion")
         if v:
             versions[v] = versions.get(v, 0) + 1
-    version = max(versions, key=versions.get) if versions else None
+    version = max(versions, key=lambda k: versions[k]) if versions else None
     attr = _RATE_ATTR[cap]
     rows = [
         e
@@ -402,7 +402,9 @@ async def rank_frame_rows(frame: list[dict], index: dict) -> list[RankRow]:
             dx_rating=None,
             play_count=None,
             play_time=None,
-            rate=None,  # 帧无官方档位，评级徽章槽留空（不伪造档位）
+            # 帧无官方档位，评级徽章槽留空（不伪造档位）；模型标注非 Optional
+            # 但运行时容忍 None（Score._compare 判 None 同款），渲染按 None 跳过
+            rate=None,  # type: ignore[reportArgumentType]
             type=SongType.DX if t["kind"] == "DX" else SongType.STANDARD,
             title=t["name"],
             level_value=t["const"],

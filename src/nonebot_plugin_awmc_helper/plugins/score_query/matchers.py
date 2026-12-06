@@ -657,7 +657,11 @@ async def _rank_query(cap: int, session: Session, event: Event | None, n: int) -
         )
     entry = board.entries[n - 1]
     if not entry.has_top50:
-        rank, _ = star_rate.rank_of(star_rate.entry_rate(entry, cap), cap)
+        metric = star_rate.entry_rate(entry, cap)
+        # board 视图已滤除该档无值条目，此处窄化只为类型（理论不可达分支）
+        if not isinstance(metric, int | float):
+            await UniMessage.text(" 该条目无此档数值").finish(at_sender=True)
+        rank, _ = star_rate.rank_of(metric, cap)
         rates = " ／ ".join(
             f"☆{c}まで {r:.2f}"
             for c in reversed(star_rate.CAPS)  # 主查档（7）在前

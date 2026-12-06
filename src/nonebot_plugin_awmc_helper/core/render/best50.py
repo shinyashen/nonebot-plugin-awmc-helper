@@ -117,9 +117,12 @@ def _score_row_bg_plain(level_index: LevelIndex) -> Image.Image:
     """
     im = _score_row_bg(level_index).copy()
     px = im.load()
+    if px is None:
+        return im
     for y in range(60, im.height):  # 圆只可能在下部白面板区（紫带以下）
         for x in range(140, 230):  # fc/fs 槽位邻域
-            r, g, b, a = px[x, y]
+            # stub 的 PixelAccess 取值联合含 float 分支，显式收窄（star_rate 同款）
+            r, g, b, a = cast("tuple[int, int, int, int]", px[x, y])
             if r == g == b and 180 < r < 255:
                 px[x, y] = (255, 255, 255, a)
     return im
