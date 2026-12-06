@@ -113,7 +113,7 @@ def dx_star67_icon(star: int, theme: str = DEFAULT_THEME) -> Image.Image | None:
 # ---- 帮助图版式（主题底图 + 白卡；坐标经 local/scratch star50_preview
 # ---- 样张比对定稿） ----
 
-_H = 1460
+_H = 1490
 
 
 def star50_help(theme: str = DEFAULT_THEME) -> bytes:
@@ -258,13 +258,21 @@ def star50_help(theme: str = DEFAULT_THEME) -> bytes:
     )
 
     # ---- Card D：指令 ----
-    _card(im, (60, 1300, 1140, 1400))
+    _card(im, (60, 1300, 1140, 1430))
     draw.text(
-        (100, 1350),
+        (100, 1338),
         "指令：star50（＝ 5star50，默认 ☆5 まで）・ 6star50 ・ 7star50"
         " ・ 本说明：star50 帮助",
         font=font(22, FONT_HAN),
         fill=_DARK,
+        anchor="lm",
+    )
+    draw.text(
+        (100, 1378),
+        "排行榜：7star50 rk1 查 2fRATE 登记榜第 1 名 b50"
+        "（5star50/6star50 同式；自行登记数据，达成率为 DX 分比例口径）",
+        font=font(19, FONT_HAN),
+        fill=_GRAY,
         anchor="lm",
     )
 

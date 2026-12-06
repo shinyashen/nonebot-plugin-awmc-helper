@@ -106,6 +106,25 @@ def _score_row_bg(level_index: LevelIndex) -> Image.Image:
     ).convert("RGBA")
 
 
+@lru_cache(maxsize=5)
+def _score_row_bg_plain(level_index: LevelIndex) -> Image.Image:
+    """无 fc/fs 占位灰圆的行卡底图变体（2fRATE 排行榜行专用：帧不带连击/
+    Sync 判定，灰圆空占位只余噪音，用户拍板直接不渲染）。
+
+    修补做法：灰圆与其抗锯齿边缘均为 r=g=b 纯灰，落在纯白面板上（紫带
+    色相不同不受影响），槽位邻域内色键替换为白即得；原素材不动，进程内
+    缓存只读共用。
+    """
+    im = _score_row_bg(level_index).copy()
+    px = im.load()
+    for y in range(60, im.height):  # 圆只可能在下部白面板区（紫带以下）
+        for x in range(140, 230):  # fc/fs 槽位邻域
+            r, g, b, a = px[x, y]
+            if r == g == b and 180 < r < 255:
+                px[x, y] = (255, 255, 255, a)
+    return im
+
+
 UTAGE_BAND_COLOR = (235, 119, 237)
 """宴谱行卡主色 #EB77ED（粉紫，区别于 BASIC 绿）。"""
 
@@ -339,6 +358,7 @@ async def _draw_header(
     force_trophy_name: bool = False,
     layout: str = "b50",
     star_meta: "StarMeta | None" = None,
+    plain_header: bool = False,
 ) -> None:
     """头部落雪名片，元素与层级顺序照搬 Hoshino PlayerBest50.draw。
 
@@ -348,6 +368,9 @@ async def _draw_header(
     （NET 收藏品页装备中姓名框图）注入身份；仅在 player 缺失/无对应字段时
     生效。边框 NET 收藏品页有但本卡版式不渲染，不采集。``layout``：与
     成绩行版式联动（b40 → 头部徽章走旧 rating 语境分段）。
+
+    ``plain_header``：无官方身份的外部数据源卡（2fRATE 排行榜玩家）置位——
+    course/class 徽章槽留空，不落 course_rank/class_rank 默认素材。
     """
     pic = assets.static_path() / "mai" / "pic"
     paste_logo(im, theme, (14, 60))
@@ -423,25 +446,29 @@ async def _draw_header(
     course_rank = getattr(player, "course_rank", None)
     if course_rank is None:
         course_rank = getattr(player, "additional_rating", 0) or 0
+    course_badge = None
     if course_image:
         course_badge = fit_into(
             Image.open(BytesIO(course_image)).convert("RGBA"), (80, 32)
         )
-    else:
+    elif not plain_header:
         course_badge = assets.get(
             pic / f"UI_DNM_DaniPlate_{dani_plate_num(course_rank)}.png"
         ).resize((80, 32))
-    im.alpha_composite(course_badge, (625, 120))
+    if course_badge is not None:
+        im.alpha_composite(course_badge, (625, 120))
+    class_badge = None
     if class_image:
         class_badge = fit_into(
             Image.open(BytesIO(class_image)).convert("RGBA"), (90, 54)
         )
-    else:
+    elif not plain_header:
         class_rank = getattr(player, "class_rank", 0) or 0
         class_badge = assets.get(pic / f"UI_FBR_Class_{class_rank:02d}.png").resize(
             (90, 54)
         )
-    im.alpha_composite(class_badge, (620, 60))
+    if class_badge is not None:
+        im.alpha_composite(class_badge, (620, 60))
 
     # 称号条：先确定文本/字体与底色来源（落雪称号优先，NET 称号次之；
     # force_trophy_name=True 时自定义称号覆盖数据源称号——条件50/40 口径，
@@ -585,10 +612,17 @@ def draw_score_row(
 
     ``sub_of``：副行文字提取器，返回 None 回退默认「定数 -> 单曲Ra」；
     供第三方扩展把该行替换为自有数据展示（如导分插件的游玩次数）。
+
+    行对象携带 ``rare_bonus``（希少ボーナス加算值，2fRATE 排行榜行专用临时
+    属性）时在 fc/fs 槽位绘制加算 chip；携带 ``plain_slots``（真值）时该行
+    换用无灰圆占位的底图变体（帧无连击/Sync 数据）；普通行无这些属性零变化。
     """
     diff = score.level_index.value  # LevelIndex.value 恰为 DIFF_*_COLORS 下标 0-4
     if score.type == SongType.UTAGE:
         im.alpha_composite(_utage_score_bg(), (x, y))
+    elif getattr(score, "plain_slots", False):
+        # 排行榜行：无连击/Sync 数据，fc/fs 灰圆占位不渲染（擦除变体底图）
+        im.alpha_composite(_score_row_bg_plain(score.level_index), (x, y))
     else:
         im.alpha_composite(_score_row_bg(score.level_index), (x, y))
     cover = assets.cover(cover_song_id(score)).resize(CELL_COVER_75)
@@ -596,7 +630,12 @@ def draw_score_row(
     type_abbr = "DX" if score.type == SongType.DX else "SD"
     if badge := assets.type_badge(type_abbr, (37, 14)):
         im.alpha_composite(badge, (x + 51, y + 91))
-    rate = assets.rate_badge(score.rate, theme, size=(63, 28))
+    # rate 为 None（2fRATE 排行榜帧不带官方达成率档）时槽位留空，不画徽章
+    rate = (
+        assets.rate_badge(score.rate, theme, size=(63, 28))
+        if score.rate is not None
+        else None
+    )
     if rate is not None:
         im.alpha_composite(rate, (x + 92, y + 78))
     fc = assets.mss_icon(COMBO_FILE, score.fc, size=(34, 34))
@@ -605,6 +644,24 @@ def draw_score_row(
     fs = assets.mss_icon(SYNC_FILE, score.fs, size=(34, 34))
     if fs is not None:
         im.alpha_composite(fs, (x + 185, y + 77))
+    rare = getattr(score, "rare_bonus", 0)
+    if rare:
+        # 希少ボーナス chip：仅 2fRATE 排行榜行携带 rare_bonus 临时属性时绘制，
+        # 复用 fc/fs 空槽位（排行榜帧无 fc/fs 数据）；金底圆角小牌 + 加算值
+        draw.rounded_rectangle(
+            (x + 150, y + 80, x + 200, y + 104),
+            radius=10,
+            fill="#F2C531",
+            outline="#8A6A08",
+            width=2,
+        )
+        draw.text(
+            (x + 175, y + 92),
+            f"+{rare:.2f}",
+            font=font(14, FONT_NUM),
+            fill="#3D2E00",
+            anchor="mm",
+        )
     star_val = score.dx_star or 0
     if star50 and star_val >= 6:
         # ☆6/☆7：合成「N⭐」（官方素材仅 1-5），尺寸与官方切图调用侧一致
@@ -695,6 +752,7 @@ async def _draw_b50(
     force_trophy_name: bool = False,
     layout: str = "b50",
     star_meta: "StarMeta | None" = None,
+    plain_header: bool = False,
 ) -> Image.Image:
     """b50 系大图统一实现（draw_b50_nb / draw_b50_flat 的单源装配，勿直调）。
 
@@ -703,7 +761,7 @@ async def _draw_b50(
     :func:`_flat_row_y` 等距满卡布；头部装配与页脚两版式逐字共用。
     ``star_meta``（star50 卡）：给定时头部 DXRating 牌位改绘段位牌
     （circle 色阶牌 + 星档 + 右对齐 rating），且成绩行 DX 星启用 6★/7★
-    合成图标（其余卡面图标行为不变）。
+    合成图标（其余卡面图标行为不变）。``plain_header`` 透传 :func:`_draw_header`。
     """
     im = assets.canvas("b50.png", theme)
     draw = ImageDraw.Draw(im)
@@ -727,6 +785,7 @@ async def _draw_b50(
         force_trophy_name=force_trophy_name,
         layout=layout,
         star_meta=star_meta,
+        plain_header=plain_header,
     )
 
     # 成绩行：分区逐格网格（列几何见 table_layout，行 y 由分区行函数给出）
@@ -887,6 +946,8 @@ async def draw_star50(
     service: str | None = None,
     theme: str = DEFAULT_THEME,
     sub_of: Callable[[ScoreExtend], str | None] | None = None,
+    plain_header: bool = False,
+    icon_image: bytes | None = None,
 ) -> Image.Image:
     """star50 大图（DX 分数☆驱动的自制 rating，core.star_rate 组装后调用）。
 
@@ -895,6 +956,11 @@ async def draw_star50(
     成绩行副槽由 ``sub_of`` 给出「定数 -> 单曲 rate」，DX 星启用 6★/7★ 合成。
     ``label`` 为称号条文案（另两档数值），强制覆盖数据源称号（与条件卡同
     机制）。rating 数字与官方 rating 槽解耦——不画官方 DXRating 牌。
+
+    ``plain_header``：外部数据源卡（2fRATE 排行榜玩家，无官方 course/class
+    身份数据）置位——段位认定/でらっクラス徽章槽留空。
+    ``icon_image``：外部头像原始 bytes（排行榜玩家取榜单 icon 热链图，
+    NET 官方图标哈希名直链），player 缺失时生效，口径同 ``_draw_header``。
     """
     return await _draw_b50(
         player_name,
@@ -906,11 +972,13 @@ async def draw_star50(
         qqid=qqid,
         service=service,
         theme=theme,
+        icon_image=icon_image,
         trophy_name=truncate_hoshino(label, 36),
         force_trophy_name=True,
         sub_of=sub_of,
         layout="star50",
         star_meta=star_meta,
+        plain_header=plain_header,
     )
 
 
