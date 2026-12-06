@@ -28,7 +28,9 @@
 
 from dataclasses import dataclass
 
-from maimai_py import SongType
+from maimai_py import SongType, ScoreExtend
+
+from ..constants import SERVICE_2FRATE
 
 TOP_N = 50
 """平均参与张数：不足 50 张也 ÷50（防少量高值虚高，上游同款）。"""
@@ -251,3 +253,211 @@ class StarMeta:
     rating: float
     rank: str
     band_min: float
+
+
+# ---------------------------------------------------------------------------
+# 2fRATE 排行榜查询（ranking.html，2026-12-06 拍板定案见
+# dxscore-tools-notes.md §8.3；数据链 = ext.2frate → 本装配层 → 渲染）
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class RankRow(ScoreExtend):
+    """排行榜帧行：ScoreExtend 子类 + 渲染临时属性槽。
+
+    帧数据服务端已按公式算完（star/value/rare/estimated），消费方零复算；
+    三个槽均为渲染层消费：``rare_bonus`` 希少 chip、``star_est`` 定数缺失
+    星号、``plain_slots`` 无连击/Sync 的灰圆擦除底图标记。
+    """
+
+    __slots__ = ["plain_slots", "rare_bonus", "star_est"]
+
+
+@dataclass
+class RankBoard:
+    """榜单视图：过滤后按所选档降序 + 站上位次（竞争排名，同分并列同位次、
+    后续跳号——与站上 ranking.html 渲染口径一致）。"""
+
+    cap: int
+    entries: list  # [ext.two_frate.RankEntry]（该档有值者，降序）
+    positions: list  # 与 entries 等长的站上位次（1 起）
+
+
+_RATE_ATTR = {5: "rate_cap5", 6: "rate_cap6", 7: "rate_full"}
+"""档位 → RankEntry 的 rate 字段（榜单三列，各自独立成榜）。"""
+
+
+def entry_rate(entry, cap: int) -> float | None:
+    """榜单条目在所选档的 rate 值（未登记该档为 None）。"""
+    return getattr(entry, _RATE_ATTR[cap])
+
+
+def board_of(entries, cap: int) -> RankBoard:
+    """榜单 → 视图：formulaVersion 取在场最大、constVersion 取最多数（站上
+    页面默认视图同款——旧公式/异定数表登记不可比，不混排）→ 按档降序 +
+    竞争排名位次。"""
+    formula = max((e.raw.get("formulaVersion", "") for e in entries), default="")
+    versions: dict[str, int] = {}
+    for e in entries:
+        v = e.raw.get("constVersion")
+        if v:
+            versions[v] = versions.get(v, 0) + 1
+    version = max(versions, key=versions.get) if versions else None
+    attr = _RATE_ATTR[cap]
+    rows = [
+        e
+        for e in entries
+        if e.raw.get("formulaVersion") == formula
+        and (version is None or e.raw.get("constVersion") == version)
+        and isinstance(getattr(e, attr), int | float)
+    ]
+    rows.sort(key=lambda e: -getattr(e, attr))
+    positions = []
+    for i, e in enumerate(rows):
+        prev = rows[i - 1] if i else None
+        tie = prev is not None and getattr(prev, attr) == getattr(e, attr)
+        positions.append(positions[-1] if tie else i + 1)
+    return RankBoard(cap=cap, entries=rows, positions=positions)
+
+
+_DIFF_INDEX = {"MASTER": 3, "Re:MASTER": 4}  # 帧侧 diff → song_chart_level.level_id
+_DB_KIND = {"ST": "sd", "DX": "dx"}
+
+
+async def _rank_chart_index() -> dict:
+    """规范表 JP 视图曲名索引：``(标题/归一标题, kind, level_id) → [(song_id, 定数)]``。
+
+    dan._song_index 同款 JP 视图口径（SongSheetGroup.version 非空行），额外
+    带定数供同名异曲消歧（帧侧 const ±0.6 内命中；帧只给曲名+谱面形状）。
+    """
+    from sqlmodel import select
+
+    from . import store
+    from .songdb import norm_title
+
+    async with store.session() as db:
+        songs = {
+            row.id: row.title for row in (await db.exec(select(store.SongRow))).all()
+        }
+        jp_ids = {
+            row.song_id
+            for row in (await db.exec(select(store.SongSheetGroup))).all()
+            if row.version is not None
+        }
+        levels: dict[tuple, list] = {}
+        for row in (await db.exec(select(store.SongChartLevel))).all():
+            if row.kind in ("sd", "dx"):
+                levels.setdefault((row.song_id, row.kind, row.level_id), []).append(
+                    row.level_value
+                )
+    index: dict[tuple, list] = {}
+    for sid, title in songs.items():
+        if sid not in jp_ids:
+            continue
+        for kind in ("sd", "dx"):
+            for lid in range(5):
+                vals = levels.get((sid, kind, lid))
+                if vals:
+                    key = (title, kind, lid)
+                    index.setdefault(key, []).extend((sid, v) for v in vals)
+                    nkey = (norm_title(title), kind, lid)
+                    index.setdefault(nkey, []).extend((sid, v) for v in vals)
+    return index
+
+
+async def rank_frame_rows(frame: list[dict], index: dict) -> list[RankRow]:
+    """排行榜帧 → 渲染行：曲名+谱面形状+定数解析规范表 id（JP 视图）。
+
+    未命中 id 置 0（封面落占位灰图链）；大数字槽放 **DX 分取得率**
+    （API 无官方达成率且不可由 DX 分反推，图前文案由指令层固定说明）；
+    ``dx_star`` 取帧 star 截整（与 :func:`stars_of` 同口径，供 6★/7★ 合成）。
+    """
+    from maimai_py import LevelIndex
+
+    from .songdb import norm_title
+
+    def _resolve(t: dict) -> int:
+        kind = _DB_KIND[t["kind"]]
+        lid = _DIFF_INDEX.get(t["diff"])
+        if lid is None:
+            return 0
+        for key in ((t["name"], kind, lid), (norm_title(t["name"]), kind, lid)):
+            for sid, ds in index.get(key, ()):
+                if abs(ds - t["const"]) <= 0.6:
+                    return sid
+        return 0
+
+    rows = []
+    for t in frame:
+        row = RankRow(
+            id=_resolve(t),
+            level=t.get("level") or "",
+            level_index=LevelIndex.MASTER
+            if t["diff"] == "MASTER"
+            else LevelIndex.ReMASTER,
+            achievements=round(t["score"] / t["max"] * 100, 4) if t["max"] else None,
+            fc=None,
+            fs=None,
+            dx_score=t["score"],
+            dx_rating=None,
+            play_count=None,
+            play_time=None,
+            rate=None,  # 帧无官方档位，评级徽章槽留空（不伪造档位）
+            type=SongType.DX if t["kind"] == "DX" else SongType.STANDARD,
+            title=t["name"],
+            level_value=t["const"],
+            level_dx_score=t["max"],
+            dx_star=int(t["star"]) if t.get("star") is not None else None,
+            version=25500,
+        )
+        row.rare_bonus = t.get("rare") or 0
+        row.star_est = bool(t.get("estimated"))
+        row.plain_slots = True
+        rows.append(row)
+    return rows
+
+
+async def rank50_card(
+    entry,
+    frame: list[dict],
+    cap: int,
+    pos: int,
+    *,
+    tied: bool = False,
+    theme: str,
+) -> bytes:
+    """排行榜卡装配（渲染预览轮逐项拍板，2026-12-06）。
+
+    ``entry`` 为榜单条目、``frame`` 为其三帧中与 ``cap`` 对应的那一帧、
+    ``pos`` 为站上位次。称号条「☆Nまで 第X位」（只放榜别名次）+并列标注；
+    头像取榜单 icon（NET 官方直链，失败落默认素材链）；官方段位/クラス
+    徽章槽留空（plain_header）；页脚 Data from 2fRATE（service=2frate）。
+    """
+    from .ext import two_frate
+    from .render.best50 import star50_bytes
+
+    if cap not in SHIFT:
+        raise ValueError(f"未知 star50 档位：{cap}")
+    rating = getattr(entry, _RATE_ATTR[cap])
+    rank, band_min = rank_of(rating, cap)
+    rows = await rank_frame_rows(frame, await _rank_chart_index())
+    value_by_title = {t["name"]: t["value"] for t in frame}
+
+    def sub_of(s: RankRow) -> str:
+        # 单曲 rate 两位小数：自有 star50 卡定稿口径（三位怼上右侧 DX 分）
+        return (
+            f"{s.level_value:.1f}{'*' if s.star_est else ''}"
+            f" -> {value_by_title[s.title]:.2f}"
+        )
+
+    return await star50_bytes(
+        entry.name,
+        rows,
+        star_meta=StarMeta(rating=rating, rank=rank, band_min=band_min),
+        label=f"☆{cap}まで 第{pos}位" + ("（并列）" if tied else ""),
+        icon_image=await two_frate.fetch_player_icon(entry.icon or ""),
+        service=SERVICE_2FRATE,
+        theme=theme,
+        sub_of=sub_of,
+        plain_header=True,
+    )

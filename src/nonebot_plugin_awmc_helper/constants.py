@@ -247,6 +247,7 @@ DEFAULT_CHU_THEME = CHU_THEME_MINT
 SERVICE_DIVINGFISH = "divingfish"
 SERVICE_LXNS = "lxns"
 SERVICE_NET = "net"  # 日服 maimai でらっくす NET（官方站直连，凭据 = SEGA ID + 密码）
+SERVICE_2FRATE = "2frate"  # 2fRATE 排行榜（dxscore-tools 社区 rating，只读署名用）
 
 # 国服形式年份 → DX 代基码（随心配 S-2 口径：PLUS 尾码不分年，对齐 KarenBot
 # nowVersion 与 karenbot-combo-notes §9 S-2）。combo「回到过去」与 dan 段位名
@@ -411,6 +412,7 @@ SERVICE_DISPLAY = {
     SERVICE_DIVINGFISH: "Diving-Fish",
     SERVICE_LXNS: "Lxns-Network",
     SERVICE_NET: "maimai NET (JP)",
+    SERVICE_2FRATE: "2fRATE",
 }
 
 # 数据源 → 中文短名（面向用户的绑定/切换文案用，bind 等处共用）

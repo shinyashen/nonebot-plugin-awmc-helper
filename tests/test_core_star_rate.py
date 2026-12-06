@@ -177,3 +177,62 @@ def test_compute_star50_unknown_cap():
 
     with pytest.raises(ValueError, match="档位"):
         compute_star50([], 4)
+
+
+# ------------------------------------------------- 2fRATE 排行榜（board 视图）
+
+
+def _entry(idx, *, full=10.0, cap6=9.0, cap5=8.0, formula="v3", version="magical"):
+    """榜单条目（two_frate.RankEntry，raw dict 直构）。"""
+    from nonebot_plugin_awmc_helper.core.ext.two_frate import RankEntry
+
+    return RankEntry(
+        id=f"id{idx}",
+        name=f"p{idx}",
+        icon=None,
+        anonymous=False,
+        rate_full=full,
+        rate_cap6=cap6,
+        rate_cap5=cap5,
+        has_top50=True,
+        updated_at="",
+        raw={
+            "id": f"id{idx}",
+            "name": f"p{idx}",
+            "formulaVersion": formula,
+            "constVersion": version,
+        },
+    )
+
+
+def test_board_of_filter_sort_positions():
+    """榜单视图：formula/const 双过滤不混排 + 降序 + 竞争排名（同分并列同
+    位次、后续跳号——与站上 ranking.html 口径一致）。"""
+    from nonebot_plugin_awmc_helper.core.star_rate import board_of
+
+    entries = [
+        _entry(1, full=12.0),
+        _entry(2, full=11.5),
+        _entry(3, full=11.5),  # 并列第 2
+        _entry(4, full=11.0),  # 跳号后为第 4
+        _entry(5, full=9.9, formula="v2"),  # 旧公式 → 滤除
+        _entry(6, full=9.8, version="circleplus"),  # 异定数表 → 滤除
+        _entry(7, full=None),  # 未登记该档 → 滤除
+    ]
+    board = board_of(entries, 7)
+    assert [e.name for e in board.entries] == ["p1", "p2", "p3", "p4"]
+    assert board.positions == [1, 2, 2, 4]
+    # 名次→行映射：rk2/rk3 命中并列组内首位/次位，rk 不存在跳号
+    assert board.entries[1].name == "p2"
+    assert board.positions[1] == 2
+
+
+def test_entry_rate_and_cap_columns():
+    """entry_rate 按档取列（榜单三列各自独立成榜）。"""
+    from nonebot_plugin_awmc_helper.core.star_rate import entry_rate
+
+    e = _entry(1, full=13.324, cap6=12.288, cap5=11.037)
+    assert entry_rate(e, 7) == 13.324
+    assert entry_rate(e, 6) == 12.288
+    assert entry_rate(e, 5) == 11.037
+    assert entry_rate(_entry(2), 5) == 8.0

@@ -1,5 +1,6 @@
 """查分指令入口：b50 / b40 / ap50 / minfo / ginfo / 中二条件50。"""
 
+import re
 import asyncio
 from typing import TYPE_CHECKING
 from dataclasses import replace
@@ -69,6 +70,7 @@ from ...core.binding import (
 if TYPE_CHECKING:
     from ...core.store import UserGameProfile
     from ...core.games.chunithm.fusion import ChuSongData
+from ...core.ext import ExtError, two_frate
 from ...core.maxbest import max_bests, prefetch_covers
 from ...core.sources import (
     Capability,
@@ -549,50 +551,65 @@ async def _(
 
 
 @star5_cmd.handle()
-@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError, ExtError))
 async def _(
-    binding: UserBinding = SessionQueryBinding(
-        unbound_hint="对方尚未绑定查分器，无法代查"
-    ),
+    session: Session = UniSession(),
+    event: Event | None = None,
     message: Message = CommandArg(),
 ):
-    await _star_query(5, binding, message.extract_plain_text().strip())
+    await _star_query(5, session, event, message.extract_plain_text().strip())
 
 
 @star6_cmd.handle()
-@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError, ExtError))
 async def _(
-    binding: UserBinding = SessionQueryBinding(
-        unbound_hint="对方尚未绑定查分器，无法代查"
-    ),
+    session: Session = UniSession(),
+    event: Event | None = None,
     message: Message = CommandArg(),
 ):
-    await _star_query(6, binding, message.extract_plain_text().strip())
+    await _star_query(6, session, event, message.extract_plain_text().strip())
 
 
 @star7_cmd.handle()
-@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
+@handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError, ExtError))
 async def _(
-    binding: UserBinding = SessionQueryBinding(
-        unbound_hint="对方尚未绑定查分器，无法代查"
-    ),
+    session: Session = UniSession(),
+    event: Event | None = None,
     message: Message = CommandArg(),
 ):
-    await _star_query(7, binding, message.extract_plain_text().strip())
+    await _star_query(7, session, event, message.extract_plain_text().strip())
 
 
-async def _star_query(cap: int, binding: UserBinding, args: str) -> None:
-    """star50 系共享收尾：帮助图分支 → 全量成绩 → 三档计算 → flat 卡出图。
+_RK_PATTERN = re.compile(r"(?:rk|rank)\s*(\d{1,4})\Z", re.IGNORECASE)
+"""排行榜位次参数（``rk/rank`` + ASCII 数字；全角数字不收——用户拍板）。"""
+
+_RANK_NOTE = " 图内达成率为非官方达成率（DX 分比例计算）"
+"""排行榜卡图前固定口径说明（API 无官方达成率，行大数字为 DX 分取得率）。"""
+
+
+async def _star_query(
+    cap: int, session: Session, event: Event | None, args: str
+) -> None:
+    """star50 系共享收尾：帮助图分支 → 排行榜分支 → 全量成绩 → flat 卡出图。
 
     数据链与条件卡同源（``score_service.get_scores_all``，三源 ScoreExtend
-    均带 dx_score/物量上限/定数）；帮助分支不触成绩（linfo「帮助」参数同款，
-    渲染成主题说明图而非注册表文本）。玩家缺失时身份走渲染层默认链。
+    均带 dx_score/物量上限/定数）；帮助与排行榜分支不触成绩（帮助渲染成
+    主题说明图；排行榜为公开数据，未绑定也可查——绑定仅在 rk 分支取主题）。
+    玩家缺失时身份走渲染层默认链。
     """
-    theme = binding.theme or DEFAULT_THEME
     if args in ("帮助", "help"):
-        await UniMessage.image(raw=star_rate_render.star50_help(theme)).finish(
-            at_sender=True
-        )
+        theme = (await resolve_session_query(session, event))[0]
+        await UniMessage.image(
+            raw=star_rate_render.star50_help(
+                (theme.theme if theme is not None else None) or DEFAULT_THEME
+            )
+        ).finish(at_sender=True)
+    if (m := _RK_PATTERN.fullmatch(args)) is not None:
+        await _rank_query(cap, session, event, int(m.group(1)))
+    binding = await query_binding(
+        session, event, unbound_hint="对方尚未绑定查分器，无法代查"
+    )
+    theme = binding.theme or DEFAULT_THEME
     await score_service.notify_fetch_if_needed(binding)
     notify_slow = slow_notice()
     player = await score_service.get_player(binding, notify_slow=notify_slow)
@@ -615,6 +632,61 @@ async def _star_query(cap: int, binding: UserBinding, args: str) -> None:
         view_ids={s.id for s in songs},
     )
     await UniMessage.image(raw=png).finish(at_sender=True)
+
+
+async def _rank_query(cap: int, session: Session, event: Event | None, n: int) -> None:
+    """2fRATE 排行榜分支：rk 位次 → 榜单视图 → 单人帧 → 排行榜卡出图。
+
+    公开数据不要求绑定（未绑定可查，主题取发送者绑定缺失落默认）；位次
+    语义=站上位次（同分并列同位次、后续跳号）——跳号/越界/未公开 b50 均
+    文本说明收口。卡面口径定案见 dxscore-tools-notes.md §8.3。
+    """
+    if n < 1:
+        await UniMessage.text(" 位次从 1 起：如「7star50 rk1」查榜上第 1 名").finish(
+            at_sender=True
+        )
+    board = star_rate.board_of(await two_frate.fetch_ranking_list(), cap)
+    if n > len(board.entries):
+        await UniMessage.text(
+            f" ☆{cap}まで 榜当前共 {len(board.entries)} 人登记，无第 {n} 位"
+        ).finish(at_sender=True)
+    pos = board.positions[n - 1]
+    if pos != n:
+        await UniMessage.text(f" 第 {n} 位因并列不存在（同分并列第 {pos} 位）").finish(
+            at_sender=True
+        )
+    entry = board.entries[n - 1]
+    if not entry.has_top50:
+        rank, _ = star_rate.rank_of(star_rate.entry_rate(entry, cap), cap)
+        rates = " ／ ".join(
+            f"☆{c}まで {r:.2f}"
+            for c in reversed(star_rate.CAPS)  # 主查档（7）在前
+            if isinstance((r := star_rate.entry_rate(entry, c)), int | float)
+        )
+        await UniMessage.text(
+            f"「{entry.name}」☆{cap}まで 榜第 {pos} 位（{rank}）\n"
+            f"rating：{rates}\n该玩家未公开 b50（自行登记快照，非实时）"
+        ).finish(at_sender=True)
+    frame = (await two_frate.fetch_player_top50(entry.id)).get(
+        "full" if cap == 7 else f"cap{cap}"
+    )
+    if not frame:
+        await UniMessage.text(
+            f" 该玩家登记较早，无「☆{cap}まで」b50 数据（重新登记后可见）"
+        ).finish(at_sender=True)
+    binding, _ = await resolve_session_query(session, event)
+    png = await star_rate.rank50_card(
+        entry,
+        frame,
+        cap,
+        pos,
+        tied=board.positions[n - 2] == pos if n > 1 else False,
+        theme=(binding.theme if binding is not None else None) or DEFAULT_THEME,
+    )
+    msg = UniMessage()
+    msg += UniMessage.text(_RANK_NOTE + "\n")
+    msg += UniMessage.image(raw=png)
+    await msg.finish(at_sender=True)
 
 
 @b40.handle()

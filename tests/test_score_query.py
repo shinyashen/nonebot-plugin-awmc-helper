@@ -1905,3 +1905,188 @@ async def _player_none(binding, notify_slow=None):
 
 async def _noop(binding):
     return None
+
+
+# --------------------------------------------- star50 rk（2fRATE 排行榜查询）
+
+
+def _rank_raw(idx, *, full, has_top50=True, cap6=None, cap5=None):
+    """最小榜单条目（v3 + magical，rk 分支用）。"""
+    return {
+        "id": f"rkid{idx}",
+        "name": f"rk{idx}",
+        "icon": None,
+        "anonymous": False,
+        "rateFull": full,
+        "rateCap6": cap6,
+        "rateCap5": cap5,
+        "hasTop50": has_top50,
+        "updatedAt": "2026-12-06T00:00:00Z",
+        "formulaVersion": "v3",
+        "constVersion": "magical",
+    }
+
+
+def _rank_frame():
+    """单人两行帧（标题与 patched 索引键对齐，解析 seed id）。"""
+    return [
+        {
+            "name": "カゲロウデイズ",
+            "kind": "ST",
+            "diff": "Re:MASTER",
+            "level": "14",
+            "const": 14.1,
+            "estimated": False,
+            "score": 2628,
+            "max": 2628,
+            "star": 7,
+            "value": 14.017,
+            "rare": 0,
+        },
+        {
+            "name": "ViRTUS",
+            "kind": "DX",
+            "diff": "MASTER",
+            "level": "14+",
+            "const": 14.6,
+            "estimated": False,
+            "score": 3187,
+            "max": 3189,
+            "star": 6.9,
+            "value": 13.749,
+            "rare": 0.15,
+        },
+    ]
+
+
+def _rank_patches(m, entries, frame):
+    """rk 分支外网/库全 mock：榜单、帧、头像、JP 视图索引（seed id 1/2）。"""
+    from nonebot_plugin_awmc_helper.core import star_rate
+    from nonebot_plugin_awmc_helper.core.ext import two_frate
+
+    async def _entries():
+        from nonebot_plugin_awmc_helper.core.ext.two_frate import _entries as parse
+
+        return parse(entries)
+
+    async def _top50(pid):
+        return {"full": frame, "cap6": [], "cap5": []}
+
+    async def _icon(name):
+        return None
+
+    async def _index():
+        return {
+            ("カゲロウデイズ", "sd", 4): [(1, 14.1)],
+            ("ViRTUS", "dx", 3): [(2, 14.6)],
+        }
+
+    m.setattr(two_frate, "fetch_ranking_list", _entries)
+    m.setattr(two_frate, "fetch_player_top50", _top50)
+    m.setattr(two_frate, "fetch_player_icon", _icon)
+    m.setattr(star_rate, "_rank_chart_index", _index)
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_rank_query_rendered(app: App, db, monkeypatch):
+    """7star50 rk1：榜单视图 → 单人帧 → 排行榜卡（图前固定口径说明文本）。
+
+    期望图与真实渲染同源同参（rank50_card 同参调用，索引/头像全 mock）。"""
+    import base64
+
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.core import star_rate
+    from nonebot_plugin_awmc_helper.plugins import score_query
+
+    entries = [_rank_raw(1, full=13.324, cap6=12.288, cap5=11.037)]
+    frame = _rank_frame()
+    with monkeypatch.context() as m:
+        _rank_patches(m, entries, frame)
+        from nonebot_plugin_awmc_helper.core.ext.two_frate import (
+            _entries as parse_entries,
+        )
+
+        entry = star_rate.board_of(parse_entries(entries), 7).entries[0]
+        expected_png = await star_rate.rank50_card(
+            entry, frame, 7, 1, theme="prism_plus"
+        )
+        expected = Message(
+            [
+                MessageSegment.at(12345678),
+                MessageSegment.text(" 图内达成率为非官方达成率（DX 分比例计算）\n"),
+                MessageSegment.image(
+                    f"base64://{base64.b64encode(expected_png).decode()}"
+                ),
+            ]
+        )
+        await _send_image_reply(app, score_query.star7_cmd, "7star50 rk1", expected)
+
+
+@pytest.mark.asyncio
+async def test_rank_query_unpublished_summary(app: App, db, monkeypatch):
+    """rk 命中未公开 b50 玩家：文本摘要（位次/段位/三档 rate），无图。"""
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+
+    entries = [_rank_raw(1, full=13.324, cap6=12.288, cap5=11.037, has_top50=False)]
+    with monkeypatch.context() as m:
+        _rank_patches(m, entries, [])
+        expected = Message(
+            [
+                MessageSegment.at(12345678),
+                MessageSegment.text(
+                    " 「rk1」☆7まで 榜第 1 位（LEGEND）\n"
+                    "rating：☆7まで 13.32 ／ ☆6まで 12.29 ／ ☆5まで 11.04\n"
+                    "该玩家未公开 b50（自行登记快照，非实时）"
+                ),
+            ]
+        )
+        await _send_image_reply(app, score_query.star7_cmd, "7star50 rk1", expected)
+
+
+@pytest.mark.asyncio
+async def test_rank_query_tie_skipped(app: App, db, monkeypatch):
+    """同分并列跳号：rk2 命中并列组（同位次）→ 提示并列不存在。"""
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+
+    entries = [_rank_raw(1, full=12.0), _rank_raw(2, full=12.0)]
+    with monkeypatch.context() as m:
+        _rank_patches(m, entries, [])
+        expected = Message(
+            [
+                MessageSegment.at(12345678),
+                MessageSegment.text(" 第 2 位因并列不存在（同分并列第 1 位）"),
+            ]
+        )
+        await _send_image_reply(app, score_query.star7_cmd, "7star50 rk2", expected)
+
+
+@pytest.mark.asyncio
+async def test_rank_query_out_of_range_and_zero(app: App, db, monkeypatch):
+    """越界与 rk0：人数提示 / 用法提示（公开数据，未绑定也可查）。"""
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+
+    entries = [_rank_raw(1, full=13.0)]
+    with monkeypatch.context() as m:
+        _rank_patches(m, entries, [])
+        expected = Message(
+            [
+                MessageSegment.at(12345678),
+                MessageSegment.text(" ☆7まで 榜当前共 1 人登记，无第 9 位"),
+            ]
+        )
+        await _send_image_reply(app, score_query.star7_cmd, "7star50 rk9", expected)
+        expected0 = Message(
+            [
+                MessageSegment.at(12345678),
+                MessageSegment.text(" 位次从 1 起：如「7star50 rk1」查榜上第 1 名"),
+            ]
+        )
+        await _send_image_reply(app, score_query.star7_cmd, "7star50 rk0", expected0)
