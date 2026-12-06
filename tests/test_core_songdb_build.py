@@ -441,9 +441,7 @@ async def test_revival_version_override(db):
     g = state.groups[(397, "sd")]
     assert g.version == 27003
     assert g.date == 20261016
-    assert any(
-        "Can Do」sd 组级版本按 otoge 复活/轮换码覆盖" in w for w in result["warnings"]
-    )
+    assert any("Can Do」sd 复活换谱" in w for w in result["warnings"])
     # 屠並ぶ穀物：双族条目（SD 追加）歌级码不归属 DX 组
     assert state.groups[(1154, "dx")].version == 21000
     # Oshama：同代细粒码（24003 vs 24000）不覆盖；宴历史锚随组级一致
@@ -1536,3 +1534,155 @@ async def test_flush_pending_utage_title(db):
         remain = list((await session.exec(select(store.SongPending))).all())
     # id 未到位的普通 pending 不受影响
     assert [p.key for p in remain] == ["title:物語はここから"]
+
+
+@pytest.mark.asyncio
+async def test_revival_rechart_overwrites_history(db):
+    """复活换谱（Can Do）：同名重上架按 otoge 新条目整组覆盖旧谱与定数历史。
+
+    （机制构造：Can Do 不在裁剪快照内，曲名/定数/物量取 otoge-db 真实条目；
+    老曲取 maimaiinfo ORANGE PLUS 真实四谱。2026-12-06 用户澄清 Q79 拍板
+    含义 = 覆盖历史。）
+    """
+    from nonebot_plugin_awmc_helper.core import songdb
+
+    old = {
+        "397": {
+            "type": "SD",
+            "basic_info": {
+                "title": "Can Do",
+                "artist": "GRANRODEO [PV]",
+                "genre": "流行&动漫",
+                "bpm": "200",
+                "from": "maimai ORANGE PLUS",
+            },
+            "charts": [
+                {"notes": [135, 6, 3, 7], "charter": "-"},
+                {"notes": [273, 9, 5, 12], "charter": "-"},
+                {"notes": [368, 14, 19, 22], "charter": "Jack"},
+                {"notes": [446, 37, 64, 34], "charter": "mai-Star"},
+            ],
+            "ds": [4.0, 6.8, 9.0, 11.8],
+            "level": ["4", "6+", "9", "11+"],
+        }
+    }
+    new = {
+        "title": "Can Do",
+        "artist": "GRANRODEO",
+        "catcode": "POPS＆アニメ",
+        "version": "27003",
+        "release": "261016",
+        "date_added": "20261016",
+        "bpm": "200",
+        "image_url": "7d34a09716db3d75.png",
+        "lev_bas": "4",
+        "lev_adv": "7+",
+        "lev_exp": "10+",
+        "lev_mas": "13",
+        "lev_remas": "13+",
+        "lev_bas_i": "4.0",
+        "lev_adv_i": "7.7",
+        "lev_exp_i": "10.8",
+        "lev_mas_i": "13.4",
+        "lev_remas_i": "13.7",
+        "lev_bas_notes": "162",
+        "lev_bas_notes_tap": "146",
+        "lev_bas_notes_hold": "8",
+        "lev_bas_notes_slide": "4",
+        "lev_bas_notes_break": "4",
+        "lev_adv_notes": "233",
+        "lev_adv_notes_tap": "199",
+        "lev_adv_notes_hold": "22",
+        "lev_adv_notes_slide": "6",
+        "lev_adv_notes_break": "6",
+        "lev_exp_notes": "415",
+        "lev_exp_notes_tap": "337",
+        "lev_exp_notes_hold": "33",
+        "lev_exp_notes_slide": "25",
+        "lev_exp_notes_break": "20",
+        "lev_exp_designer": "はっぴー",
+        "lev_mas_notes": "581",
+        "lev_mas_notes_tap": "446",
+        "lev_mas_notes_hold": "37",
+        "lev_mas_notes_slide": "64",
+        "lev_mas_notes_break": "34",
+        "lev_mas_designer": "mai-Star",
+        "lev_remas_notes": "614",
+        "lev_remas_notes_tap": "446",
+        "lev_remas_notes_hold": "19",
+        "lev_remas_notes_slide": "106",
+        "lev_remas_notes_break": "43",
+        "lev_remas_designer": "Luxizhel",
+    }
+    payloads = {
+        "maimaiinfo": old,
+        "dschange": {},
+        "otoge_db": [new],
+        "otoge_deleted": [],
+        "lxns": None,
+        "divingfish": None,
+    }
+    await songdb.rebuild(payloads)
+    state = await songdb.State.load()
+    assert state.groups[(397, "sd")].version == 27003
+    assert state.groups[(397, "sd")].date == 20261016
+    assert state.songs[397].image_url == "7d34a09716db3d75.png"
+    # 旧四谱被新条目整组覆盖：物量/定数历史全部替换，新增 Re:MASTER
+    assert [(k, lid) for (sid, k, lid) in state.charts if sid == 397] == [
+        ("sd", 0),
+        ("sd", 1),
+        ("sd", 2),
+        ("sd", 3),
+        ("sd", 4),
+    ]
+    assert state.history_of(397, "sd", 3) == [(27003, 13.4)]
+    assert state.history_of(397, "sd", 4) == [(27003, 13.7)]
+    mas = state.charts[(397, "sd", 3)]
+    rem = state.charts[(397, "sd", 4)]
+    assert (mas.notes_tap, mas.notes_hold, mas.notes_slide, mas.notes_break) == (
+        446,
+        37,
+        64,
+        34,
+    )
+    assert (
+        rem.notes_tap,
+        rem.notes_hold,
+        rem.notes_slide,
+        rem.notes_touch,
+        rem.notes_break,
+    ) == (446, 19, 106, 0, 43)
+    assert rem.designer == "Luxizhel"
+    # 幂等：下一轮 maimaiinfo 旧谱在场也不回退
+    await songdb.rebuild(payloads)
+    state = await songdb.State.load()
+    assert state.history_of(397, "sd", 3) == [(27003, 13.4)]
+    assert state.history_of(397, "sd", 4) == [(27003, 13.7)]
+    assert state.charts[(397, "sd", 3)].notes_tap == 446
+
+
+def test_revival_rechart_version_guards_same_gen_new_song():
+    """复活换谱判定：同代新曲（27001/27002 明细批次）不误判，只有跨代才覆盖。
+
+    生产实测误判面：OV3RCLOCK（组 27002/源 27000）、天靈靈地靈靈等四首
+    MAGiCAL 期内新曲组版本来自 MuNET 明细批次，源版本同为 27000 基码——
+    若按「组版本 == otoge 版本」直接重放，会把新曲当复活换谱覆盖。
+    """
+    from nonebot_plugin_awmc_helper.core import store, songdb
+
+    can_do = [
+        {"title": "Can Do", "version": "27003", "release": "261016", "lev_bas": "4"}
+    ]
+    same_gen = [
+        {"title": "OV3RCLOCK", "version": "27001", "release": "260925", "lev_bas": "4"}
+    ]
+    g = store.SongSheetGroup(song_id=1, kind="sd", version=15000)
+    assert songdb._revival_rechart_version(g, 15000, can_do, "sd") == 27003
+    g.version = 27003
+    assert songdb._revival_rechart_version(g, 15000, can_do, "sd") == 27003
+    g.version = 27001
+    assert songdb._revival_rechart_version(g, 27000, same_gen, "sd") is None
+    # 新曲首建（组=源=otoge 版本）同样不动
+    g.version = 27001
+    fresh = [{"title": "X", "version": "27001", "release": "260925", "lev_bas": "4"}]
+    assert songdb._revival_rechart_version(g, 27001, fresh, "sd") is None

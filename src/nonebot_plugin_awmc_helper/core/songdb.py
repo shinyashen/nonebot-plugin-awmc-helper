@@ -920,6 +920,17 @@ def apply_jp(state: State, jp: dict[int, Entry], otoge: OtogeData | None) -> Non
             group = state.group(song_id, kind)
             if group.version is None:
                 group.version = entry.versions.get(kind)
+            # 复活换谱：同名重上架（Can Do）按 otoge 条目整组覆盖旧谱与历史，
+            # 早于 maimaiinfo 逐谱写入，避免旧谱当场回写；每轮重放保幂等
+            if kind in ("sd", "dx") and otoge_items:
+                revival = _revival_rechart_version(
+                    group, entry.versions.get(kind), otoge_items, kind
+                )
+                if revival is not None:
+                    _apply_otoge_rechart(
+                        state, song_id, kind, entry.title, group, otoge_items, revival
+                    )
+                    continue
             for level_id, chart in charts.items():
                 target = state.chart(song_id, kind, level_id)
                 target.designer = target.designer or chart.designer
@@ -1219,6 +1230,149 @@ def _apply_revival_version(
             state.levels[(song_id, kind, level_id)] = [(revival, points[0][1])]
     state.warn(
         f"「{title}」{kind} 组级版本按 otoge 复活/轮换码覆盖：{previous} → {revival}"
+    )
+
+
+_OTOG_RECART_LEVELS = (
+    ("bas", 0),
+    ("adv", 1),
+    ("exp", 2),
+    ("mas", 3),
+    ("remas", 4),
+)
+"""复活换谱的 otoge 难度字段后缀（Re:MASTER 两族都叫 ``remas``）。"""
+
+
+def _revival_rechart_version(
+    group: store.SongSheetGroup,
+    source_version: int | None,
+    items: list[dict],
+    kind: str,
+) -> int | None:
+    """返回需要整组覆盖的复活批次码；非复活返回 None。
+
+    判据与 :func:`_apply_revival_version` 同源（单族 + ``release`` ≠0 + 跨代更大），
+    额外把「组版本已等于该复活码」视为**已应用、需逐轮重放**：否则下一轮
+    maimaiinfo 的旧谱回写会把覆盖结果冲掉（Can Do 生产实测：组版本早已 27003，
+    谱面仍是旧四谱）。``source_version`` 是 maimaiinfo 侧的登场版本——新曲
+    首建时组版本本就等于 otoge 版本，不能误判为复活；只有组版本超前于
+    maimaiinfo 源版本时才说明组版本来自复活覆盖。同代细粒码（基码相同）不算
+    换谱，维持原充实语义。
+    """
+    revival = _otoge_revival_version(items, kind)
+    if revival is None or group.version is None:
+        return None
+    if group.version == revival:
+        # 已应用复活码：只有 maimaiinfo 源版本仍是跨代老版时才重放；
+        # 同代新曲（MAGiCAL 27001/27002 明细批次）源版本基码相同，不误判
+        if source_version is None:
+            return None
+        base_source = align_version_code(source_version)
+        base_revival = align_version_code(revival)
+        if base_source is None or base_revival is None or base_source == base_revival:
+            return None
+        return revival
+    base_revival = align_version_code(revival)
+    base_current = align_version_code(group.version)
+    if base_revival is None or base_current is None or base_revival == base_current:
+        return None
+    return revival if revival > group.version else None
+
+
+def _apply_otoge_rechart(
+    state: State,
+    song_id: int,
+    kind: str,
+    title: str,
+    group: store.SongSheetGroup,
+    items: list[dict],
+    revival: int,
+) -> None:
+    """复活换谱：用 otoge 当前条目**整组覆盖**旧曲谱面与定数历史。
+
+    2026-12-06 用户澄清 Q79 拍板含义：同名重上架（实测 Can Do）就是覆盖历史
+    ——组版本/日期更迭之外，谱面集、物量、谱师、逐难度定数历史整体替换为新
+    条目的当前值；新条目没有的旧难度删除，新条目新增的难度（Re:MASTER）建行。
+    定数历史重置为该复活批次的单点，旧的多变化点不再保留。
+
+    幂等：每轮重建都会在 maimaiinfo 写完旧谱后再次重放本函数，保证覆盖结果
+    不随上游旧数据回退。缺 ``*_i`` 的难度保留原历史（数据缺失不删档）；条目
+    一张谱面字段都没有时直接返回，避免误删整组。
+    """
+    prefix = "dx_lev" if kind == "dx" else "lev"
+    exclude = _OTOGE_FAMILY_EXCLUDE[kind]
+    selected = [
+        item
+        for item in items
+        if _safe_int(item.get("release"))
+        and not any(item.get(f) for f in exclude)
+        and _safe_int(item.get("version")) == revival
+    ]
+    if not selected:
+        return
+    previous = group.version
+    new_ids: set[int] = set()
+    for suffix, level_id in _OTOG_RECART_LEVELS:
+        level_text = next(
+            (
+                str(item.get(f"{prefix}_{suffix}") or "").strip()
+                for item in selected
+                if str(item.get(f"{prefix}_{suffix}") or "").strip()
+            ),
+            "",
+        )
+        if not level_text:
+            continue
+        new_ids.add(level_id)
+        target = state.chart(song_id, kind, level_id)
+        for item in selected:
+            designer = str(item.get(f"{prefix}_{suffix}_designer") or "").strip()
+            if designer:
+                target.designer = designer
+                break
+        for item in selected:
+            tap = _safe_int(item.get(f"{prefix}_{suffix}_notes_tap"))
+            if tap is None:
+                continue
+            _set_notes(
+                target,
+                (
+                    tap,
+                    _safe_int(item.get(f"{prefix}_{suffix}_notes_hold")) or 0,
+                    _safe_int(item.get(f"{prefix}_{suffix}_notes_slide")) or 0,
+                    _safe_int(item.get(f"{prefix}_{suffix}_notes_touch")) or 0,
+                    _safe_int(item.get(f"{prefix}_{suffix}_notes_break")) or 0,
+                ),
+            )
+            break
+        value = None
+        for item in selected:
+            raw_value = item.get(f"{prefix}_{suffix}_i")
+            try:
+                value = float(raw_value) if raw_value is not None else None
+            except (TypeError, ValueError):
+                value = None
+            if value is not None:
+                break
+        if value is not None:
+            state.set_history(song_id, kind, level_id, [(revival, value)])
+    if not new_ids:
+        return
+    # 换谱后旧难度不再存在：清掉新条目未覆盖的难度行与定数历史
+    for chart_key in [
+        key for key in state.charts if key[0] == song_id and key[1] == kind
+    ]:
+        if chart_key[2] not in new_ids:
+            del state.charts[chart_key]
+            state.levels.pop(chart_key, None)
+    state._charts_by_song = None
+    group.version = revival
+    date = _otoge_date(kind, selected)
+    if date is not None:
+        group.date = date
+    state.warn(
+        f"「{title}」{kind} 复活换谱：{previous} → otoge {revival}，"
+        f"整组覆盖 {len(new_ids)} 张谱面（定数历史重置）"
     )
 
 
