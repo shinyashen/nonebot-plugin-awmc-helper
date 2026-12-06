@@ -1515,3 +1515,24 @@ async def test_otoge_completion_no_refresh_on_existing_jp_point(db):
     await songdb.rebuild(payloads)  # 同 payloads 的下一轮重建
     state = await songdb.State.load()
     assert state.history_of(2025, "dx", 3) == [(27000, 14.9)]
+
+
+@pytest.mark.asyncio
+async def test_flush_pending_utage_title(db):
+    """宴 pending（``[kanji]宿主``）在宿主与宴谱已入库时清理。
+
+    真实锚：快照含 `[協]ラグトレイン`（宿主 1355，kanji 協）；此前 flush 只对
+    歌名，宴条目标题永不命中 → 永久滞留（生产 ``[僕]ボックスワンターバ〜ン``
+    实测 attempts 180），2026-12-06 起按宿主+kanji 判定归并。
+    """
+    from sqlmodel import select
+
+    from nonebot_plugin_awmc_helper.core import store, songdb
+
+    await songdb.rebuild(full_payloads())
+    await songdb.upsert_pending("otoge-db", "title:[協]ラグトレイン", "missing_id", {})
+    assert await songdb.flush_pending() == 1
+    async with store.session() as session:
+        remain = list((await session.exec(select(store.SongPending))).all())
+    # id 未到位的普通 pending 不受影响
+    assert [p.key for p in remain] == ["title:物語はここから"]

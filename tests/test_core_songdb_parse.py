@@ -328,6 +328,10 @@ def test_normalize_text_and_strip_chart_prefix():
     assert normalize_text("蔵") == "藏"
     assert normalize_text("発売前夜") == "发売前夜"  # 発→发；売 为日文写法保留
     assert normalize_text("蔵") != normalize_text("表")
+    # 波ダッシュ两形态归一（U+301C 原样保留、U+FF5E 被 NFKC 转 ASCII ~）
+    assert normalize_text("ボックスワンターバ〜ン") == normalize_text(
+        "ボックスワンターバ～ン"
+    )
 
     # 剥离：单层；静态前缀穷举 dx/标准/标/宴
     assert strip_chart_prefix("dx圣诞") == ("圣诞", "dx", "prefix")
@@ -481,3 +485,84 @@ def test_parse_notes_partial_missing():
     assert bas is not None
     bas_chart = next(c for c in bas.charts if c.level_id == 0)
     assert bas_chart.notes is None  # tap 缺 → 整行无物量（物化为全 0，画 -）
+
+
+def test_parse_maimaiinfo_known_title_fixes():
+    """上游标题错字校正：maimaiinfo all_data 两例按机台 dump 形态入库。
+
+    （机制构造：两曲不在裁剪快照内，标题/定数/物量取真实数据。机台 dump
+    local/extra-sources/magical.json 实测：1989 尾「！」U+FF01、2011 用
+    波ダッシュ「〜」U+301C；all_data 分别缺「！」/用全角「～」U+FF5E。）
+    """
+    from nonebot_plugin_awmc_helper.core.songdb import parse_maimaiinfo
+
+    def _dx(title: str, ds: list[float], notes: list[list[int]]) -> dict:
+        return {
+            "type": "DX",
+            "basic_info": {
+                "title": title,
+                "artist": "x",
+                "genre": "x",
+                "bpm": 200,
+                "from": "maimai でらっくす CiRCLE PLUS",
+            },
+            "charts": [{"notes": n, "charter": "-"} for n in notes],
+            "ds": ds,
+            "level": ["4", "7+", "11", "13+"],
+        }
+
+    all_data = {
+        "11989": _dx(
+            "お返事まだカナ？おじさん構文",
+            [4.0, 7.8, 11.3, 13.6],
+            [
+                [171, 10, 4, 12, 6],
+                [276, 10, 6, 13, 10],
+                [411, 70, 18, 30, 19],
+                [469, 90, 100, 93, 41],
+            ],
+        ),
+        "12011": _dx(
+            "ボックスワンターバ～ン",
+            [3.0, 7.2, 10.0, 13.8],
+            [
+                [100, 10, 4, 0, 4],
+                [200, 10, 6, 0, 6],
+                [300, 60, 18, 0, 19],
+                [400, 80, 90, 0, 41],
+            ],
+        ),
+        "112011": {
+            "type": "UTAGE",
+            "basic_info": {
+                "title": "[僕]ボックスワンターバ～ン",
+                "artist": "x",
+                "genre": "x",
+                "bpm": 200,
+                "from": "maimai でらっくす CiRCLE PLUS",
+            },
+            "charts": [{"notes": [400, 80, 90, 0, 41], "charter": "-"}],
+            "ds": [14.0],
+            "level": ["14?"],
+        },
+    }
+    jp = parse_maimaiinfo(all_data, {})
+    assert jp[1989].title == "お返事まだカナ？おじさん構文！"
+    assert jp[2011].title == "ボックスワンターバ〜ン"
+    # 宴标题同样校正（[汉字] 前缀串整串列入修复表）
+    assert jp[2011].charts["utage"][1].title == "[僕]ボックスワンターバ〜ン"
+
+
+def test_repair_source_titles_idempotent():
+    """旧库标题自愈：精确整串替换、重复调用无副作用（重建载入后立即调用）。"""
+    from nonebot_plugin_awmc_helper.core.songdb import State, repair_source_titles
+
+    state = State()
+    state.song(1989).title = "お返事まだカナ？おじさん構文"
+    state.song(2011).title = "ボックスワンターバ～ン"
+    state.song(1).title = "Can Do"  # 非错字串不动
+    assert repair_source_titles(state) == 2
+    assert state.songs[1989].title == "お返事まだカナ？おじさん構文！"
+    assert state.songs[2011].title == "ボックスワンターバ〜ン"
+    assert state.songs[1].title == "Can Do"
+    assert repair_source_titles(state) == 0

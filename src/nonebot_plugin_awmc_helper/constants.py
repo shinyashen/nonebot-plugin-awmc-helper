@@ -289,8 +289,13 @@ _t2s_cache: dict[str, str] = {}
 
 
 def normalize_text(text: str) -> str:
-    """别名匹配归一：小写 + NFKC（全角→半角）+ 简体化（和制汉字简体输入兼容）。"""
-    lowered = unicodedata.normalize("NFKC", text).lower()
+    """别名匹配归一：小写 + NFKC（全角→半角）+ 简体化（和制汉字简体输入兼容）。
+
+    额外把波ダッシュ「〜」（U+301C）归一到 ASCII ``~``：NFKC 只把全角「～」
+    （U+FF5E）映射成 ``~``、U+301C 原样保留，两形态在标题/别名里混用会让
+    用户按视觉相同字符搜索时漏配（2026-12-06 实测 `ボックスワンターバ〜ン`）。
+    """
+    lowered = unicodedata.normalize("NFKC", text).lower().replace("〜", "~")
     if lowered not in _t2s_cache:
         _t2s_cache[lowered] = convert(lowered, "zh-cn").translate(_T2S_SUPPLEMENT)
     return _t2s_cache[lowered]

@@ -88,6 +88,42 @@ def norm_title(title: str) -> str:
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", title)).lower()
 
 
+_SOURCE_TITLE_FIXES = {
+    # maimaiinfo all_data 标题与其余全部源（机台 dump/dschange/otoge/MuNET/NET）
+    # 不一致的两处（全库实测仅此 2 曲，2026-12-06 对拍 local/extra-sources/
+    # magical.json 定案）：all_data 缺尾「！」（U+FF01）、用全角「～」（U+FF5E），
+    # 机台 dump 等分别用「！」与波ダッシュ「〜」（U+301C）。按机台 dump 权威形态
+    # 校正；utage 标题带 [汉字] 前缀，需逐串列出。
+    "お返事まだカナ？おじさん構文": "お返事まだカナ？おじさん構文！",
+    "ボックスワンターバ～ン": "ボックスワンターバ〜ン",
+    "[僕]ボックスワンターバ～ン": "[僕]ボックスワンターバ〜ン",
+}
+"""上游标题错字 → 机台 dump 形态（精确整串；只用于入库标题校正）。"""
+
+
+def _fix_source_title(title: str) -> str:
+    """maimaiinfo all_data 标题校正（已知上游错字；未命中原样返回）。"""
+    return _SOURCE_TITLE_FIXES.get(title, title)
+
+
+def repair_source_titles(state: "State") -> int:
+    """已入库标题的已知上游错字校正（幂等；重建载入后立即调用）。
+
+    只精确匹配 :data:`_SOURCE_TITLE_FIXES` 的错字串。新库由
+    :func:`parse_maimaiinfo` 直接写对；本函数负责旧库/历史行自愈。必须早于
+    ``apply_missing``：标题参与 otoge 现役判定，错标题会被误判为「JP 已移除」
+    而把组版本置空甚至整曲删除（2026-12-06 实测）。
+    """
+    changed = 0
+    for row in state.songs.values():
+        fixed = _SOURCE_TITLE_FIXES.get(row.title)
+        if fixed is not None and fixed != row.title:
+            logger.info(f"songdb: 标题校正「{row.title}」→「{fixed}」（id={row.id}）")
+            row.title = fixed
+            changed += 1
+    return changed
+
+
 # ---------------------------------------------------------------------------
 # 中二/音击侧别（「オンゲキ＆CHUNITHM」大类出身判定，song-db-design §2.22 /
 # karenbot-combo-notes §12.3/§12.4）：norm_title ∈ ongeki 原创栏标题集 → 音击，
@@ -270,13 +306,14 @@ def parse_maimaiinfo(all_data: dict[str, dict], dschange: dict) -> dict[int, Ent
             kind = "sd" if item.get("type") == "SD" else "dx"
             song_id, level_id = root_song_id(int(key)), 0
         info = item.get("basic_info", {})
+        src_title = _fix_source_title(info.get("title", ""))
         entry = songs.setdefault(song_id, Entry(song_id=song_id))
-        entry.title = entry.title or info.get("title", "")
+        entry.title = entry.title or src_title
         entry.artist = entry.artist or info.get("artist", "")
         entry.genre = entry.genre or info.get("genre", "")
         entry.bpm = entry.bpm or str(info.get("bpm", "") or "")
 
-        entry_title = info.get("title", "") or entry.title
+        entry_title = src_title or entry.title
         group = entry.group(kind)
         version = _source_version(info.get("from"))
         if version is None:
@@ -1455,6 +1492,9 @@ async def rebuild(
     （已写日志，供通知拼接）；``removed_ids`` 供外部补充源合并排除。
     """
     state = await State.load()
+    # 已知上游标题错字先自愈：必须早于 apply_jp/apply_missing（标题参与 otoge
+    # 现役判定，错标题会被误判为 JP 已移除；见 repair_source_titles docstring）
+    repair_source_titles(state)
     jp: dict[int, Entry] = {}
     if payloads.get("maimaiinfo") is not None and payloads.get("dschange") is not None:
         jp = parse_maimaiinfo(payloads["maimaiinfo"], payloads["dschange"])
@@ -2115,23 +2155,52 @@ async def refresh_all(
 # ---------------------------------------------------------------------------
 
 
+_UTAGE_PENDING_TITLE_RE = re.compile(r"^\[([^\]]+)\](.+)$")
+"""宴 pending 标题 ``[kanji]宿主``。
+
+宿主须非空，避免把歌名恰好以 ``]`` 开头的曲误拆。"""
+
+
 async def flush_pending() -> int:
     """批量归并 ``song_pending``：id 已到位（标题 join 命中）即删行，否则计数重试。
 
     入表本身由常规合并完成（id 到位后 maimaiinfo/otoge join 自然生效），此处只做
     收尾清理与重试计数（超阈值由调用方降频）。返回本次归并条数。
+
+    宴 pending 的 key 是 ``[kanji]宿主`` 形态（otoge 宴条目标题），与宿主歌名
+    不等：宿主曲在册且该 kanji 的宴谱已入库即视为归并（宴谱按 kanji 挂宿主，
+    宿主/宴数据已由 apply_jp 的 chart 级 join 落地；2026-12-06 起清理，
+    此前 ``[僕]ボックスワンターバ〜ン`` 等行会永久滞留）。
     """
     from datetime import datetime
 
     async with store.session() as session:
         rows = list((await session.exec(select(store.SongPending))).all())
         # 只取标题一列：整库 State.load() 数千行全表物化只为对标题集，杀鸡用牛刀
-        db_titles = (await session.exec(select(store.SongRow.title))).all()
-        titles = {norm_title(t) for t in db_titles if t}
+        song_rows = (
+            await session.exec(select(store.SongRow.id, store.SongRow.title))
+        ).all()
+        titles = {norm_title(r.title) for r in song_rows if r.title}
+        title_by_id = {r.id: r.title for r in song_rows}
+        utage_rows = (
+            await session.exec(
+                select(store.SongChart.song_id, store.SongChart.kanji).where(
+                    store.SongChart.kind == "utage"
+                )
+            )
+        ).all()
+        utage_keys = {
+            (norm_title(title_by_id.get(song_id, "")), kanji)
+            for song_id, kanji in utage_rows
+            if kanji
+        }
         merged = 0
         for row in rows:
             key = row.key.removeprefix("title:")
-            if row.reason == "missing_id" and norm_title(key) in titles:
+            resolved = norm_title(key) in titles
+            if not resolved and (m := _UTAGE_PENDING_TITLE_RE.match(key)):
+                resolved = (norm_title(m.group(2)), m.group(1)) in utage_keys
+            if row.reason == "missing_id" and resolved:
                 await session.delete(row)
                 merged += 1
                 continue
