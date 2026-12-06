@@ -13,7 +13,8 @@
 - :mod:`.otoge_pr`：otoge-db 自动化 PR 分支预读（day-0 新曲标题/封面，分层修复）；
 - :mod:`.munet`：MuNET 门户公开 API（current_jp 版本批次补充 + 别名全量走查）；
 - :mod:`.gamerch`：gamerch wiki 运行时补充源（宴谱物量等）；
-- :mod:`.net`：日服 maimai でらっくす NET 官方直连。
+- :mod:`.net`：日服 maimai でらっくす NET 官方直连；
+- :mod:`.two_frate`：2fRATE 排行榜（dxscore-tools 社区 rating，榜单/单人帧/头像）。
 
 每个模块独立客户端、独立 respx 测试；网络异常与重试口径经
 :func:`ext_request` 单源，状态码检查与 JSON 解析按各源协议自持。
