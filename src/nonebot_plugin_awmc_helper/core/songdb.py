@@ -2180,8 +2180,8 @@ async def flush_pending() -> int:
         song_rows = (
             await session.exec(select(store.SongRow.id, store.SongRow.title))
         ).all()
-        titles = {norm_title(r.title) for r in song_rows if r.title}
-        title_by_id = {r.id: r.title for r in song_rows}
+        titles = {norm_title(title) for _song_id, title in song_rows if title}
+        title_by_id = dict(song_rows)
         utage_rows = (
             await session.exec(
                 select(store.SongChart.song_id, store.SongChart.kanji).where(
