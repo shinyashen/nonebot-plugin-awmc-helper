@@ -1654,6 +1654,7 @@ async def test_mai_prefix_penetrates_from_chu(app: App, songs, chu_env):
 
 
 @pytest.mark.asyncio
+@requires_assets
 async def test_chu_id_query_uncached_jacket_hint(app: App, chu_env):
     """曲绘未缓存 → 先发「生成中」提示再出卡（2026-12-06 时序口径：
     网络获取也算出卡必要前置，不让用户白等）。"""
