@@ -163,6 +163,37 @@ async def test_aliases_of_inherit_with_strip_and_exclude(db):
 
 
 @pytest.mark.asyncio
+async def test_alias_exclude_survives_normalizer_upgrade(db):
+    """存量 alias_norm 使用旧归一键时，读写均按原文重算并可移除。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.constants import normalize_text
+
+    async with store.session() as session:
+        session.add(
+            store.WorkAliasExclude(
+                game=GAME_CHU,
+                song_id=525,
+                alias_norm="旧算法键",
+                alias="藏発両覚",
+            )
+        )
+        await session.commit()
+
+    assert normalize_text("藏発両覚") in (
+        await store.load_alias_excludes(GAME_CHU)
+    ).get(525, set())
+    assert await store.remove_alias_exclude(GAME_CHU, 525, "藏发两觉")
+    assert (await store.load_alias_excludes(GAME_CHU)).get(525, set()) == set()
+
+    # 新键包含补充平面私用区类字符；SQLite 持久化与读回必须无损。
+    assert await store.add_alias_exclude(GAME_CHU, 525, "藏発両覚")
+    assert normalize_text("藏发两觉") in (
+        await store.load_alias_excludes(GAME_CHU)
+    ).get(525, set())
+    assert await store.remove_alias_exclude(GAME_CHU, 525, "藏发两觉")
+
+
+@pytest.mark.asyncio
 async def test_local_alias_shared_write(db):
     """本地别名共享写入（D7）：已挂接同曲双游戏生效；单向传递防环。"""
     from nonebot_plugin_awmc_helper.core import work, store

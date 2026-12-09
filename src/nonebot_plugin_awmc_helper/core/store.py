@@ -1407,6 +1407,8 @@ async def work_peers_of(game: str, song_id: int) -> list[MusicWorkMember]:
 
 async def load_alias_excludes(game: str) -> dict[int, set[str]]:
     """读别名继承黑名单（game → {song_id: {alias_norm}}）。"""
+    from ..constants import normalize_text
+
     async with session() as db:
         rows = (
             await db.exec(
@@ -1415,7 +1417,10 @@ async def load_alias_excludes(game: str) -> dict[int, set[str]]:
         ).all()
     result: dict[int, set[str]] = {}
     for row in rows:
-        result.setdefault(row.song_id, set()).add(row.alias_norm)
+        # 归一算法升级后，存量行的 alias_norm 可能是旧键；原文仍在，
+        # 读时重算可避免黑名单静默失效。
+        key = normalize_text(row.alias) if row.alias else row.alias_norm
+        result.setdefault(row.song_id, set()).add(key)
     return result
 
 
@@ -1426,31 +1431,53 @@ async def add_alias_exclude(
     from ..constants import normalize_text
 
     norm = normalize_text(alias)
-    return await _add_if_absent(
-        WorkAliasExclude,
-        WorkAliasExclude.game == game,
-        WorkAliasExclude.song_id == song_id,
-        WorkAliasExclude.alias_norm == norm,
-        row=WorkAliasExclude(
-            game=game,
-            song_id=song_id,
-            alias_norm=norm,
-            alias=alias,
-            created_by=created_by,
-        ),
-    )
+    async with session() as db:
+        rows = (
+            await db.exec(
+                select(WorkAliasExclude).where(
+                    WorkAliasExclude.game == game,
+                    WorkAliasExclude.song_id == song_id,
+                )
+            )
+        ).all()
+        if any(normalize_text(row.alias or row.alias_norm) == norm for row in rows):
+            return False
+        db.add(
+            WorkAliasExclude(
+                game=game,
+                song_id=song_id,
+                alias_norm=norm,
+                alias=alias,
+                created_by=created_by,
+            )
+        )
+        await db.commit()
+        return True
 
 
 async def remove_alias_exclude(game: str, song_id: int, alias: str) -> bool:
     """移除黑名单（按归一键匹配）。"""
     from ..constants import normalize_text
 
-    return await _delete_row(
-        WorkAliasExclude,
-        WorkAliasExclude.game == game,
-        WorkAliasExclude.song_id == song_id,
-        WorkAliasExclude.alias_norm == normalize_text(alias),
-    )
+    norm = normalize_text(alias)
+    async with session() as db:
+        rows = (
+            await db.exec(
+                select(WorkAliasExclude).where(
+                    WorkAliasExclude.game == game,
+                    WorkAliasExclude.song_id == song_id,
+                )
+            )
+        ).all()
+        matched = [
+            row for row in rows if normalize_text(row.alias or row.alias_norm) == norm
+        ]
+        if not matched:
+            return False
+        for row in matched:
+            await db.delete(row)
+        await db.commit()
+        return True
 
 
 async def kv_set(key: str, payload: Any) -> None:
