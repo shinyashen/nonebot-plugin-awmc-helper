@@ -18,9 +18,9 @@ dependencies = [
   "nonebot-plugin-uninfo>=0.10.0,<1.0.0",     # 多平台用户信息获取
   "nonebot2>=2.4.3,<3.0.0",
   "numpy>=1.26.0",                            # 猜歌曲绘 FFT 裁剪
+  "opencc>=1.4.2,<2.0.0",                     # 运行时字符变体图与汉字骨架查歌
   "pillow>=10.0.0",                           # PIL 绘图
   "sqlmodel>=0.0.16",                         # 统一 SQLite ORM
-  "zhconv>=1.4.3",
 ]
 
 [project.urls]

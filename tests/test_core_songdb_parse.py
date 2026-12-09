@@ -322,11 +322,11 @@ def test_normalize_text_and_strip_chart_prefix():
     """别名归一与谱面前后缀剥离（Q31 最终语义：单层、动态 kanji、简繁兼容）。"""
     from nonebot_plugin_awmc_helper.constants import normalize_text, strip_chart_prefix
 
-    # 归一：小写 + 全角 NFKC + 简体化（含 zhconv 未覆盖的和制汉字补充表）
+    # 归一：小写 + 全角 NFKC + OpenCC 字符变体类
     assert normalize_text("ＤＸチルノ") == "dxチルノ"
     assert normalize_text("撫チルノ") == normalize_text("抚チルノ")
-    assert normalize_text("蔵") == "藏"
-    assert normalize_text("発売前夜") == "发売前夜"  # 発→发；売 为日文写法保留
+    assert normalize_text("蔵") == normalize_text("藏")
+    assert normalize_text("発売前夜") == normalize_text("发卖前夜")
     assert normalize_text("蔵") != normalize_text("表")
     # 波ダッシュ两形态归一（U+301C 原样保留、U+FF5E 被 NFKC 转 ASCII ~）
     assert normalize_text("ボックスワンターバ〜ン") == normalize_text(

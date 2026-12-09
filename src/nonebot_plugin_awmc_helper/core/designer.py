@@ -167,7 +167,7 @@ def _norm(text: str) -> str:
     return _WS_RE.sub("", _fold_kana(normalize_text(text)))
 
 
-# CURATED 归一缓存（模块常量，构建一次；build_needles 每次调用不再逐条 NFKC+zhconv）
+# CURATED 归一缓存（模块常量，构建一次；build_needles 每次调用不再逐条归一）
 _NORM_CURATED: "dict[str, tuple[str, set[str]]]" = {
     _norm(w): (w, {_norm(m) for m in ms}) for w, ms in CURATED.items()
 }

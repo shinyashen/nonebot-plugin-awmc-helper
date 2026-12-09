@@ -6,9 +6,8 @@ maimai-py 的 `Genre` 枚举值是日文分类，库未公开导出中文映射�
 
 import re
 import unicodedata
+from functools import lru_cache
 
-import zhconv.zhconv as _zhconv_mod
-from zhconv import convert
 from maimai_py import (
     Genre,
     Version,
@@ -26,29 +25,7 @@ from maimai_py.enums import (
 )
 from maimai_py.utils.coefficient import SCORE_COEFFICIENT_TABLE
 
-
-class _CloseAfterRead:
-    """read() 完成即关闭底层流的代理。
-
-    zhconv 上游（0.4.x，维护停滞）的 loaddict 用 get_module_res(filename)
-    .read() 读词典后把流直接丢弃、不显式关闭，句柄只能等 GC 兜底，会在
-    测试与长驻进程中间歇产生 ResourceWarning（unclosed file）。词典只在
-    首次转换时加载一次，这里在接入点包一层读完即关的代理，句柄确定性
-    关闭，问题从根上消掉（无需告警过滤）。
-    """
-
-    def __init__(self, stream):
-        self._stream = stream
-
-    def read(self, *args):
-        try:
-            return self._stream.read(*args)
-        finally:
-            self._stream.close()
-
-
-_orig_get_module_res = _zhconv_mod.get_module_res
-_zhconv_mod.get_module_res = lambda *res: _CloseAfterRead(_orig_get_module_res(*res))
+from .text_norm import normalize_variants
 
 # ---------------------------------------------------------------------------
 # 分类（Genre）：枚举 → 中文显示名
@@ -281,24 +258,20 @@ _CHART_BRACKET_RE = re.compile(r"^[\[［]\s*([^\]］\s])\s*[\]］]")
 # dx 前置 ASCII 字母时不剥（iidx 等英文词保护）
 _CHART_SUFFIX_RE = re.compile(r"[\s·・.。:：_-]*(标准|(?<![a-zA-Z])dx)$", re.IGNORECASE)
 
-# zhconv 未覆盖的和制汉字补充映射（2026-09-22 国服宴谱 kanji 全量实测：
-# 蔵/発/両/覚 归一后不变，用户输入 藏/发/两/觉 无法命中）
-_T2S_SUPPLEMENT = str.maketrans({"蔵": "藏", "発": "发", "両": "两", "覚": "觉"})
 
-_t2s_cache: dict[str, str] = {}
-
-
+@lru_cache(maxsize=16384)
 def normalize_text(text: str) -> str:
-    """别名匹配归一：小写 + NFKC（全角→半角）+ 简体化（和制汉字简体输入兼容）。
+    """匹配文本归一：小写 + NFKC（全角→半角）+ OpenCC 字符变体类。
 
     额外把波ダッシュ「〜」（U+301C）归一到 ASCII ``~``：NFKC 只把全角「～」
     （U+FF5E）映射成 ``~``、U+301C 原样保留，两形态在标题/别名里混用会让
     用户按视觉相同字符搜索时漏配（2026-12-06 实测 `ボックスワンターバ〜ン`）。
+
+    变体类使用单字符内部键，不承诺输出某个展示用简体字；只保证同类字形
+    在标题、别名、谱师等全部匹配面得到完全相同的键。
     """
     lowered = unicodedata.normalize("NFKC", text).lower().replace("〜", "~")
-    if lowered not in _t2s_cache:
-        _t2s_cache[lowered] = convert(lowered, "zh-cn").translate(_T2S_SUPPLEMENT)
-    return _t2s_cache[lowered]
+    return normalize_variants(lowered)
 
 
 def strip_chart_prefix(
