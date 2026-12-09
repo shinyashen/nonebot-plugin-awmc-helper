@@ -46,6 +46,7 @@ from ..constants import (
     normalize_text,
     strip_chart_prefix,
 )
+from ..text_norm import han_skeleton, title_match_tier
 
 SNAPSHOT_KEY = "songs_snapshot"
 CN_POLL_STATE_KEY = "cn_poll_state"
@@ -262,12 +263,19 @@ def _prefix_priority_songs(
     return [dual[0]] if len(dual) == 1 else songs
 
 
-def _exact_first(songs: "list[Song]", kw: str) -> "list[Song]":
-    """标题**精确命中**置顶、其余按 id 升序（maimai_py ``by_keywords``
-    精确优先语义的单源实现；``kw`` 应已 lower 归一，调用方负责子串预过滤）。"""
-    exact = [s for s in songs if s.title.lower() == kw]
-    fuzzy = [s for s in songs if s.title.lower() != kw]
-    return sorted(exact, key=lambda s: s.id) + sorted(fuzzy, key=lambda s: s.id)
+def _exact_first(songs: "list[Song]", kw: str, han_kw: str = "") -> "list[Song]":
+    """标题归一全等 > 骨架全等 > 归一子串 > 骨架子串，同档按 id 升序。"""
+
+    def key(song: Song) -> tuple[int, int]:
+        tier = title_match_tier(
+            normalize_text(song.title),
+            kw,
+            han_skeleton(song.title),
+            han_kw,
+        )
+        return (4 if tier is None else tier, song.id)
+
+    return sorted(songs, key=key)
 
 
 def list_jp_note(flags: list[bool]) -> str:
@@ -577,22 +585,32 @@ class SongService:
     async def by_title_fuzzy(
         self, title: str, scope: Scope = "cn", *, include_utage: bool = False
     ) -> list[Song]:
-        """标题子串匹配（大小写不敏感），标题**精确命中**置顶、其余按 id
-        升序（对齐 maimai_py ``by_keywords`` 的精确优先语义——用户输入完整
-        曲名时目标曲不再被子串命中群淹没在按 id 排的中间页；匹配域保持
-        title 单域：别名/曲师/谱师各有独立指令，上游的三域匹配不并入）。
+        """完整标题归一 + 汉字骨架匹配，精确命中置顶、其余按 id 升序。
+
+        完整归一负责原有大小写/NFKC/简繁/异体子串；汉字骨架忽略假名、符号、
+        英文和数字，`橙幻想乡音头` 可命中 `橙の幻想郷音頭`。`々` 不展开，
+        `〇/零` 同类。匹配域保持 title 单域：别名/曲师/谱师各有独立指令，
+        上游的三域匹配不并入。
 
         查歌族搜索域默认排宴（2026-11-14 拍板）；别名流的标题兜底传
         ``include_utage=True`` 保持宴可见（同日追加拍板）。
         """
-        kw = title.lower()
+        kw = normalize_text(title)
+        han_kw = han_skeleton(title)
         return _exact_first(
             [
                 s
                 for s in await self._songs_of_scope(scope, include_utage=include_utage)
-                if kw in s.title.lower()
+                if title_match_tier(
+                    normalize_text(s.title),
+                    kw,
+                    han_skeleton(s.title),
+                    han_kw,
+                )
+                is not None
             ],
             kw,
+            han_kw,
         )
 
     async def by_alias(self, alias: str) -> list[Song]:

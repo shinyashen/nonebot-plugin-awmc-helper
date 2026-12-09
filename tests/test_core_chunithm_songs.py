@@ -326,3 +326,31 @@ async def test_search_title_normalized(db):
     rows = await chu_song_service.search_title("優勝Princess♡")
     assert rows
     assert rows[0].id == 2605
+
+
+@pytest.mark.asyncio
+async def test_search_title_han_skeleton(db):
+    """中二标题走汉字骨架：假名与变体字形不阻断简体查询。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import ChuSongData
+
+    await chu_song_service.inject(
+        {
+            9001: ChuSongData(
+                id=9001,
+                title="橙の幻想郷音頭",
+                artist="テスト",
+                version_cn=10000,
+            ),
+            9002: ChuSongData(
+                id=9002,
+                title="零號車輛",
+                artist="seatrus",
+                version_cn=10000,
+            ),
+        }
+    )
+    assert [row.id for row in await chu_song_service.search_title("橙幻想乡音头")] == [
+        9001
+    ]
+    assert [row.id for row in await chu_song_service.search_title("〇号车辆")] == [9002]

@@ -24,6 +24,7 @@ from nonebot import logger
 
 from . import store
 from ..constants import normalize_text, strip_chart_prefix
+from ..text_norm import han_skeleton, title_match_tier
 from .games.protocol import GAME_MAIMAI, GAME_CHUNITHM, GameId, SongBrief
 from .games.chunithm.enums import ChuDifficulty, cn_version_name
 from .games.chunithm.fusion import ChuSongData, ChuChartData
@@ -141,6 +142,8 @@ class ChunithmSongService:
         # 且此类别名因「与曲名归一相同」被索引去重后无路可查（2026-12-04
         # 线上实测「中二查歌 神鸣」NOT_FOUND）
         self._title_norm: dict[int, str] = {}
+        # 汉字骨架缓存：去除非汉字后只用于搜索。
+        self._title_han: dict[int, str] = {}
 
     # -- 生命周期 ----------------------------------------------------------
 
@@ -171,6 +174,7 @@ class ChunithmSongService:
         self._catalog = catalog
         self._alias_index = index
         self._title_norm = {i: normalize_text(r.title) for i, r in catalog.items()}
+        self._title_han = {i: han_skeleton(r.title) for i, r in catalog.items()}
         self._fingerprint = self._current_fingerprint()
         if not self._ready.is_set():
             logger.info(f"中二查歌视图就绪：{len(catalog)} 曲")
@@ -189,6 +193,7 @@ class ChunithmSongService:
         self._fingerprint = None
         self._alias_index = await self._build_alias_index(catalog)
         self._title_norm = {i: normalize_text(r.title) for i, r in catalog.items()}
+        self._title_han = {i: han_skeleton(r.title) for i, r in catalog.items()}
         self._ready.set()
 
     # -- 视图与搜索域 ------------------------------------------------------
@@ -285,8 +290,11 @@ class ChunithmSongService:
         return None
 
     async def search_title(self, keyword: str, view: str = "cn") -> "list[ChuSongData]":
-        """标题子串匹配（**normalize_text 归一**：大小写/全半角/简繁/和制
-        汉字；精确命中置顶、id 升序）。
+        """完整标题归一 + 汉字骨架匹配；精确命中置顶、id 升序。
+
+        完整归一覆盖大小写/全半角/简繁/和制汉字；骨架忽略假名、符号、英文
+        和数字，`橙幻想乡音头` 可命中 `橙の幻想郷音頭`。`々` 不展开，
+        `〇/零` 同类。
 
         归一为必需而非增强：日文汉字标题（「神鳴」）对简体输入（「神鸣」）
         原始 lower 子串恒 miss，而该别名因与曲名归一相同被别名索引去重
@@ -294,12 +302,18 @@ class ChunithmSongService:
         """
         await self.ensure_loaded()
         kw = normalize_text(keyword)
-        rows = [
-            r for r in await self._view(view) if kw in self._title_norm.get(r.id, "")
-        ]
-        exact = [r for r in rows if self._title_norm.get(r.id) == kw]
-        fuzzy = [r for r in rows if self._title_norm.get(r.id) != kw]
-        return sorted(exact, key=lambda r: r.id) + sorted(fuzzy, key=lambda r: r.id)
+        han_kw = han_skeleton(keyword)
+        rows: list[tuple[int, ChuSongData]] = []
+        for row in await self._view(view):
+            tier = title_match_tier(
+                self._title_norm.get(row.id, ""),
+                kw,
+                self._title_han.get(row.id, ""),
+                han_kw,
+            )
+            if tier is not None:
+                rows.append((tier, row))
+        return [row for _, row in sorted(rows, key=lambda item: (item[0], item[1].id))]
 
     async def search_artist(self, artist: str, view: str = "cn") -> "list[ChuSongData]":
         """曲师查歌（大小写不敏感精确匹配）。"""

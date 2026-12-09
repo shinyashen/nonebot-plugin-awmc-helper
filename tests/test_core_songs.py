@@ -31,6 +31,35 @@ async def test_query_by_title_and_id(songs):
     assert {s.id for s in fuzzy} == {8}  # 大小写不敏感子串
 
 
+@pytest.mark.asyncio
+async def test_title_han_skeleton_search(songs):
+    """完整简体汉字骨架可跨假名/符号与非简体原字命中原曲。"""
+    from mocks import make_song, sample_songs, seed_service
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    custom = [
+        *sample_songs(),
+        make_song(3001, "橙の幻想郷音頭"),
+        make_song(3002, "零號車輛"),
+        make_song(3003, "神々が恋した幻想郷"),
+        make_song(3004, "千本桜"),
+        make_song(3005, "廻廻奇譚"),
+    ]
+    await seed_service(song_service, custom)
+
+    async def ids(query: str) -> list[int]:
+        return [s.id for s in await song_service.by_title_fuzzy(query)]
+
+    assert await ids("橙幻想乡音头") == [3001]
+    assert await ids("〇号车辆") == [3002]
+    assert await ids("神恋幻想乡") == [3003]
+    assert await ids("千本樱") == [3004]
+    assert await ids("回回奇谭") == [3005]
+    # 々 不展开：重复写前字不能与删除后的骨架互通
+    assert await ids("神神恋幻想乡") == []
+
+
 def test_exact_first_ordering():
     """标题精确命中置顶、其余 id 升序（上游 by_keywords 精确优先语义单源）。
 
@@ -48,11 +77,13 @@ def test_exact_first_ordering():
     ]
     # 子串预过滤（调用方职责）后进排序：「チルノの…教室」精确命中 199 置顶
     kw = "チルノのパーフェクトさんすう教室"
-    hits = [s for s in songs if kw in s.title.lower()]
-    assert [s.id for s in _exact_first(hits, kw)] == [199, 665]
+    from nonebot_plugin_awmc_helper.constants import normalize_text
+
+    hits = [s for s in songs if normalize_text(kw) in normalize_text(s.title)]
+    assert [s.id for s in _exact_first(hits, normalize_text(kw))] == [199, 665]
     # 无精确命中：纯 id 升序
-    hits = [s for s in songs if "ラグ" in s.title.lower()]
-    assert [s.id for s in _exact_first(hits, "ラグ")] == [1355]
+    hits = [s for s in songs if normalize_text("ラグ") in normalize_text(s.title)]
+    assert [s.id for s in _exact_first(hits, normalize_text("ラグ"))] == [1355]
 
 
 @pytest.mark.asyncio
@@ -403,7 +434,7 @@ async def test_local_alias_hot_reload_normalized(songs):
     assert got is not None
     assert got[0].id == 902
 
-    # 和制汉字（zhconv 未覆盖，constants 补充映射）
+    # 和制汉字（OpenCC 字符变体类）
     await store.add_local_alias(902, "蔵発両覚", "u1")
     await song_service.reload_alias_index()
     got2 = await song_service.by_alias("藏发两觉")
