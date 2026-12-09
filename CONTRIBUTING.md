@@ -37,15 +37,16 @@ uv run ruff format .   # 格式化
 
 新功能必须附带测试：
 
-- matcher 用 nonebug（`tests/fake.py` 假事件）；
-- HTTP 交互用 respx 拦截，测试不得联网；
+- matcher 用 nonebug（`tests/fake.py` 假事件）。
+- HTTP 交互用 respx 拦截，测试不得联网。
 - 绘图函数做冒烟测试（非空 PNG）。
+- 曲目等数据从真实快照取材，个人标识、凭据和成绩使用构造值。[测试快照说明](tests/data/snapshots/README.md)
 
 ## 提交 PR
 
 1. 确保测试全绿、ruff 通过；
 2. 描述清楚改动动机与影响面；
-3. 涉及指令变化的，同步更新 `docs/commands.md` 与 README。
+3. 涉及指令变化时，同步更新帮助注册表和 README，并运行 `uv run poe gen-commands` 重新生成指令手册。
 
 ## License
 

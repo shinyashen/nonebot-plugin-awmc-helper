@@ -20,13 +20,17 @@ nonebot-plugin-awmc-helper（主插件，官方《嵌套插件》结构）
 │   ├── calc.py                  分数线/推分推荐/RA 计算（maimai-py ScoreCoefficient）
 │   ├── plates.py                牌子表纯函数（牌单/牌种校验）
 │   ├── chart_card.py            查歌富卡组装（嵌 B50 成绩，多子插件共用）
+│   ├── games/                   游戏适配协议、游戏选择和中二领域模型
+│   ├── chunithm_db.py           中二独立曲库刷新、视图与指纹
+│   ├── chunithm_songs.py        中二曲库查询与游戏适配器
+│   ├── chunithm_score.py        中二查分服务
 │   ├── help.py                  帮助注册表（类别/指令/指南三级树，M10）
 │   ├── http.py                  智能代理 transport + 共享客户端 + maimaidx.jp 证书
 │   ├── forward.py               OB11 合并转发发送出口（失败降级）
 │   ├── session_store.py         内存 TTL 会话表（授权码回填/猜歌答题单源）
 │   ├── lxns_keepalive.py        落雪令牌每日保活任务（导入即注册）
 │   ├── utils.py                 分页/会话取值/异常兜底/权限助手/SUPERUSER 通知
-│   ├── ext/                     maimai-py 未覆盖的外部 API 直连层
+│   ├── ext/                     舞萌侧及共享外部 API 直连层
 │   │   ├── yuzu.py              柚子别名申请/投票 + SSE 常驻推送
 │   │   ├── divingfish.py        水鱼 RA 排行 + OAuth 设备码授权
 │   │   ├── lxns.py              落雪 OAuth 授权码换 Token + 令牌续期
@@ -34,10 +38,10 @@ nonebot-plugin-awmc-helper（主插件，官方《嵌套插件》结构）
 │   │   ├── wahlap.py            华立机厅 location
 │   │   ├── maimaiinfo.py / otoge_db.py / otoge_pr.py / gamerch.py / munet.py
 │   │   │                        规范表管线的日侧源与补充源（曲库构建专用）
-│   └── render/                  PIL 绘图：字体/素材缓存/卡片/B50/表格/饼图/FFT 裁剪
+│   └── render/                  绘图、音频、谱面视频及中二主题（chu/）
 └── plugins/                     子插件层（每个目录独立插件，可独立停用）
-    ├── base / bind / music_query / alias / score_query
-    ├── score_tools / tables / random_song / fortune / guess / arcade / songdb
+    └── base / bind / music_query / alias / score_query / score_tools / tables
+        random_song / fortune / guess / arcade / songdb / chart_preview / dan
 ```
 
 ## 关键设计
@@ -47,6 +51,12 @@ nonebot-plugin-awmc-helper（主插件，官方《嵌套插件》结构）
 按 NoneBot 官方《嵌套插件》结构，`plugins/` 下每个子目录是独立插件。
 主插件逐个调用官方 `load_plugin("nonebot_plugin_awmc_helper.plugins.<name>")`
 加载（与文档"停用扩展"同款 API）。`awmc_disabled_plugins` 配置可按目录名停用。
+
+### 多游戏
+
+舞萌与中二按功能共用 `plugins/` 下的指令入口。`core/games/registry.py` 按显式游戏前缀、
+用户所选游戏和部署及群级开关解析本次请求。两套曲库和查分模型各自维护，共用
+`core/games/protocol.py` 定义的游戏适配接口。[子插件开发指南](subplugin-dev-guide.md#多游戏接入c1-起多游戏框架) · [中二曲库设计](chunithm-songdb.md)
 
 ### 数据层
 
@@ -83,10 +93,13 @@ nonebot-plugin-awmc-helper（主插件，官方《嵌套插件》结构）
 | 表 | 用途 |
 |---|---|
 | `user_binding` | 用户绑定（查分器凭据/主题/日服 NET 账号） |
+| `user_game_profile` | 每游戏资料、数据源配置与主题 |
 | `group_switch` | 群级开关显式覆盖（部署默认走 .env） |
 | `local_alias` | 本地别名（唯一约束，热更新） |
 | `arcade` 族 | 机厅/别称/订阅/人数流水 |
 | `song` 族 | 曲库规范表（song/sheet_group/chart/chart_level/alias/source_raw/pending） |
+| `chu_song` / `chu_chart` / `chu_alias` | 中二曲库、谱面与别名快照 |
+| `music_work` / `music_work_member` | 舞萌与中二的同曲挂接 |
 | `kv_cache` | 曲库快照、管线幂等标记、预渲染缓存键 |
 
 不入库：素材文件（static/）、.env 配置、纯内存态（授权码回填会话、猜歌对局）。
@@ -98,8 +111,8 @@ nonebot-plugin-awmc-helper（主插件，官方《嵌套插件》结构）
 
 ### ext 直连层
 
-maimai-py 未覆盖的外部接口全部收敛在 `core/ext`（含日服 NET 登录抓取 `net.py`
-与规范表管线的日侧/补充源模块）：
+舞萌侧 maimai-py 未覆盖的外部接口放在 `core/ext`，包括日服 NET 查询及曲库日侧和补充源。
+中二专用数据源入口位于 `core/games/chunithm/`。`core/ext` 中的模块
 统一共享 httpx 客户端、`ExtError`/`ExtNetworkError` 异常语义、独立 respx 测试。
 SSE 推送为常驻协程：断线指数退避 3s→60s、Last-Event-ID 断点续传。
 
@@ -124,7 +137,7 @@ on_message Rule」前置拦截，群内其他指令不受影响。
 
 ## 渲染坐标规范（以 Hoshino 为准）
 
-`core/render/` 各绘图模块的**坐标、素材引用与图层顺序，一律以 Hoshino 版
+`core/render/` 中复刻舞萌的绘图模块，其**坐标、素材引用与图层顺序以 Hoshino 版
 maimaiDX（Yuri-YuzuChaN/maimaiDX，开发机本地克隆于 `local/repos/maimaiDX/`）为
 唯一权威**；NB 版（nonebot-plugin-maimaidx）仅作结构参考。改动任何渲染布局前，
 先对照 Hoshino 同名实现（`plate_table.py` / `rating_table.py` / `score.py` /
