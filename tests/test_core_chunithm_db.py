@@ -11,6 +11,9 @@ import pytest
 
 BASE_LXNS = "https://maimai.lxns.net/api/v0/chunithm"
 BASE_OTOGE = "https://raw.githubusercontent.com/zvuc/otoge-db/main/chunithm/data"
+BASE_CHUNICONST = (
+    "https://raw.githubusercontent.com/unknnownnn003/chuni-const/main/site/data"
+)
 
 
 @pytest.fixture
@@ -47,6 +50,35 @@ def _mock_otoge(m):
         ("music-ex-deleted.json", chu_fixtures.make_otoge_deleted()),
     ):
         m.get(f"{BASE_OTOGE}/{name}").respond(json=data)
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_fetch_chuniconst_binary_catalog():
+    """catalog.gz 必须按原始字节下载，不能先走 JSON 解析。
+
+    回归：此前误用 ``fetch_github_raw``，Response.json() 在 gzip 字节上
+    抛 ``InvalidJSON``，补充源因此每轮都报“返回了无效数据”。
+    """
+    import gzip
+    import json
+
+    from nonebot_plugin_awmc_helper.core import chunithm_db
+
+    snapshot = (
+        Path(__file__).parent / "data/snapshots/chu_chuniconst_catalog.json"
+    )
+    catalog = json.loads(snapshot.read_text(encoding="utf-8"))
+    index = "catalog-test.json.gz"
+    with respx.mock(assert_all_called=True) as m:
+        m.get(f"{BASE_CHUNICONST}/manifest.json").respond(json={"index": index})
+        m.get(f"{BASE_CHUNICONST}/{index}").respond(
+            content=gzip.compress(json.dumps(catalog).encode())
+        )
+        table = await chunithm_db.fetch_chuniconst()
+
+    assert table is not None
+    assert table[2490][2] == 9.0
 
 
 @respx.mock
