@@ -20,6 +20,7 @@ dependencies = [
   "numpy>=1.26.0",                            # 猜歌曲绘 FFT 裁剪
   "opencc>=1.4.2,<2.0.0",                     # 运行时字符变体图与汉字骨架查歌
   "pillow>=10.0.0",                           # PIL 绘图
+  "pyyaml>=6.0.4",                            # 段位认定 gallery.yaml 解析
   "sqlmodel>=0.0.16",                         # 统一 SQLite ORM
 ]
 
