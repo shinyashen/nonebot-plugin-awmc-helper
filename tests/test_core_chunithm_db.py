@@ -65,9 +65,7 @@ async def test_fetch_chuniconst_binary_catalog():
 
     from nonebot_plugin_awmc_helper.core import chunithm_db
 
-    snapshot = (
-        Path(__file__).parent / "data/snapshots/chu_chuniconst_catalog.json"
-    )
+    snapshot = Path(__file__).parent / "data/snapshots/chu_chuniconst_catalog.json"
     catalog = json.loads(snapshot.read_text(encoding="utf-8"))
     index = "catalog-test.json.gz"
     with respx.mock(assert_all_called=True) as m:
