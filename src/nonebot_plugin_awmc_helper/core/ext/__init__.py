@@ -146,3 +146,23 @@ def fetch_github_raw(
         )
 
     return _fetch
+
+
+def fetch_github_bytes(
+    base_url: str, *, source: str, timeout: float = 120
+) -> "Callable[[str], Awaitable[bytes]]":
+    """GitHub raw 二进制拉取（gzip 等非 JSON 载荷）。
+
+    ``fetch_github_raw`` 固定走 ``Response.json()``，不能用于压缩文件；
+    chuni-const 的 catalog 是 ``.json.gz``，需要保留原始字节交给解析层。
+    """
+
+    async def _fetch(name: str) -> bytes:
+        url = f"{base_url}/{name}"
+        label = f"{source} {name}"
+        resp = await ext_request("GET", url, name=label, retries=2, timeout=timeout)
+        if resp.status_code != 200:
+            raise ExtError(f"{label} 拉取失败（HTTP {resp.status_code}）")
+        return resp.content
+
+    return _fetch

@@ -235,16 +235,17 @@ CHUNICONST_RAW_BASE = (
 async def fetch_chuniconst() -> "dict[int, dict[int, float]] | None":
     """chuni-const HDD 观察值拉取（manifest 解析当前 catalog 文件名）；
     失败返回 None（本轮跳过回填，JP 无定数谱面由渲染层标级下限兜底）。"""
-    from .ext import fetch_github_raw
+    from .ext import fetch_github_raw, fetch_github_bytes
     from .games.chunithm import chuniconst
 
     _fetch = fetch_github_raw(CHUNICONST_RAW_BASE, source="chuni-const")
+    _fetch_bytes = fetch_github_bytes(CHUNICONST_RAW_BASE, source="chuni-const")
     try:
         manifest = await _fetch("manifest.json")
         index = (manifest or {}).get("index")
         if not index:
             raise ValueError(f"manifest 缺 index 键：{manifest}")
-        gz = await _fetch(index)
+        gz = await _fetch_bytes(index)
         return chuniconst.parse_catalog(gz)
     except Exception as e:
         logger.warning(f"chunithm 管线：chuni-const 拉取失败（本轮跳过回填）：{e}")
