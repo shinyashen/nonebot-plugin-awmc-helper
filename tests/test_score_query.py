@@ -1557,7 +1557,6 @@ def test_max_commands_registered():
 def _patch_max_render(monkeypatch, captured: dict) -> None:
     """max 卡渲染替身：捕获 best50_bytes 实参 + 封面预取置空（零网络）。"""
     from nonebot_plugin_awmc_helper.core.render import best50 as b50mod
-    from nonebot_plugin_awmc_helper.plugins.score_query import matchers as sq
 
     async def fake_bytes(_name, head_rating, b35, b15, _s35, _s15, **kwargs):
         captured["name"] = _name
@@ -1567,11 +1566,11 @@ def _patch_max_render(monkeypatch, captured: dict) -> None:
         captured.update(kwargs)
         return b"png"
 
-    async def no_prefetch(_bests):
+    async def no_prefetch(_scores):
         return None
 
     monkeypatch.setattr(b50mod, "best50_bytes", fake_bytes)
-    monkeypatch.setattr(sq, "prefetch_covers", no_prefetch)
+    monkeypatch.setattr(b50mod, "prefetch_score_covers", no_prefetch)
 
 
 async def _assert_max_image_reply(app: App, matcher, text: str):
@@ -1742,10 +1741,13 @@ async def test_max50_generic_card_renders(app: App, db, songs, monkeypatch):
     from nonebot_plugin_awmc_helper.core.render.best50 import best50_bytes
     from nonebot_plugin_awmc_helper.plugins.score_query import matchers as sq
 
-    async def no_prefetch(_bests):
+    async def no_prefetch(_scores):
         return None
 
-    monkeypatch.setattr(sq, "prefetch_covers", no_prefetch)
+    monkeypatch.setattr(
+        "nonebot_plugin_awmc_helper.core.render.best50.prefetch_score_covers",
+        no_prefetch,
+    )
     # 期望渲染与 handler 同参（nonebug 假 bot self_id="test" 非数字 → qqid=None）
     bests = await max_bests(None)
     expected_png = await best50_bytes(

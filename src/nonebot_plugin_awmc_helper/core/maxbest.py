@@ -11,7 +11,6 @@ from maimai_py import PlayerBests, current_version, current_version_jp
 from .calc import max_scores, build_bests, max_sort_key
 from .score import score_service
 from .songs import song_service
-from .render import jp_cover
 
 
 async def max_bests(binding, *, legacy: bool = False) -> PlayerBests:
@@ -37,5 +36,6 @@ async def prefetch_covers(bests) -> None:
     在线链落缓存（JP-only 曲 / 素材包未收录的新曲补上真实封面，失败自然
     落占位图）。
     """
-    for score in bests.scores:
-        await jp_cover.get_cover_path(score.id)
+    from .render.best50 import prefetch_score_covers
+
+    await prefetch_score_covers(bests.scores)

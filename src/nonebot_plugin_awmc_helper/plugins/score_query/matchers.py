@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from ...core.store import UserGameProfile
     from ...core.games.chunithm.fusion import ChuSongData
 from ...core.ext import ExtError, two_frate
-from ...core.maxbest import max_bests, prefetch_covers
+from ...core.maxbest import max_bests
 from ...core.sources import (
     Capability,
     ChuSourceBase,
@@ -758,7 +758,6 @@ async def _max_query(session: Session, event: Event | None, *, legacy: bool) -> 
     """
     binding, _ = await resolve_session_query(session, event)
     bests = await max_bests(binding, legacy=legacy)
-    await prefetch_covers(bests)
     if legacy:
         name, layout = "理论最大B40", "b40"
         label = f"底分: {bests.rating} + 段位分: {B40_DAN_SCORE}"

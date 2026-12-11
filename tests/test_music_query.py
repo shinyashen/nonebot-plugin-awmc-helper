@@ -1655,9 +1655,8 @@ async def test_mai_prefix_penetrates_from_chu(app: App, songs, chu_env):
 
 @pytest.mark.asyncio
 @requires_assets
-async def test_chu_id_query_uncached_jacket_hint(app: App, chu_env):
-    """曲绘未缓存 → 先发「生成中」提示再出卡（2026-12-06 时序口径：
-    网络获取也算出卡必要前置，不让用户白等）。"""
+async def test_chu_id_query_uncached_jacket_renders_directly(app: App, chu_env):
+    """曲绘未缓存也按舞萌口径直接等待后出卡，不发专属「生成中」提示。"""
     import nonebot
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
@@ -1690,17 +1689,6 @@ async def test_chu_id_query_uncached_jacket_hint(app: App, chu_env):
             "get_group_member_info",
             {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
             result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
-        )
-        ctx.should_call_send(
-            event,
-            Message(
-                [
-                    MessageSegment.at(event.user_id),
-                    MessageSegment.text(" 中二查歌生成中：完成后自动发送。"),
-                ]
-            ),
-            result=None,
-            bot=bot,
         )
         ctx.should_call_send(
             event,

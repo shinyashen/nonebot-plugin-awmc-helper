@@ -30,6 +30,7 @@ from .sources import (
     source_of,
     access_denied_hint,
 )
+from .score_validation import filter_valid_scores
 
 if TYPE_CHECKING:
     from maimai_py import DivingFishPlayer
@@ -94,7 +95,8 @@ class ScoreService:
 
         两个返回类型对渲染层 duck-compatible（rating/b35/b15/scores 字段同构）。
         """
-        return await self._src(binding).get_b50(binding, notify_slow)
+        result = await self._src(binding).get_b50(binding, notify_slow)
+        return _sanitize_bests(result)
 
     async def get_minfo(
         self,
@@ -119,13 +121,20 @@ class ScoreService:
         ``SongType.UTAGE`` 收窄，指令层再按 diff_id 精确到成绩行）。
         """
         src = source_of(binding.service if binding is not None else SERVICE_DIVINGFISH)
-        return await src.get_minfo(song, binding, song_type, notify_slow)
+        result = await src.get_minfo(song, binding, song_type, notify_slow)
+        if result is None:
+            return None
+        result.scores = filter_valid_scores(result.scores, context="单曲成绩")
+        # 未绑定容错分支保留历史语义（空 PlayerSong 原样返回）；绑定查询在
+        # 异常行被全部剔除后仍按「该谱面类型无有效成绩」返回 None。
+        return result if result.scores or binding is None else None
 
     async def get_scores_all(
         self, binding: UserBinding, notify_slow=None
     ) -> MaimaiScores:
         """全量成绩（牌子 / ap50 / 表格的基础）：凭据按绑定标志确定性路由。"""
-        return await self._src(binding).get_scores_all(binding, notify_slow)
+        result = await self._src(binding).get_scores_all(binding, notify_slow)
+        return _sanitize_bests(result)
 
     async def get_plates(
         self, binding: UserBinding, plate: str, notify_slow=None
@@ -150,3 +159,19 @@ class ScoreService:
 
 score_service = ScoreService()
 """成绩服务单例。"""
+
+
+def _sanitize_bests(
+    result: MaimaiScores | PlayerBests,
+) -> MaimaiScores | PlayerBests:
+    """过滤 B50/全量成绩，并同步重算受影响的分侧统计。"""
+    b35 = filter_valid_scores(result.scores_b35, context="B35 成绩")
+    b15 = filter_valid_scores(result.scores_b15, context="B15 成绩")
+    result.scores_b35 = b35
+    result.scores_b15 = b15
+    result.rating_b35 = int(sum(score.dx_rating or 0 for score in b35))
+    result.rating_b15 = int(sum(score.dx_rating or 0 for score in b15))
+    result.rating = result.rating_b35 + result.rating_b15
+    if not isinstance(result, PlayerBests):
+        result.scores = filter_valid_scores(result.scores, context="全量成绩")
+    return result

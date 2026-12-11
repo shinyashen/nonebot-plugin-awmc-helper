@@ -488,21 +488,16 @@ async def test_revival_override_utage_history_anchors_to_rotation(db):
 
 @pytest.mark.asyncio
 async def test_disabled_means_cn_absent(db):
-    """落雪 disabled（删除/宴下架）= CN 缺失：version_cn 置 NULL；组粒度互不影响。
+    """落雪 disabled（删除/宴下架）= CN 缺失，压过水鱼滞后在列；组粒度互不影响。
 
     落雪对删除曲打标留在列表，宴条目（11xxxx 命名空间）独立于普通谱条目——
-    按真实 payload 粒度（raw id）禁用。
+    按真实 payload 粒度（raw id）禁用。水鱼仍保留删除曲时不得重新纳入。
     """
     from nonebot_plugin_awmc_helper.core import songdb
 
     await songdb.rebuild(full_payloads())
-    # 8 被禁用 + 水鱼同步移除：sd 组 version_cn 置 NULL，曲保留（JP 在列）
-    await songdb.rebuild(
-        full_payloads(
-            lxns=make_lxns(disable_ids={8}),
-            divingfish=make_divingfish(drop_ids={8}),
-        )
-    )
+    # 8 被落雪禁用、但水鱼仍滞后在列：sd 组 version_cn 仍置 NULL
+    await songdb.rebuild(full_payloads(lxns=make_lxns(disable_ids={8})))
     state = await songdb.State.load()
     assert 8 in state.songs
     g = state.groups[(8, "sd")]
@@ -512,12 +507,7 @@ async def test_disabled_means_cn_absent(db):
     assert state.groups[(30, "sd")].version_cn == 10000
     # 宴条目单独禁用（[協]ラグトレイン 宴条目 111355）：仅宴组置 NULL，
     # 同曲 DX 普通谱组（ラグトレイン 1355 条目）version_cn 保持
-    await songdb.rebuild(
-        full_payloads(
-            lxns=make_lxns(disable_ids={111355}),
-            divingfish=make_divingfish(drop_ids={111355}),
-        )
-    )
+    await songdb.rebuild(full_payloads(lxns=make_lxns(disable_ids={111355})))
     state = await songdb.State.load()
     assert state.groups[(1355, "utage")].version_cn is None
     assert state.groups[(1355, "utage")].version == 24000

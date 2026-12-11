@@ -13,6 +13,7 @@
   全 ID（落雪成绩缺 10000 位，水鱼已是全 id），标题超宽省略号截断。
 """
 
+import asyncio
 import colorsys
 from io import BytesIO
 from bisect import bisect_right
@@ -30,6 +31,7 @@ from maimai_py import (
     ScoreExtend,
 )
 
+from . import jp_cover
 from ..http import create_smart_client
 from .fonts import FONT_HAN, FONT_NUM, font
 from .tools import (
@@ -248,6 +250,24 @@ def cover_song_id(score: ScoreExtend) -> int:
     同样命中。新版本素材包未收录的新宴谱宿主由 cover 候选链落占位图。
     """
     return root_song_id(score.id)
+
+
+async def prefetch_score_covers(
+    scores: list[ScoreExtend], *, parallelism: int = 8
+) -> None:
+    """按曲绘文件 id 预取 B50 族封面（在线兜底入口的统一接线）。
+
+    水鱼成绩已是根 id，落雪 DX/宴谱可能是五/六位展示 id；渲染行卡统一按
+    ``cover_song_id`` 读取根 id 文件，因此预取也必须使用同一归一结果。
+    """
+    song_ids = list(dict.fromkeys(cover_song_id(score) for score in scores))
+    sem = asyncio.Semaphore(parallelism)
+
+    async def _one(song_id: int) -> None:
+        async with sem:
+            await jp_cover.get_cover_path(song_id)
+
+    await asyncio.gather(*(_one(song_id) for song_id in song_ids))
 
 
 def dani_plate_num(course_rank: int) -> str:
@@ -766,6 +786,7 @@ async def _draw_b50(
     （circle 色阶牌 + 星档 + 右对齐 rating），且成绩行 DX 星启用 6★/7★
     合成图标（其余卡面图标行为不变）。``plain_header`` 透传 :func:`_draw_header`。
     """
+    await prefetch_score_covers([score for section, _ in sections for score in section])
     im = assets.canvas("b50.png", theme)
     draw = ImageDraw.Draw(im)
 

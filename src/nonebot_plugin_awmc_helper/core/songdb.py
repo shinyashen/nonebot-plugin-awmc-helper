@@ -278,6 +278,8 @@ class Entry:
     genre: str = ""
     bpm: str = ""
     disabled: bool = False
+    disabled_kinds: set[str] = field(default_factory=set)
+    """落雪 disabled 命中的谱面组；同一根曲的 SD/DX/宴条目需分别处理。"""
     versions: dict[str, int | None] = field(default_factory=dict)
     charts: dict[str, dict[int, Chart]] = field(default_factory=dict)
 
@@ -514,8 +516,18 @@ def parse_lxns(song_list: dict, *, today: date | None = None) -> dict[int, Entry
         entry.artist = entry.artist or item.get("artist", "")
         entry.genre = entry.genre or item.get("genre", "")
         entry.bpm = entry.bpm or str(item.get("bpm", "") or "")
-        entry.disabled = entry.disabled or bool(item.get("disabled"))
         diffs = item.get("difficulties", {})
+        if item.get("disabled"):
+            entry.disabled = True
+            entry.disabled_kinds.update(
+                kind
+                for source_kind, kind in (
+                    ("standard", "sd"),
+                    ("dx", "dx"),
+                    ("utage", "utage"),
+                )
+                if diffs.get(source_kind)
+            )
         for diff in diffs.get("standard", []):
             entry.group("sd")[int(diff["difficulty"])] = _cn_chart(
                 diff, int(diff["difficulty"])
@@ -535,6 +547,9 @@ def parse_lxns(song_list: dict, *, today: date | None = None) -> dict[int, Entry
                 chart.left = [int(notes["left"].get(k, 0) or 0) for k in _NOTE_KEYS]
                 chart.right = [int(notes["right"].get(k, 0) or 0) for k in _NOTE_KEYS]
             entry.group("utage")[level_id] = chart
+        if item.get("disabled") and not entry.disabled_kinds:
+            # 禁用条目未携带任何难度数组时无法细分，保守按当前已知组处理。
+            entry.disabled_kinds.update(entry.charts)
     return songs
 
 
@@ -1682,13 +1697,21 @@ async def rebuild(
             # CN 缺省同步需双源确认（§7.5-B）：单源抓取失败则不做缺省判定。
             # 粒度 (song_id, kind)：落雪对禁用（删除/宴轮换下架）曲打 disabled
             # 留在列表而非移除，禁用条目不算在列；宴条目独立、可精确到宴组
+            disabled = {
+                (sid, kind)
+                for sid, entry in cn.items()
+                if entry.disabled
+                for kind in (entry.disabled_kinds or entry.charts)
+            }
             cn_known = {
                 (sid, kind)
                 for sid, entry in cn.items()
                 if not entry.disabled
                 for kind in entry.charts
             }
-            cn_known |= _df_known_kinds(df)
+            # 水鱼删除曲会滞后 retained，明确 disabled 必须压过其滞后的在列
+            # 记录（Burn My Soul 11639 实测）；双源确认只用于「两源都未收录」。
+            cn_known |= _df_known_kinds(df) - disabled
         apply_cn(state, cn, df)
     # otoge 独有 title-join（先发充实 + JP 视图准入补齐）：跑在 apply_cn 之后
     # ——落雪同步先行曲（maimaiinfo 滞后窗口）的行本轮已建，补齐单遍收敛；

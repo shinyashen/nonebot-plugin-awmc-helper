@@ -27,6 +27,15 @@ LOGIN_PAGE = (
 )
 
 
+def prefetch_off(monkeypatch, best50) -> None:
+    """B50 网络封面预热在渲染对照用例中置空（图像链另有专项测试）。"""
+
+    async def _noop(_scores):
+        return None
+
+    monkeypatch.setattr(best50, "prefetch_score_covers", _noop)
+
+
 @pytest.fixture
 async def db(tmp_path):
     from nonebot_plugin_awmc_helper.core import store
@@ -909,6 +918,7 @@ async def test_b50_net_command(app: App, db, net_service, jp_view, monkeypatch):
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.render import best50
     from nonebot_plugin_awmc_helper.core.binding import binding_service
     from nonebot_plugin_awmc_helper.core.render.best50 import best50_bytes
 
@@ -930,6 +940,7 @@ async def test_b50_net_command(app: App, db, net_service, jp_view, monkeypatch):
         return _records(), net_player
 
     monkeypatch.setattr(net_service, "fetch_records", fake_fetch)
+    prefetch_off(monkeypatch, best50)
 
     bests = await net_service.build_b50(_records())
     expected_png = await best50_bytes(
@@ -1054,6 +1065,7 @@ async def test_b50_at_net_target(app: App, db, net_service, jp_view, monkeypatch
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.core.render import best50
     from nonebot_plugin_awmc_helper.core.binding import binding_service
     from nonebot_plugin_awmc_helper.core.render.best50 import best50_bytes
 
@@ -1065,6 +1077,7 @@ async def test_b50_at_net_target(app: App, db, net_service, jp_view, monkeypatch
         return _records(), None
 
     monkeypatch.setattr(net_service, "fetch_records", fake_fetch)
+    prefetch_off(monkeypatch, best50)
 
     bests = await net_service.build_b50(_records())
     expected_png = await best50_bytes(

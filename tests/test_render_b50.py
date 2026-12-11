@@ -418,6 +418,30 @@ def test_cover_song_id_utage_uses_root_id():
     assert cover_song_id(_score(231, SongType.STANDARD)) == 231
 
 
+@pytest.mark.asyncio
+async def test_b50_cover_prefetch_uses_root_id(monkeypatch):
+    """落雪 12025 等展示 id 预取时归一到素材名 2025，并覆盖全部 B50 族。"""
+    from maimai_py import SongType
+
+    from nonebot_plugin_awmc_helper.core.render import best50
+
+    seen: list[int] = []
+
+    async def fake_cover(song_id: int):
+        seen.append(song_id)
+        return None
+
+    monkeypatch.setattr(best50.jp_cover, "get_cover_path", fake_cover)
+    await best50.prefetch_score_covers(
+        [
+            _score(12025, SongType.DX),
+            _score(111516, SongType.UTAGE),
+            _score(12025, SongType.DX),
+        ]
+    )
+    assert sorted(seen) == [1516, 2025]
+
+
 @requires_assets
 @pytest.mark.asyncio
 async def test_b50_footer_color_follows_theme(monkeypatch):

@@ -68,6 +68,77 @@ async def test_get_b50_divingfish(db, songs):
 
 
 @pytest.mark.asyncio
+async def test_score_service_filters_invalid_minfo_rows(db, songs, monkeypatch):
+    """门面层过滤异常行：普通卡只保留能精确对应谱面的成绩。"""
+    from mocks import make_score
+    from maimai_py import SongType, LevelIndex, PlayerSong
+
+    from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    song = await song_service.by_id(199)
+    assert song is not None
+    binding = await binding_service.ensure("qq", "10001")
+    invalid = make_score(
+        10199,
+        li=LevelIndex.BASIC,
+        song_type=SongType.DX,
+        dx_score=2000,
+        dx_max=700,
+    )
+    valid = make_score(10199, song_type=SongType.DX)
+    source = score_service._src(binding)
+
+    async def fake_minfo(*_args, **_kwargs):
+        return PlayerSong(song=song, scores=[invalid, valid])
+
+    monkeypatch.setattr(source, "get_minfo", fake_minfo)
+    result = await score_service.get_minfo(song, binding)
+    assert result is not None
+    assert result.scores == [valid]
+
+
+@pytest.mark.asyncio
+async def test_score_service_filters_invalid_full_scores(db, songs, monkeypatch):
+    """全量成绩先清洗再进入表格/条件/star50，异常 RA 不参与分侧合计。"""
+    from mocks import make_score
+    from maimai_py import SongType, LevelIndex, MaimaiScores
+
+    from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.client import client
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await binding_service.ensure("qq", "10001")
+    invalid = make_score(
+        11516,
+        li=LevelIndex.BASIC,
+        song_type=SongType.DX,
+        dx_score=2871,
+        dx_max=735,
+    )
+    valid = make_score(10199, song_type=SongType.DX)
+    result = MaimaiScores(client)
+    result.scores = [invalid, valid]
+    result.scores_b35 = []
+    result.scores_b15 = [invalid, valid]
+    result.rating = 999
+    result.rating_b35 = 0
+    result.rating_b15 = 999
+    source = score_service._src(binding)
+
+    async def fake_scores(*_args, **_kwargs):
+        return result
+
+    monkeypatch.setattr(source, "get_scores_all", fake_scores)
+    got = await score_service.get_scores_all(binding)
+    assert got.scores == [valid]
+    assert got.scores_b15 == [valid]
+    assert got.rating_b15 == (valid.dx_rating or 0)
+    assert got.rating == got.rating_b15
+
+
+@pytest.mark.asyncio
 async def test_error_mapping_privacy(db, songs):
     """水鱼 403（非协议类）→ 水鱼专属隐私指引（按绑定数据源给站点文案）。"""
     from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service

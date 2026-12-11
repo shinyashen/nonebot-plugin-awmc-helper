@@ -78,20 +78,9 @@ async def detail_gains(
         # 同端点量级；可选增强路径——任何失败（凭据/网络/解析）一律静默
         # 丢角标，绝不影响详情卡主输出）
         result = await src.chu_b50(binding, profile)
-    except Exception:  # noqa: BLE001——best-effort，见上
+    except Exception:
         return None
     return adapt.score_gains_of(row, result.bests)
-
-
-async def _hint_jackets(rows: "list[ChuSongData]") -> None:
-    """页内任一曲绘未落盘 → 发「生成中」提示（曲绘下载期有反馈）。
-
-    时序对齐舞萌谱面预览（2026-12-06 用户口径：网络获取也算出卡必要
-    前置，不让用户白等）；仅查歌族入口调用——random_song/fortune/guess
-    的出卡流有自己的前置输出，不加提示。
-    """
-    if any(not chu_assets.jacket_path(r.id).exists() for r in rows):
-        await UniMessage.text(" 中二查歌生成中：完成后自动发送。").send(at_sender=True)
 
 
 async def _prefetch_jackets(rows: "list[ChuSongData]") -> None:
@@ -305,12 +294,10 @@ async def search(kind: str, query, page: int = 1, *, session=None, event=None) -
         rows = await chu_song_service.search_level_value(lo, hi)
         jp_rows = await chu_song_service.search_level_value(lo, hi, "jp")
     if rows:
-        await _hint_jackets(rows)
         await render_rows(rows, page, session=session, event=event)
         return
     if jp_rows:
         flags = [not r.is_cn for r in jp_rows]
-        await _hint_jackets(jp_rows)
         await render_rows(jp_rows, page, jp_flags=flags, session=session, event=event)
         return
     if kind == "title":
@@ -330,7 +317,6 @@ async def search(kind: str, query, page: int = 1, *, session=None, event=None) -
                     f"直接搜索「{_stripped}」即可。"
                 )
             flags = [not r.is_cn for r in rows]
-            await _hint_jackets(rows)
             await render_rows(
                 rows, page, jp_flags=flags, header=header, session=session, event=event
             )
@@ -352,7 +338,6 @@ async def lookup_name(name: str, page: int = 1, *, session=None, event=None) -> 
             await reply_text(f"未找到ID为「{name}」的乐曲").finish(at_sender=True)
         row, jp = hit
         gains = await detail_gains(session, event, row) if session is not None else None
-        await _hint_jackets([row])
         await _finish_detail(
             row, jp, hint="您要找的是不是这首？", jp_before=True, gains=gains
         )
@@ -370,7 +355,6 @@ async def lookup_name(name: str, page: int = 1, *, session=None, event=None) -> 
                 f"提示：别名库已合并谱面形态别名，无需添加「{matched}」{pos}，"
                 f"直接搜索「{_stripped}」即可。"
             )
-        await _hint_jackets(rows)
         await render_rows(
             rows,
             page,
@@ -387,7 +371,6 @@ async def lookup_name(name: str, page: int = 1, *, session=None, event=None) -> 
     # 舞萌正是此路径给文字列表）
     rows = await chu_song_service.search_title(name, "jp")
     if rows:
-        await _hint_jackets(rows)
         await render_rows(
             rows,
             page,
@@ -408,7 +391,6 @@ async def lookup_name(name: str, page: int = 1, *, session=None, event=None) -> 
         lines += [f"「{r.id}」 {r.title}" for r in rows]
         lines.append("※ 请使用「id xxxxx」查询指定曲目")
         await reply_text("\n".join(lines)).finish(at_sender=True)
-    await _hint_jackets(rows)
     await _finish_list(rows, page, header=prefix, header_before=True)
 
 
@@ -419,5 +401,4 @@ async def id_query(song_id: int, *, session=None, event=None) -> None:
         await reply_text(f"未找到ID为「{song_id}」的乐曲").finish(at_sender=True)
     row, jp = hit
     gains = await detail_gains(session, event, row) if session is not None else None
-    await _hint_jackets([row])
     await _finish_detail(row, jp, gains=gains)
