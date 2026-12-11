@@ -134,7 +134,7 @@ class ScoreService:
     ) -> MaimaiScores:
         """全量成绩（牌子 / ap50 / 表格的基础）：凭据按绑定标志确定性路由。"""
         result = await self._src(binding).get_scores_all(binding, notify_slow)
-        return _sanitize_bests(result)
+        return cast(MaimaiScores, _sanitize_bests(result))
 
     async def get_plates(
         self, binding: UserBinding, plate: str, notify_slow=None
