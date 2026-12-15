@@ -59,6 +59,12 @@
 
 ### Changed
 
+- 适配国服「舞萌DX2027」：`maimai-py` 国服当前版本推进至 CiRCLE 26000，
+  国服「丸/回」牌进入正式牌单；`2026/2027` 年号分别映射到 PRiSM PLUS /
+  CiRCLE，CiRCLE PLUS 数据源版本折叠到 26000。
+- 水鱼 Developer-Token 迁移状态按官方最终时间表更新：Token 已停止签发，
+  对应端点于 2027-01-01 停止服务；本插件继续统一使用 OAuth 凭据。
+
 - 文本匹配归一从 `zhconv` 切换到运行时 OpenCC 字符变体图：使用安装包自带字符
   词典现场构图，不提交派生表；`郷/鄕/鄉/乡`、`氷/冰`、`闘/鬭/鬥/斗` 等
   任一路径字形均可互查。`zhconv` 依赖退役，旧 `work_alias_exclude.alias_norm`
