@@ -282,11 +282,12 @@ async def _(
                     f" 没有找到「{version}{kind}」牌子。{plate_kinds_hint(version)}"
                 ).finish(at_sender=True)
             # 牌单口径限制（2026-10-04 定案）：真实存在的牌子还要落在绑定
-            # 数据源的可查牌单内——国服 ≤ current_version（彩）、日服 ≤
-            # CiRCLE PLUS（回，current_version_jp 前一枚举成员）；「未」为
+            # 数据源的可查牌单内——国服 ≤ current_version（回，舞萌DX2027）、
+            # 日服 ≤ CiRCLE PLUS（回，current_version_jp 前一枚举成员）；「未」为
             # 现行代占位的日服 latest 特殊查询（plate_in_roster 内特判放行，
-            # 不进口径提示文案）。国服查日服领先牌（丸/回/未）仅完成表降级
-            # 为预览放行（sheet 侧强制日服视图、不计达成），进度总览维持拒绝
+            # 不进口径提示文案）。国服查「未」仅完成表降级为预览放行
+            # （sheet 侧强制日服视图、不计达成），进度总览维持拒绝。丸/回
+            # 已随国服 2027 实装，走正常国服查询。
             jp = score_service.view_of(binding.service) == "jp"
             preview = not jp and suffix == "完成表" and plate_is_jp_leading(version)
             if not plate_in_roster(version, jp=jp) and not preview:
@@ -461,8 +462,8 @@ help_registry.declare(
                 "分组）；\n"
                 "牌组合（真极完成表/樱极进度/舞舞进度等）走牌子专用渲染"
                 "（牌种按各代真实牌表校验，如真代无极将、霸仅者），"
-                "达成条件见「牌子条件」；日服领先牌（丸/回，及占位字「未」"
-                "指日服现行版本）国服可查完成表预览、不计达成标志。\n"
+                "达成条件见「牌子条件」；占位字「未」指日服现行版本，"
+                "国服可查完成表预览、不计达成标志。\n"
                 "【中二】条件同中二条件50（sun/新曲/紫/sss+…，标级裸数字即"
                 "条件）：完成表全量清单 + 天地/绝/勇/hard/clear/rank 盖章；"
                 "版本进度 = CN 批次分区（版本进度/全进度 = 全库；"

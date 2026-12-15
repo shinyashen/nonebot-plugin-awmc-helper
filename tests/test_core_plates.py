@@ -8,15 +8,14 @@ from mocks import make_score as _score
 
 
 def test_plate_roster_chars():
-    """CN 牌单不变（≤ current_version）；JP 牌单 = CN ∪ {丸,回}（≤ CiRCLE PLUS）。"""
+    """国服 2027 起牌单含丸/回；JP 牌单同步可查至回。"""
     from nonebot_plugin_awmc_helper.constants import PLATE_CHARS
     from nonebot_plugin_awmc_helper.core.plates import PLATE_CHARS_JP
 
-    assert PLATE_CHARS.endswith("彩")
-    assert "丸" not in PLATE_CHARS
-    assert "回" not in PLATE_CHARS
-    # 日服 PLUS 各代独立成牌，CN 罗盘键序下 丸/回 恰为追加尾段
-    assert PLATE_CHARS_JP == PLATE_CHARS + "丸回"
+    assert PLATE_CHARS.endswith("丸回")
+    assert "丸" in PLATE_CHARS
+    assert "回" in PLATE_CHARS
+    assert PLATE_CHARS_JP == PLATE_CHARS
     assert PLATE_CHARS_JP[-1] == "回"
     # 「未」不进牌单：口径边界展示仍为 latest-1（回），未仅作 latest 特殊查询
     assert "未" not in PLATE_CHARS_JP
@@ -28,7 +27,8 @@ def test_plate_version_range_jp():
 
     # CN 口径（PLUS 并代）不变——test_constants 的既有断言之外补 JP 对照
     assert plate_version_range("华") == (20000, 20999)
-    assert plate_version_range("回") == (26500, 29999)
+    assert plate_version_range("丸") == (26000, 26000)
+    assert plate_version_range("回") == (26000, 26000)
     # JP 口径：熊/华 各管半代
     assert plate_version_range("熊", jp=True) == (20000, 20499)
     assert plate_version_range("华", jp=True) == (20500, 20999)
@@ -46,20 +46,20 @@ def test_plate_version_range_jp():
 
 
 def test_plate_in_roster_and_hint():
-    """数据源可查限制：国服查 丸/廻 拒、日服查到 回 为止；拒绝文案带口径上限。"""
+    """数据源可查限制：国服 2027 起丸/回正式放行，两口径均查到 回。"""
     from nonebot_plugin_awmc_helper.core.plates import (
         plate_in_roster,
         plate_roster_hint,
     )
 
-    assert not plate_in_roster("丸", jp=False)
-    assert not plate_in_roster("廻", jp=False)  # 繁体归一 → 回，仍不在国服牌单
+    assert plate_in_roster("丸", jp=False)
+    assert plate_in_roster("廻", jp=False)  # 繁体归一 → 回，国服已实装
     assert plate_in_roster("丸", jp=True)
     assert plate_in_roster("廻", jp=True)
     assert plate_in_roster("彩", jp=True)
     assert plate_in_roster("舞", jp=False)
     assert plate_in_roster("霸", jp=True)
-    assert plate_roster_hint(False) == "国服数据源可查至「彩」代牌子"
+    assert plate_roster_hint(False) == "国服数据源可查至「回」代牌子"
     assert plate_roster_hint(True) == "日服数据源可查至「回」代牌子"
     # 未 = 现行代占位（不进牌单/口径提示）：仅日服口径的特殊查询放行
     assert plate_in_roster("未", jp=True)
@@ -79,8 +79,8 @@ def test_plate_latest_version_range():
 
 
 def test_plate_jp_leading_and_latest_name():
-    """国服预览口径分类（2026-10-05 定案）：丸/回（含繁体 廻）与 未 为日服
-    领先牌，两口径共有牌字（舞/华/彩 等）不是；提示文案版本名钉住 MAGiCAL。"""
+    """国服预览口径分类：仅「未」仍为日服现行代占位；丸/回已随 2027 并入
+    国服，两口径共有牌字均不是领先牌；提示文案版本名钉住 MAGiCAL。"""
     from maimai_py import Version, current_version_jp
 
     from nonebot_plugin_awmc_helper.core.plates import (
@@ -88,9 +88,9 @@ def test_plate_jp_leading_and_latest_name():
         plate_is_jp_leading,
     )
 
-    for ch in ("丸", "回", "廻", "未"):
+    for ch in ("未",):
         assert plate_is_jp_leading(ch)
-    for ch in ("舞", "霸", "华", "彩", "超", "祝"):
+    for ch in ("舞", "霸", "华", "彩", "超", "祝", "丸", "回", "廻"):
         assert not plate_is_jp_leading(ch)
     # 版本名与 current_version_jp 同步维护：枚举推进（公布新牌字/新代）时
     # 本断言失败提醒换名

@@ -209,6 +209,32 @@ def test_parse_lxns_cn_structure():
     assert not hasattr(cn[199].charts["utage"][0], "comment")
 
 
+def test_parse_lxns_collapses_cn_circle_plus():
+    """（构造）国服 2027 数据若仍以 CiRCLE PLUS 批次码上报，入库折叠到 26000。"""
+    from nonebot_plugin_awmc_helper.core.songdb import parse_lxns
+
+    doc = {
+        "songs": [
+            {
+                "id": "12001",
+                "title": "（构造）CiRCLE PLUS 国服曲",
+                "difficulties": {
+                    "dx": [
+                        {
+                            "difficulty": 3,
+                            "level": "13",
+                            "level_value": 13.0,
+                            "version": 26513,
+                        }
+                    ]
+                },
+            }
+        ]
+    }
+    cn = parse_lxns(doc)
+    assert cn[2001].charts["dx"][3].cn_version == 26000
+
+
 def test_parse_lxns_disabled_flag():
     from nonebot_plugin_awmc_helper.core.songdb import parse_lxns
 

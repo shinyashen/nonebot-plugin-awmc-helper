@@ -495,7 +495,7 @@ async def test_chart_card_b50_side_by_version(monkeypatch):
 
     from nonebot_plugin_awmc_helper.core.store import UserBinding
 
-    # 谱面组版本（10000/22000）< maimai_py 当前版本（25500）→ 旧曲
+    # 谱面组版本（10000/22000）< maimai_py 当前国服版本（26000）→ 旧曲
     song = make_song(
         8,
         "True Love Song",

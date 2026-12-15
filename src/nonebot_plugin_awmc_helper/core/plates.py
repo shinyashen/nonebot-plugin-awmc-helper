@@ -1,7 +1,8 @@
 """牌子（版本字 × 牌种）谱面范围判定：core 公开接口。
 
 完成表/进度渲染与 tables 插件共用；版本依据 maimai_py ``plate_to_version``
-（CN 口径：华/煌/宙/祝/宴并 PLUS，回 = CiRCLE PLUS，舞/霸为旧作全集特判）。
+（CN 口径：PLUS 并代，国服 2027 的丸/回同属 CiRCLE=26000，舞/霸为旧作
+全集特判）。
 日服口径（``plate_to_version_jp``：PLUS 各代独立成牌）由 ``jp=True`` 参数
 启用——库 ``MaimaiPlates`` 只认 CN 口径，日服数据源的牌子在插件侧本地判
 （:func:`build_local_plates`）。
@@ -181,7 +182,7 @@ def plate_in_roster(version: str, *, jp: bool) -> bool:
     国服口径 = :data:`PLATE_CHARS`（≤ ``current_version``），日服口径 =
     :data:`PLATE_CHARS_JP`（≤ CiRCLE PLUS，即 ``current_version_jp`` 前一
     枚举成员）；舞/霸双口径通用。真实存在的牌子也可能不在当前数据源口径内
-    （国服查 丸将——CiRCLE 是日服版本），由调用方给口径提示拒绝。
+    （旧版本库或某侧尚未实装），由调用方给口径提示拒绝。
     「未」（:data:`PLATE_LATEST_CHAR`）不进牌单，仅日服口径作为 latest
     特殊查询放行。
     """
@@ -240,6 +241,11 @@ def plate_version_range(version: str, *, jp: bool = False) -> tuple[int, int] | 
         # MAGiCAL（current_version_jp）尚无牌字，回 的上界推不出下一牌字，
         # 必须封到现行版本：MAGiCAL 曲目不得落入回（CiRCLE PLUS）牌范围
         hi = min(hi, current_version_jp.value - 1)
+    else:
+        # 国服合并版把 CiRCLE PLUS 折叠进 26000；CN 映射之后没有 MAGiCAL
+        # 牌字可作下一上界，必须封到 current_version，避免回牌的区间名义上
+        # 吞入日服 MAGiCAL。批次码先经 version_code_of 对齐，不受影响。
+        hi = min(hi, current_version.value)
     return (lo, hi)
 
 
@@ -266,7 +272,7 @@ def is_current_batch_code(code: int | None) -> bool:
 def is_newcomer_diff(diff: SongDifficulty) -> bool:
     """当期批次新曲谱面（判据单源 :func:`is_current_batch_code`）。
 
-    必须用 diff 原始码（不经 align）：align(25505)=25500 会把当期判据抹平；
+    必须用 diff 原始码（不经 align）：align(26005)=26000 会把当期判据抹平；
     也不能用 song.version（组级口径，与谱面归属在混组形态下不一致）。
     """
     return is_current_batch_code(diff.version)

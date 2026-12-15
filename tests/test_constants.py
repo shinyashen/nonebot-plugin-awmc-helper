@@ -63,9 +63,33 @@ def test_plate_chars_align_with_library():
     )
     assert PLATE_CHARS == derived
     assert PLATE_CHARS.startswith("舞霸")
-    # 当前国服（PRiSM PLUS）未实装的 CiRCLE 代与无牌的 初/未 不在牌单
-    assert not ({"初", "丸", "回", "未"} & set(PLATE_CHARS))
-    assert plate_to_version["回"] == Version.MAIMAI_DX_CIRCLE_PLUS
+    # 国服「舞萌DX2027」合并 CiRCLE / CiRCLE PLUS：丸、回同代进入牌单；
+    # 初与 FUTURE 占位「未」仍不进。
+    assert {"丸", "回"} <= set(PLATE_CHARS)
+    assert not ({"初", "未"} & set(PLATE_CHARS))
+    assert current_version is Version.MAIMAI_DX_CIRCLE
+    assert plate_to_version["丸"] is Version.MAIMAI_DX_CIRCLE
+    assert plate_to_version["回"] is Version.MAIMAI_DX_CIRCLE
+
+
+def test_era_year_mapping_tracks_cn_annual_packages():
+    """国服年号按一年两代合并口径：2026=PRiSM PLUS，2027=CiRCLE。"""
+    from maimai_py import Version
+
+    from nonebot_plugin_awmc_helper.constants import ERA_YEAR_TO_CODE
+
+    assert ERA_YEAR_TO_CODE[2026] == Version.MAIMAI_DX_PRISM_PLUS.value
+    assert ERA_YEAR_TO_CODE[2027] == Version.MAIMAI_DX_CIRCLE.value
+
+
+def test_cn_version_normalization_collapses_circle_plus_only():
+    """国服 2027 把 CiRCLE PLUS 及代内批次折叠到 26000；CiRCLE 批次保留。"""
+    from nonebot_plugin_awmc_helper.constants import normalize_cn_version_code
+
+    assert normalize_cn_version_code(26500) == 26000
+    assert normalize_cn_version_code(26513) == 26000
+    assert normalize_cn_version_code(26000) == 26000
+    assert normalize_cn_version_code(26005) == 26005
 
 
 def test_dx_version_codes_matches_enum_slice():
@@ -250,9 +274,9 @@ def test_plate_version_range_zhen_includes_first_gen():
     assert plate_version_range("真") == (10000, 11999)
     assert plate_version_range("超") == (12000, 12999)
     assert plate_version_range("彩") == (25500, 25999)
-    assert plate_version_range("丸") == (26000, 26499)
-    # 末段（当前最后一张牌字，上界为占位 FUTURE 前一位）
-    assert plate_version_range("回") == (26500, 29999)
+    # 国服 2027 合并 CiRCLE / CiRCLE PLUS：丸/回共同覆盖当前 26000 段。
+    assert plate_version_range("丸") == (26000, 26000)
+    assert plate_version_range("回") == (26000, 26000)
 
 
 def test_chart_display_id_rules():

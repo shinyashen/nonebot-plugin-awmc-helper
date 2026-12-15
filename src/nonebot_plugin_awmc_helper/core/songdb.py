@@ -54,6 +54,7 @@ from ..constants import (
     normalize_text,
     level_from_value,
     align_version_code,
+    normalize_cn_version_code,
 )
 
 Scope = Literal["cn", "jp"]
@@ -566,6 +567,8 @@ def _cn_chart(diff: dict, level_id: int) -> Chart:
         int(notes.get("break", 0) or 0),
     )
     chart.cn_version = diff.get("version")
+    if chart.cn_version is not None:
+        chart.cn_version = normalize_cn_version_code(chart.cn_version)
     chart.cn_level_value = diff.get("level_value")
     return chart
 
@@ -1524,6 +1527,8 @@ def _crosscheck_df(
         group = state.groups.get((song_id, kind))
         from_name = (item.get("basic_info") or {}).get("from")
         df_version = _source_version(from_name)
+        if df_version is not None:
+            df_version = normalize_cn_version_code(df_version)
         if group and group.version_cn and df_version and group.version_cn != df_version:
             state.warn(
                 f"「{entry.title}」{kind} version_cn 两源不一致："

@@ -148,8 +148,9 @@ PLATE_KIND_ZH: dict[str, str] = {
 # 完成表预渲染枚举（SUPERUSER 指令与国服更新自动触发共用，song-db-design §7.3）。
 # 牌子需求只算国服：舞/霸为旧作全集特牌（库表无映射，置首），其余牌字由
 # maimai_py ``plate_to_version`` 键序（=发售序）按「版本 ≤ 国服当前版本
-# ``current_version``」派生——库推进 current_version 后新代牌字自动纳入，
-# 未实装代（如 CiRCLE 的丸/回）不进；「初」不在牌单（M4 定表以来即无，国服牌单自真起）。
+# ``current_version``」派生——库推进 current_version 后新代牌字自动纳入。
+# 国服「舞萌DX2027」合并日服 CiRCLE / CiRCLE PLUS，故丸、回同属 26000；
+# 「初」不在牌单（M4 定表以来即无，国服牌单自真起）。
 PLATE_CHARS = "舞霸" + "".join(
     ch for ch, ver in plate_to_version.items() if ver <= current_version and ch != "初"
 )
@@ -228,8 +229,9 @@ SERVICE_2FRATE = "2frate"  # 2fRATE 排行榜（dxscore-tools 社区 rating，�
 
 # 国服形式年份 → DX 代基码（随心配 S-2 口径：PLUS 尾码不分年，对齐 KarenBot
 # nowVersion 与 karenbot-combo-notes §9 S-2）。combo「回到过去」与 dan 段位名
-# 版本前缀共用的单一事实源（原为 combo 私有表）；2018 及以前 / 2027+ 未收录，
-# 由消费方丢弃
+# 版本前缀共用的单一事实源（原为 combo 私有表）。国服一年一更合并日服两版：
+# 2026 = PRiSM PLUS 25500，2027 = CiRCLE / CiRCLE PLUS 26000；2018 及以前
+# 未收录，由消费方丢弃。
 ERA_YEAR_TO_CODE: "dict[int, int]" = {
     2019: Version.MAIMAI_DX.value,
     2020: Version.MAIMAI_DX_PLUS.value,
@@ -238,7 +240,8 @@ ERA_YEAR_TO_CODE: "dict[int, int]" = {
     2023: Version.MAIMAI_DX_FESTIVAL.value,
     2024: Version.MAIMAI_DX_BUDDIES.value,
     2025: Version.MAIMAI_DX_PRISM.value,
-    2026: Version.MAIMAI_DX_CIRCLE.value,
+    2026: Version.MAIMAI_DX_PRISM_PLUS.value,
+    2027: Version.MAIMAI_DX_CIRCLE.value,
 }
 
 # 谱面类型别名前缀：社区对同根id双谱（标准/DX/宴）的惯用区分写法
@@ -429,6 +432,21 @@ def align_version_code(version: int) -> int | None:
     """
     ver = Version.from_value(version)
     return ver.value if ver is not None else None
+
+
+def normalize_cn_version_code(version: int) -> int:
+    """国服数据源版本码 → 当前国服包的展示/判据码。
+
+    国服一年一更可能合并日服两版。当前「舞萌DX2027」把日服
+    CiRCLE PLUS（26500 及代内批次）折叠进 MAIMAI_DX_CIRCLE 26000；
+    CiRCLE 本代批次码（如 26005）保留，供当期新曲受控放行识别。
+    """
+    if (
+        current_version is Version.MAIMAI_DX_CIRCLE
+        and Version.from_value(version) is Version.MAIMAI_DX_CIRCLE_PLUS
+    ):
+        return current_version.value
+    return version
 
 
 # ---------------------------------------------------------------------------

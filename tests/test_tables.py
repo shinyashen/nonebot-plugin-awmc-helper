@@ -48,7 +48,7 @@ async def test_plate_invalid_kind_rejected(app: App):
         Adapter as OnebotV11Adapter,
     )
 
-    from nonebot_plugin_awmc_helper.plugins import tables as plugin
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     event = fake_group_message_event_v11(message="真将进度")
     expected = Message(
@@ -466,9 +466,9 @@ async def test_plate_at_net_target_routes(app: App, db, songs, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_plate_cn_roster_rejected(app: App, db):
-    """国服数据源查 丸将（CiRCLE 为日服版本）：真实存在的牌子也要落在
-    绑定源的可查牌单内，拒绝并给口径上限提示（2026-10-04 定案）。"""
+async def test_plate_cn_circle_roster_accepted(app: App, db, monkeypatch):
+    """国服「舞萌DX2027」合并 CiRCLE / CiRCLE PLUS：丸/回均进入国服正式
+    牌单，查询应进入正常进度链路而非日服领先预览。"""
     import nonebot
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import (
@@ -479,19 +479,32 @@ async def test_plate_cn_roster_rejected(app: App, db):
     from nonebot.adapters.onebot.v11 import (
         Adapter as OnebotV11Adapter,
     )
+    from nonebot_plugin_alconna.uniseg import UniMessage
 
-    from nonebot_plugin_awmc_helper.plugins import tables as plugin
     from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     # 显式钉水鱼绑定：口径限制按绑定数据源收口（默认残留行不可依赖）
     binding = await binding_service.ensure("OneBot V11", "12345678")
     await binding_service.bind_divingfish_username(binding, "tester")
 
+    async def fake_get_plates(b, plate, notify_slow=None):
+        assert plate == "丸将"
+        return ("sentinel",)
+
+    async def fake_overview(binding, plates, version, kind, page):
+        assert plates == ("sentinel",)
+        assert (version, kind) == ("丸", "将")
+        await UniMessage.text("进度 OK").finish(at_sender=True)
+
+    monkeypatch.setattr(plugin.score_service, "get_plates", fake_get_plates)
+    monkeypatch.setattr(plugin, "plate_progress_overview", fake_overview)
+
     event = fake_group_message_event_v11(message="丸将进度", user_id=12345678)
     expected = Message(
         [
             MessageSegment.at(12345678),
-            MessageSegment.text(" 没有找到「丸将」牌子。国服数据源可查至「彩」代牌子"),
+            MessageSegment.text(" 进度 OK"),
         ]
     )
     async with app.test_matcher(plugin.progress_cmd) as ctx:
@@ -633,8 +646,8 @@ async def test_plate_completion_sheet_scope_split(app: App, db, songs, monkeypat
 
 @pytest.mark.asyncio
 async def test_plate_cn_preview_routing(app: App, db, monkeypatch):
-    """国服查日服领先牌路由（2026-10-05）：完成表带 preview=True 进编排，
-    进度总览维持牌单拒绝（test_plate_cn_roster_rejected）。"""
+    """国服牌单路由：丸/回随 2027 正式实装走普通完成表；仅「未」保留
+    preview=True 的日服领先代预览。"""
     import nonebot
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
@@ -692,8 +705,8 @@ async def test_plate_cn_preview_routing(app: App, db, monkeypatch):
             ctx.should_finished()
         assert captured["args"] == (version, kind, preview)
 
-    # 丸（CiRCLE，日服领先）与 未（占位字）完成表均降级为预览放行
-    await _run("丸将完成表", "丸", "将", True)
+    await _run("丸将完成表", "丸", "将", False)
+    await _run("回将完成表", "回", "将", False)
     await _run("未将完成表", "未", "将", True)
 
 
@@ -766,24 +779,16 @@ async def test_plate_completion_cn_preview_sheet(app: App, db, songs, monkeypatc
         with pytest.raises(FinishedException):
             await sheet.plate_completion_sheet(*args, **kw)
 
-    # 丸将预览：JP 视图、成绩零拉取（无章可盖）、提示待实装
+    # 未将预览：JP 视图、成绩零拉取（无章可盖），提示须带具体版本名
+    # （未 非官方名）与待实装。
     FakeUniMessage.sent.clear()
-    await _call(None, None, cn, "丸", "将", 1, preview=True)
+    await _call(None, None, cn, "未", "将", 1, preview=True)
     assert calls["view"] == "jp"
-    assert calls["draw_pages"] == [1]  # 丸单页牌：只渲一页
+    assert calls["draw_pages"] == [1]
     assert "scores" not in calls
     (mode, parts), (finish_mode, _img) = FakeUniMessage.sent
     assert mode == "send"
-    assert "国服待实装" in parts[0]
     assert finish_mode == "finish"
-
-    # 未将预览：提示须带具体版本名（未 非官方名）与待实装
-    FakeUniMessage.sent.clear()
-    calls.pop("view", None)
-    calls.pop("draw_pages", None)
-    await _call(None, None, cn, "未", "将", 1, preview=True)
-    assert calls["view"] == "jp"
-    _mode, parts = FakeUniMessage.sent[0]
     assert "MAGiCAL" in parts[0]
     assert "待实装" in parts[0]
 

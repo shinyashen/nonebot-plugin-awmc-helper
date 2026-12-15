@@ -388,7 +388,7 @@ async def test_run_combo_record_only_split(db, songs, monkeypatch):
     from nonebot_plugin_awmc_helper.core.combo import ComboResult, parse_combo
 
     ap_new = _score(
-        199, type_=SongType.DX, fc=FCType.AP, version=25500, achievements=100.0
+        199, type_=SongType.DX, fc=FCType.AP, version=26000, achievements=100.0
     )
     ap_old = _score(624, fc=FCType.APP, version=18500, achievements=100.5)
     fc_only = _score(199, level_index=LevelIndex.EXPERT, fc=FCType.FC, version=12000)
@@ -402,7 +402,7 @@ async def test_run_combo_record_only_split(db, songs, monkeypatch):
         (199, LevelIndex.MASTER),
         (624, LevelIndex.MASTER),
     }
-    # 拆分：25500=CN 现行 → b15 侧；18500 → b35 侧
+    # 拆分：26000=CN 现行（舞萌DX2027）→ b15 侧；18500 → b35 侧
     assert [s.id for s in result.bests.scores_b15] == [199]
     assert [s.id for s in result.bests.scores_b35] == [624]
 
@@ -1087,7 +1087,7 @@ def test_era_year_parse(text: str, expect):
 @pytest.mark.parametrize(
     ("text", "expect"),
     [
-        ("dx2027", None),  # 未收录年份：token 丢弃 → 零条件静默
+        ("dx2028", None),  # 未收录年份：token 丢弃 → 零条件静默
         # dx1999：1999 不匹配 20\d{2}，「dx」按残片语义保留为 S-3 世代条件
         ("dx1999", [("era", "dx", None)]),
         ("dx", [("era", "dx", None)]),  # 裸 dx = S-3 世代（与 S-2 异型）
@@ -1130,7 +1130,7 @@ def test_era_year_pure_number_context():
     assert parse_combo("2024进度", numeric_level=True) is None
     # 「2024b50」尾缀形态同样静默（条件串「2024b」无前缀不成回到过去）
     assert parse_combo("2024b") is None
-    assert parse_combo("2027", numeric_level=True) is None
+    assert parse_combo("2028", numeric_level=True) is None
     assert parse_combo("1350", numeric_level=True) is None  # 非年份非等级
     assert parse_combo("13", numeric_level=True)[0].ctype.name == "LEVEL"
 
@@ -1396,7 +1396,7 @@ async def test_run_combo_b40_split_caps(db, songs, monkeypatch):
         _score(1000 + i, version=12000, achievements=100.8 + i * 0.001)
         for i in range(30)
     ] + [
-        _score(2000 + i, version=25500, achievements=100.8 + i * 0.001)
+        _score(2000 + i, version=26000, achievements=100.8 + i * 0.001)
         for i in range(20)
     ]
     monkeypatch.setattr(combo_mod, "score_service", _FakeScoreService(scores))
@@ -1423,7 +1423,7 @@ async def test_run_combo_b40_unconditional(db, songs, monkeypatch):
         _score(1000 + i, version=12000, achievements=100.8 + i * 0.001)
         for i in range(30)
     ] + [
-        _score(2000 + i, version=25500, achievements=100.8 + i * 0.001)
+        _score(2000 + i, version=26000, achievements=100.8 + i * 0.001)
         for i in range(20)
     ]
     monkeypatch.setattr(combo_mod, "score_service", _FakeScoreService(scores))
