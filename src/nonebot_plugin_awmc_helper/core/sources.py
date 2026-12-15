@@ -362,7 +362,7 @@ async def _run_full(binding: UserBinding, make, notify_slow=None):
     重新装配 identifier，401 续期后的阶梯重试才能用上新 token（预检救活
     首跳，生效延迟窗口内的重试靠这里保证不拿旧凭据硬撞）。
 
-    10-01 后定稿：全量成绩没有公开键形态（developer 端点已从库中
+    水鱼 OAuth 迁移定稿：全量成绩没有公开键形态（developer 端点已从库中
     删除，``full_identifier`` 又按绑定标志确定性路由 subject/token），故
     不做任何跨凭据/公开键回落——失败按异常类型区分收口：未授权
     （PlayerNotAuthorizedError）与 token 已重置（「导入token有误」400）各自

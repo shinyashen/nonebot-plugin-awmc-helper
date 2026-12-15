@@ -24,7 +24,8 @@ class Config(BaseModel):
     # 中二默认查分器（D6 每游戏独立记忆 service；中二主源为落雪——个人 API
     # Bearer 零改造，水鱼为备选公开源）
     awmc_chunithm_default_provider: Literal["divingfish", "lxns"] = "lxns"
-    # 水鱼 OAuth 应用（developer-token 已随 2026-10-01 端点日落整体移除，见
+    # 水鱼 OAuth 应用（developer-token 已由上游整体移除，相关端点于
+    # 2027-01-01 停止服务，见
     # local/reference/divingfish-oauth-sunset.md；机密客户端 + 设备码绑定，
     # 未配置时水鱼仅公开查询/Import-Token 路径可用）
     awmc_divingfish_oauth_client_id: str | None = None
