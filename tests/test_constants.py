@@ -82,16 +82,6 @@ def test_era_year_mapping_tracks_cn_annual_packages():
     assert ERA_YEAR_TO_CODE[2027] == Version.MAIMAI_DX_CIRCLE.value
 
 
-def test_cn_version_normalization_collapses_circle_plus_only():
-    """国服 2027 把 CiRCLE PLUS 及代内批次折叠到 26000；CiRCLE 批次保留。"""
-    from nonebot_plugin_awmc_helper.constants import normalize_cn_version_code
-
-    assert normalize_cn_version_code(26500) == 26000
-    assert normalize_cn_version_code(26513) == 26000
-    assert normalize_cn_version_code(26000) == 26000
-    assert normalize_cn_version_code(26005) == 26005
-
-
 def test_dx_version_codes_matches_enum_slice():
     """DX 版本轴 = 枚举 MAIMAI_DX..MAIMAI_DX_CIRCLE_PLUS 值切片（01 文档 14 列）。"""
     from maimai_py import Version
@@ -106,17 +96,20 @@ def test_dx_version_codes_matches_enum_slice():
     assert len(DX_VERSION_CODES) == 14
 
 
-def test_source_name_table_only_holds_lib_missing_names():
-    """与库 divingfish_to_version 重叠的名字不重复收录（songdb 查表兜底库表）；
-    值为 Version 枚举成员；MAGiCAL 段为按命名规律的预收。"""
+def test_source_name_table_preserves_accurate_jp_versions():
+    """同名源版本在本地表保留日服精确码，覆盖库表的国服合并口径。"""
     from maimai_py import Version
-    from maimai_py.enums import divingfish_to_version
 
     from nonebot_plugin_awmc_helper.constants import SOURCE_NAME_TO_VERSION
 
-    overlap = set(SOURCE_NAME_TO_VERSION) & set(divingfish_to_version)
-    assert not overlap, f"应交给库表兜底的重复条目：{sorted(overlap)}"
     assert all(isinstance(v, Version) for v in SOURCE_NAME_TO_VERSION.values())
+    assert (
+        SOURCE_NAME_TO_VERSION["maimai でらっくす CiRCLE PLUS"]
+        is Version.MAIMAI_DX_CIRCLE_PLUS
+    )
+    assert (
+        SOURCE_NAME_TO_VERSION["maimai でらっくす MAGiCAL"] is Version.MAIMAI_DX_MAGICAL
+    )
     # 两个命名域的代表条目仍在：dschange 英文域 + でらっくす PLUS 补收
     assert SOURCE_NAME_TO_VERSION["maimai DX Splash"] == Version.MAIMAI_DX_SPLASH
     assert SOURCE_NAME_TO_VERSION["maimai でらっくす PLUS"] == Version.MAIMAI_DX_PLUS

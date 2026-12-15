@@ -156,8 +156,10 @@ PLATE_CHARS = "舞霸" + "".join(
 )
 
 # ---------------------------------------------------------------------------
-# 版本名 → Version（歌曲库日侧骨架用；只收录库表 divingfish_to_version 之外的
-# 名字，重叠条目由 core/songdb._source_version 兜底查库表）
+# 版本名 → Version（歌曲库日侧骨架用）。同名条目必须保留真实日服 PLUS 码：
+# 库表的 ``divingfish_to_version`` 是国服合并口径（如 CiRCLE PLUS → CiRCLE），
+# 而 maimaiinfo / dschange 的 ``from`` 仍是日服精确版本；查询顺序为本地表优先、
+# 库表兜底，见 core/songdb._source_version。
 # ---------------------------------------------------------------------------
 
 # 数据源两域命名 = 「前缀 + 日式尾名」（穷举自 dschange.json / all_data `from`
@@ -173,7 +175,6 @@ SOURCE_NAME_TO_VERSION: dict[str, Version] = {
         for ver, suffix in _JP_SUFFIX.items()
         for prefix in ("maimai DX", "maimai でらっくす")
         if (name := f"{prefix} {suffix}" if suffix != "DX" else prefix)
-        not in _DF_TO_VERSION
     },
     # 旧框 MiLK PLUS 库表键缺 maimai 前缀，以全名补收
     "maimai MiLK PLUS": Version.MAIMAI_MILK_PLUS,
@@ -432,21 +433,6 @@ def align_version_code(version: int) -> int | None:
     """
     ver = Version.from_value(version)
     return ver.value if ver is not None else None
-
-
-def normalize_cn_version_code(version: int) -> int:
-    """国服数据源版本码 → 当前国服包的展示/判据码。
-
-    国服一年一更可能合并日服两版。当前「舞萌DX2027」把日服
-    CiRCLE PLUS（26500 及代内批次）折叠进 MAIMAI_DX_CIRCLE 26000；
-    CiRCLE 本代批次码（如 26005）保留，供当期新曲受控放行识别。
-    """
-    if (
-        current_version is Version.MAIMAI_DX_CIRCLE
-        and Version.from_value(version) is Version.MAIMAI_DX_CIRCLE_PLUS
-    ):
-        return current_version.value
-    return version
 
 
 # ---------------------------------------------------------------------------
