@@ -211,7 +211,7 @@ THEME_DISPLAY: dict[str, str] = {
     THEME_PRISM_PLUS: "PRiSM PLUS 版式",
     THEME_CIRCLE: "圆圈版式",
 }
-DEFAULT_THEME = THEME_PRISM_PLUS
+DEFAULT_THEME = THEME_CIRCLE
 
 # 中二渲染主题（D17：主题机制自首个主题定型，static/chu/<theme>/ 目录约定；
 # 偏好按游戏独立存 profile(chunithm).theme，追加新主题零结构改动）

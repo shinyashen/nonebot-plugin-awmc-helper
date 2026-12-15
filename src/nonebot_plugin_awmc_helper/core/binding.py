@@ -28,7 +28,9 @@ from ..constants import (
     THEMES,
     SERVICE_NET,
     SERVICE_LXNS,
+    DEFAULT_THEME,
     SERVICE_DISPLAY,
+    DEFAULT_CHU_THEME,
     SERVICE_DIVINGFISH,
 )
 from .session_store import TtlSession, TtlSessionStore
@@ -46,11 +48,11 @@ QQ_PLATFORMS = frozenset({"qq", "OneBot V11"})
 
 # 每游戏的档案默认值（D6 拆表：service/theme 按游戏独立记忆）：
 # service 取部署级默认（舞萌 awmc_default_provider、中二
-# awmc_chunithm_default_provider，中二主源即落雪）；theme 舞萌 prism_plus、
+# awmc_chunithm_default_provider，中二主源即落雪）；theme 舞萌 circle、
 # 中二 mint（D17）
 _GAME_PROFILE_DEFAULTS: "dict[str, tuple[str, str]]" = {
-    GAME_MAIMAI: (SERVICE_DIVINGFISH, "prism_plus"),
-    GAME_CHUNITHM: (SERVICE_LXNS, "mint"),
+    GAME_MAIMAI: (SERVICE_DIVINGFISH, DEFAULT_THEME),
+    GAME_CHUNITHM: (SERVICE_LXNS, DEFAULT_CHU_THEME),
 }
 
 

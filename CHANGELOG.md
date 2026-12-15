@@ -59,6 +59,8 @@
 
 ### Changed
 
+- 舞萌默认渲染主题切换为 CIRCLE（圆圈）版式；已有用户显式保存的
+  PRiSM PLUS 偏好保持不变。
 - 适配国服「舞萌DX2027」：`maimai-py` 国服当前版本推进至 CiRCLE 26000，
   国服「丸/回」牌进入正式牌单；`2026/2027` 年号分别映射到 PRiSM PLUS /
   CiRCLE，CiRCLE PLUS 数据源版本折叠到 26000。

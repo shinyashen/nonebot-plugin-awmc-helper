@@ -739,7 +739,7 @@ async def test_switch_game(app: App, db):
         app,
         bind.my_bind,
         "我的绑定",
-        "当前游戏：中二节奏\n数据源：水鱼\n主题：PRiSM PLUS 版式",
+        "当前游戏：中二节奏\n数据源：水鱼\n主题：圆圈版式",
     )
 
     # 残片静默（严格枚举参数表）：未知词不回话、不落库
