@@ -1117,7 +1117,7 @@ def _era_year_cond(year: int, label: str) -> Cond:
     年→码单一事实源为 ``constants.ERA_YEAR_TO_CODE``（dan 段位名版本前缀
     同表；PLUS 尾码不分，对齐笔记 §9 S-2 与 KarenBot nowVersion）。
     定数时点值与分界覆写在执行器侧由 :func:`_era_level_modifier` 与
-    ``build_bests(latest_version_value=码)`` 承接。
+    ``build_bests(latest_version_value=b15_cutoff_version(码))`` 承接。
     """
     code = ERA_YEAR_TO_CODE[year]
     return Cond(
@@ -1818,7 +1818,9 @@ async def run_combo(
             scores,
             key=sort_key,
             latest_version_value=(
-                era.value if era is not None else _b15_cutoff_of(binding)
+                b15_cutoff_version(era.value)
+                if era is not None
+                else _b15_cutoff_of(binding)
             ),
             old_cap=25 if output is OutputKind.B40 else 35,
         )

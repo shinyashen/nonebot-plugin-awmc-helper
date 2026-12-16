@@ -1191,6 +1191,53 @@ async def test_run_combo_era_boundary_split(db, songs, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_run_combo_era_2027_includes_previous_nominal_version(
+    db, songs, monkeypatch
+):
+    """dx2027 回看仍按 2027 规则：B15 从 2026 的 PRiSM PLUS 起。"""
+    from mocks import make_diff, make_song
+    from maimai_py import SongType, LevelIndex
+
+    from nonebot_plugin_awmc_helper.core import combo as combo_mod
+    from nonebot_plugin_awmc_helper.core.combo import ComboResult, parse_combo
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    await seed_service(
+        song_service,
+        [
+            make_song(
+                song_id,
+                f"边界{song_id}",
+                version=version,
+                diffs=[
+                    make_diff(
+                        type=SongType.DX,
+                        level_index=LevelIndex.MASTER,
+                        version=version,
+                    )
+                ],
+            )
+            for song_id, version in (
+                (302, 25000),
+                (303, 25500),
+                (304, 26000),
+            )
+        ],
+    )
+
+    scores = [
+        _score(302, type_=SongType.DX, version=25000, dx_rating=100),
+        _score(303, type_=SongType.DX, version=25500, dx_rating=200),
+        _score(304, type_=SongType.DX, version=26000, dx_rating=300),
+    ]
+    monkeypatch.setattr(combo_mod, "score_service", _FakeScoreService(scores))
+    result = await combo_mod.run_combo(parse_combo("dx2027"), _binding())
+    assert isinstance(result, ComboResult)
+    assert [s.id for s in result.bests.scores_b35] == [302]
+    assert [s.id for s in result.bests.scores_b15] == [304, 303]
+
+
+@pytest.mark.asyncio
 async def test_run_combo_era_forces_split_with_chart_cond(db, songs, monkeypatch):
     """东方dx2024：谱面类（genre）在场但 era 覆写 → 拆分而非平铺。"""
     from nonebot_plugin_awmc_helper.core import combo as combo_mod
