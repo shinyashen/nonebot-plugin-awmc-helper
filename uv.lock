@@ -1030,7 +1030,7 @@ wheels = [
 [[package]]
 name = "maimai-py"
 version = "1.6.1"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/TrueRou/maimai.py.git?branch=develop#be00d06e65f92aa9a8d46e9a87bb5b05c5cd1cba" }
 dependencies = [
     { name = "aiocache" },
     { name = "cryptography" },
@@ -1040,10 +1040,6 @@ dependencies = [
     { name = "lxml-stubs" },
     { name = "maimai-ffi" },
     { name = "tenacity" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/8e/2c/4fd68269f9620072b55bf24898296750fb2a4ab12d8ea5ddf87c162ed998/maimai_py-1.6.1.tar.gz", hash = "sha256:599323bed68948a49837c4582dc708f662c1b31412a4462a409a3bbbde6af7dd", size = 308323, upload-time = "2026-11-01T10:30:32.258Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a3/b6/f0c4988dc5cb8ea2537e9f075886b09320e0750bb4cf008cd0c4b301a7eb/maimai_py-1.6.1-py3-none-any.whl", hash = "sha256:21a99e962a7f11af81f56bea48b0033897d2f437fe33c4798032ae30bd8f9907", size = 320482, upload-time = "2026-11-01T10:30:33.674Z" },
 ]
 
 [[package]]
@@ -1380,7 +1376,7 @@ requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.12.0" },
     { name = "httpx", specifier = ">=0.27.0,<1.0.0" },
     { name = "lark", specifier = ">=1.3.1" },
-    { name = "maimai-py", specifier = ">=1.6.1" },
+    { name = "maimai-py", git = "https://github.com/TrueRou/maimai.py.git?branch=develop" },
     { name = "nonebot-plugin-alconna", specifier = ">=0.60.0,<1.0.0" },
     { name = "nonebot-plugin-apscheduler", specifier = ">=0.5.0,<1.0.0" },
     { name = "nonebot-plugin-localstore", specifier = ">=0.7.4,<1.0.0" },
