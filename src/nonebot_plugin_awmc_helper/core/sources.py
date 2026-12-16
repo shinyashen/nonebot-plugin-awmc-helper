@@ -43,7 +43,6 @@ from maimai_py import (
     PlayerNotAuthorizedError,
     InvalidDeveloperTokenError,
     InvalidPlayerIdentifierError,
-    current_version,
 )
 from nonebot.log import logger
 
@@ -69,7 +68,6 @@ from .binding import (
 )
 from .ext.net import NET_ERROR_MESSAGES, NetError
 from .net_score import NetScoreError, net_score_service
-from ..constants import b15_cutoff_version
 from .plate_source import filter_cn_plates
 from .games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 from .games.chunithm.enums import ChuFullComboType, rank_of_score
@@ -405,26 +403,6 @@ async def _net_call(coro):
         raise UserScoreError(str(e)) from e
 
 
-def _resplit_b50(result: "MaimaiScores | PlayerBests") -> PlayerBests:
-    """按国服 B15 新下界重排 maimai-py 返回的 B50。
-
-    两家查分器的 B50 端点已按旧口径截成 35/15；合并两侧后重排，2027 起
-    可把上一名义版本（2026）从 b35 移入 b15。端点本身只返回 50 条，
-    因此这是公开查分 API 能恢复的最完整集合。
-    """
-    from .calc import build_bests
-
-    return build_bests(
-        result.scores_b35 + result.scores_b15,
-        key=lambda score: (
-            score.dx_rating or 0,
-            score.dx_score or 0,
-            score.achievements or 0,
-        ),
-        latest_version_value=b15_cutoff_version(current_version.value),
-    )
-
-
 # ---------------------------------------------------------------- 适配器
 
 
@@ -547,29 +525,25 @@ class ProberSource(SourceBase):
             return lambda: client.bests(get_ident(), provider=get_provider())
 
         try:
-            return _resplit_b50(
-                await _run(
-                    binding,
-                    make(
-                        lambda: binding_service.identifier(binding),
-                        lambda: binding_service.provider(binding),
-                    ),
-                    notify_slow,
+            return await _run(
+                binding,
+                make(
+                    lambda: binding_service.identifier(binding),
+                    lambda: binding_service.provider(binding),
                 ),
+                notify_slow,
             )
         except PlayerNotAuthorizedError:
             # 1.6.0 起 subject 走 Bearer b50（公开 /query/player 不收 subject）：
             # 未授权用户回退公开键 + 无凭据 provider——无凭据是必须的，否则裸
             # username 会被拼成 username: subject 再走 Bearer，回退必败
-            return _resplit_b50(
-                await _run(
-                    binding,
-                    make(
-                        lambda: binding_service.identifier(binding, with_oauth=False),
-                        lambda: divingfish_public_provider,
-                    ),
-                    notify_slow,
+            return await _run(
+                binding,
+                make(
+                    lambda: binding_service.identifier(binding, with_oauth=False),
+                    lambda: divingfish_public_provider,
                 ),
+                notify_slow,
             )
 
     async def get_minfo(
@@ -752,7 +726,7 @@ class DivingFishSource(ProberSource):
                 lambda: client.bests(ident, provider=divingfish_public_provider),
             ),
         )
-        return player, _resplit_b50(bests)
+        return player, bests
 
     async def get_my_ranking(
         self, binding: UserBinding, notify_slow=None

@@ -16,7 +16,10 @@ from maimai_py import (
     SongType,
     PlayerSong,
     PlayerBests,
+    ScoreExtend,
     MaimaiScores,
+    current_version,
+    current_version_jp,
 )
 
 from .calc import build_bests
@@ -30,6 +33,8 @@ from .sources import (
     source_of,
     access_denied_hint,
 )
+from ..constants import b15_cutoff_version
+from .score_canonical import canonicalize_scores
 from .score_validation import filter_valid_scores
 
 if TYPE_CHECKING:
@@ -96,6 +101,7 @@ class ScoreService:
         两个返回类型对渲染层 duck-compatible（rating/b35/b15/scores 字段同构）。
         """
         result = await self._src(binding).get_b50(binding, notify_slow)
+        result = await _canonicalize_b50(result, self.view_of(binding.service))
         return _sanitize_bests(result)
 
     async def get_minfo(
@@ -124,6 +130,10 @@ class ScoreService:
         result = await src.get_minfo(song, binding, song_type, notify_slow)
         if result is None:
             return None
+        scope = self.view_of(
+            binding.service if binding is not None else SERVICE_DIVINGFISH
+        )
+        result.scores = await canonicalize_scores(result.scores, scope, songs=[song])
         result.scores = filter_valid_scores(result.scores, context="单曲成绩")
         # 未绑定容错分支保留历史语义（空 PlayerSong 原样返回）；绑定查询在
         # 异常行被全部剔除后仍按「该谱面类型无有效成绩」返回 None。
@@ -134,6 +144,10 @@ class ScoreService:
     ) -> MaimaiScores:
         """全量成绩（牌子 / ap50 / 表格的基础）：凭据按绑定标志确定性路由。"""
         result = await self._src(binding).get_scores_all(binding, notify_slow)
+        result = cast(
+            MaimaiScores,
+            await _canonicalize_full_scores(result, self.view_of(binding.service)),
+        )
         return cast(MaimaiScores, _sanitize_bests(result))
 
     async def get_plates(
@@ -154,11 +168,46 @@ class ScoreService:
     ) -> "tuple[DivingFishPlayer, PlayerBests]":
         """水鱼公开代查：b50 <水鱼用户名>（无需绑定）。"""
         src = cast(DivingFishSource, source_of(SERVICE_DIVINGFISH))
-        return await src.get_b50_public(username)
+        player, bests = await src.get_b50_public(username)
+        bests = cast(PlayerBests, await _canonicalize_b50(bests, "cn"))
+        return player, bests
 
 
 score_service = ScoreService()
 """成绩服务单例。"""
+
+
+async def _canonicalize_full_scores(result: MaimaiScores, scope: Scope) -> MaimaiScores:
+    """校准全量及两侧分区成绩；共享原对象身份只替换一次。"""
+    sources: list[ScoreExtend] = [
+        *result.scores,
+        *result.scores_b35,
+        *result.scores_b15,
+    ]
+    normalized = await canonicalize_scores(sources, scope)
+    n_all = len(result.scores)
+    n_b35 = len(result.scores_b35)
+    result.scores = normalized[:n_all]
+    result.scores_b35 = normalized[n_all : n_all + n_b35]
+    result.scores_b15 = normalized[n_all + n_b35 :]
+    return result
+
+
+async def _canonicalize_b50(
+    result: MaimaiScores | PlayerBests, scope: Scope
+) -> PlayerBests:
+    """统一校准 B50 候选并重排 B35/B15，保留源站 RA。"""
+    scores = await canonicalize_scores([*result.scores_b35, *result.scores_b15], scope)
+    current = current_version_jp.value if scope == "jp" else current_version.value
+    return build_bests(
+        scores,
+        key=lambda score: (
+            score.dx_rating or 0,
+            score.dx_score or 0,
+            score.achievements or 0,
+        ),
+        latest_version_value=b15_cutoff_version(current),
+    )
 
 
 def _sanitize_bests(

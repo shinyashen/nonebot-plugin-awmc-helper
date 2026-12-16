@@ -482,7 +482,7 @@ async def test_get_minfo_type_scoped_unplayed(songs, monkeypatch):
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
-    sd_scores = [_score_extend(199, SongType.STANDARD, LevelIndex.EXPERT)]
+    sd_scores = [_score_extend(199, SongType.STANDARD, LevelIndex.EXPERT, dx_score=0)]
 
     async def fake_minfo(song, identifier, provider=None, **kwargs):
         return PlayerSong(song, sd_scores)
@@ -495,7 +495,10 @@ async def test_get_minfo_type_scoped_unplayed(songs, monkeypatch):
     assert await score_service.get_minfo(song, binding, SongType.DX) is None
     sd_hit = await score_service.get_minfo(song, binding, SongType.STANDARD)
     assert sd_hit is not None
-    assert sd_hit.scores == sd_scores
+    assert len(sd_hit.scores) == 1
+    assert sd_hit.scores[0].id == 199
+    assert sd_hit.scores[0].type == SongType.STANDARD
+    assert sd_hit.scores[0].level_index == LevelIndex.EXPERT
     # 不指定类型（名称命中多条目）时任一类型有成绩即算玩过
     any_hit = await score_service.get_minfo(song, binding)
     assert any_hit is not None

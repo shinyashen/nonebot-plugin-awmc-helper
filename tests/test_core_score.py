@@ -1,5 +1,6 @@
 """core/score 查分服务测试：B50 组装、错误映射文案、落雪 401 续期链与阶梯重试。"""
 
+import dataclasses
 from pathlib import Path
 
 import respx
@@ -67,14 +68,40 @@ async def test_get_b50_divingfish(db, songs):
     assert len(bests.scores_b15) == 1  # 199 DX 谱版本 26000 = 当前 CN 版本 → b15
 
 
-def test_prober_b50_resplit_uses_nominal_previous_generation():
-    """水鱼/落雪旧 35/15 返回合并后重排：2026 从 b35 移入 2027 的 b15。"""
-    from types import SimpleNamespace
+@pytest.mark.asyncio
+async def test_score_service_b50_resplit_uses_nominal_previous_generation(
+    db, monkeypatch
+):
+    """统一门面把旧 35/15 返回重排：2026 从 b35 移入 2027 的 b15。"""
+    from mocks import make_diff, make_song, make_score, seed_service
+    from maimai_py import SongType, LevelIndex, PlayerBests
 
-    from mocks import make_score
-    from maimai_py import SongType, LevelIndex
+    from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
 
-    from nonebot_plugin_awmc_helper.core.sources import _resplit_b50
+    await seed_service(
+        song_service,
+        [
+            make_song(
+                song_id,
+                f"s{song_id}",
+                version=version,
+                diffs=[
+                    make_diff(
+                        type=SongType.DX,
+                        level_index=LevelIndex.MASTER,
+                        version=version,
+                    )
+                ],
+            )
+            for song_id, version in (
+                (199, 25000),
+                (200, 25500),
+                (201, 26000),
+            )
+        ],
+    )
 
     older = make_score(
         10199,
@@ -94,14 +121,78 @@ def test_prober_b50_resplit_uses_nominal_previous_generation():
         li=LevelIndex.MASTER,
         song_type=SongType.DX,
     )
-    result = SimpleNamespace(
+    result = PlayerBests(
+        rating=0,
+        rating_b35=0,
+        rating_b15=0,
         scores_b35=[previous, older],
         scores_b15=[current],
     )
+    binding = await binding_service.ensure("qq", "10001")
+    source = score_service._src(binding)
 
-    bests = _resplit_b50(result)
+    async def fake_b50(*_args, **_kwargs):
+        return result
+
+    monkeypatch.setattr(source, "get_b50", fake_b50)
+    bests = await score_service.get_b50(binding)
     assert {s.version for s in bests.scores_b35} == {25000}
     assert {s.version for s in bests.scores_b15} == {25500, 26000}
+
+
+@pytest.mark.asyncio
+async def test_b50_row_uses_songdb_level_but_keeps_source_rating(db, monkeypatch):
+    """B50 行定数按当前曲库回填；成绩源已算出的 RA 原样保留。"""
+    from mocks import make_diff, make_song, make_score, seed_service
+    from maimai_py import SongType, LevelIndex, PlayerBests
+
+    from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    await seed_service(
+        song_service,
+        [
+            make_song(
+                1823,
+                "Zitronectar",
+                diffs=[
+                    make_diff(
+                        type=SongType.DX,
+                        level_index=LevelIndex.MASTER,
+                        level_value=14.4,
+                        version=26000,
+                    )
+                ],
+            )
+        ],
+    )
+    stale = make_score(
+        11823,
+        version=26000,
+        li=LevelIndex.MASTER,
+        song_type=SongType.DX,
+        level_value=14.3,
+    )
+    stale = dataclasses.replace(stale, dx_rating=324)
+    result = PlayerBests(
+        rating=324,
+        rating_b35=0,
+        rating_b15=324,
+        scores_b35=[],
+        scores_b15=[stale],
+    )
+    binding = await binding_service.ensure("qq", "10001")
+    source = score_service._src(binding)
+
+    async def fake_b50(*_args, **_kwargs):
+        return result
+
+    monkeypatch.setattr(source, "get_b50", fake_b50)
+    bests = await score_service.get_b50(binding)
+    row = bests.scores_b15[0]
+    assert row.level_value == 14.4
+    assert row.dx_rating == 324
 
 
 @pytest.mark.asyncio
@@ -133,7 +224,10 @@ async def test_score_service_filters_invalid_minfo_rows(db, songs, monkeypatch):
     monkeypatch.setattr(source, "get_minfo", fake_minfo)
     result = await score_service.get_minfo(song, binding)
     assert result is not None
-    assert result.scores == [valid]
+    assert len(result.scores) == 1
+    assert result.scores[0].id == valid.id
+    assert result.scores[0].level_value == 13.0
+    assert result.scores[0].title == "チルノのパーフェクトさんすう教室"
 
 
 @pytest.mark.asyncio
@@ -169,9 +263,12 @@ async def test_score_service_filters_invalid_full_scores(db, songs, monkeypatch)
 
     monkeypatch.setattr(source, "get_scores_all", fake_scores)
     got = await score_service.get_scores_all(binding)
-    assert got.scores == [valid]
-    assert got.scores_b15 == [valid]
-    assert got.rating_b15 == (valid.dx_rating or 0)
+    assert len(got.scores) == 1
+    assert got.scores[0].id == valid.id
+    assert got.scores[0].level_value == 13.0
+    assert len(got.scores_b15) == 1
+    assert got.scores_b15[0].level_value == 13.0
+    assert got.rating_b15 == (got.scores_b15[0].dx_rating or 0)
     assert got.rating == got.rating_b15
 
 
