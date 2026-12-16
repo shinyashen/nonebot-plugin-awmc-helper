@@ -572,6 +572,27 @@ async def test_chart_card_b50_side_by_version(monkeypatch):
         b15, key=lambda s: s.dx_rating or 0, reverse=True
     )
 
+    # 舞萌DX2026（PRiSM PLUS 25500）从 2027 起进入 B15。
+    previous_song = make_song(
+        2021,
+        "舞萌DX2026曲",
+        version=25500,
+        diffs=[
+            make_diff(
+                type=SongType.DX,
+                level_index=LevelIndex.MASTER,
+                version=25500,
+            )
+        ],
+    )
+    captured = await _capture_chart_card(
+        monkeypatch, previous_song, binding, SongType.DX, bests
+    )
+    assert captured["is_full"] is True
+    assert captured["best_list"] == sorted(
+        b15, key=lambda s: s.dx_rating or 0, reverse=True
+    )
+
 
 def test_parse_range_args_dash_syntax():
     """定数/bpm 参数解析（2026-10-31 定案语法）：首参数值或短横线范围、次参页码。

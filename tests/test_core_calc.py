@@ -42,16 +42,18 @@ def _score(
 
 
 def test_split_by_version_and_sums():
-    """旧版本入 b35 侧、新版本（≥ 下界）入 b15 侧，rating = 所列成绩 RA 之和。"""
+    """上一名义版本起入 b15，更早版本入 b35；rating = 所列成绩 RA 之和。"""
     from maimai_py import current_version
 
+    from nonebot_plugin_awmc_helper.constants import b15_cutoff_version
     from nonebot_plugin_awmc_helper.core.calc import build_bests
 
     current = current_version.value
+    boundary = b15_cutoff_version(current)
     bests = build_bests(
         [
-            _score(1, dx_rating=200, version=current - 1),
-            _score(2, dx_rating=100, version=current),
+            _score(1, dx_rating=200, version=boundary - 1),
+            _score(2, dx_rating=100, version=boundary),
             _score(3, dx_rating=50, version=current + 1),
         ],
         key=lambda s: s.dx_rating or 0,
@@ -67,14 +69,16 @@ def test_custom_key_orders_each_side():
     """pc50 用法：按 play_count 降序（RA 只作平手次序），拆分不变。"""
     from maimai_py import current_version
 
+    from nonebot_plugin_awmc_helper.constants import b15_cutoff_version
     from nonebot_plugin_awmc_helper.core.calc import build_bests
 
     current = current_version.value
+    boundary = b15_cutoff_version(current)
     bests = build_bests(
         [
-            _score(1, dx_rating=500, version=current - 1, play_count=9),
-            _score(2, dx_rating=400, version=current - 2, play_count=7),
-            _score(3, dx_rating=300, version=current, play_count=8),
+            _score(1, dx_rating=500, version=boundary - 1, play_count=9),
+            _score(2, dx_rating=400, version=boundary - 2, play_count=7),
+            _score(3, dx_rating=300, version=boundary, play_count=8),
             _score(4, dx_rating=350, version=current, play_count=8),
         ],
         key=lambda s: (s.play_count or 0, s.dx_rating or 0),
@@ -87,11 +91,13 @@ def test_cap_35_and_15():
     """两侧各自截满：旧 35 / 新 15，超出不挤占另一侧。"""
     from maimai_py import current_version
 
+    from nonebot_plugin_awmc_helper.constants import b15_cutoff_version
     from nonebot_plugin_awmc_helper.core.calc import build_bests
 
     current = current_version.value
-    scores = [_score(i, dx_rating=i, version=current - 1) for i in range(40)]
-    scores += [_score(1000 + i, dx_rating=i, version=current) for i in range(20)]
+    boundary = b15_cutoff_version(current)
+    scores = [_score(i, dx_rating=i, version=boundary - 1) for i in range(40)]
+    scores += [_score(1000 + i, dx_rating=i, version=boundary) for i in range(20)]
     bests = build_bests(scores, key=lambda s: s.dx_rating or 0)
     assert len(bests.scores_b35) == 35
     assert len(bests.scores_b15) == 15

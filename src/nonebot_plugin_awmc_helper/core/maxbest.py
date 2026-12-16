@@ -11,6 +11,7 @@ from maimai_py import PlayerBests, current_version, current_version_jp
 from .calc import max_scores, build_bests, max_sort_key
 from .score import score_service
 from .songs import song_service
+from ..constants import b15_cutoff_version
 
 
 async def max_bests(binding, *, legacy: bool = False) -> PlayerBests:
@@ -21,10 +22,11 @@ async def max_bests(binding, *, legacy: bool = False) -> PlayerBests:
     """
     jp = binding is not None and score_service.view_of(binding.service) == "jp"
     songs = await (song_service.jp_all() if jp else song_service.get_all())
+    current = current_version_jp.value if jp else current_version.value
     return build_bests(
         max_scores(songs, legacy=legacy),
         key=max_sort_key,
-        latest_version_value=current_version_jp.value if jp else current_version.value,
+        latest_version_value=b15_cutoff_version(current, jp=jp),
         old_cap=25 if legacy else 35,
     )
 

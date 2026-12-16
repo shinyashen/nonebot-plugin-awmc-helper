@@ -114,22 +114,25 @@ async def test_max_scores_zero_notes_star_none():
 
 @pytest.mark.asyncio
 async def test_max_bests_split_and_caps(lib):
-    """35/15 切分与封顶：旧侧取满 35、新侧（version ≥ 现行版本码）取满 15，
+    """35/15 切分与封顶：旧侧取满 35、B15 从上一名义版本起取满 15，
     RA 降序、合计 = 两侧之和；两次执行结果一致（稳定排序保证确定性）。"""
-    from maimai_py import current_version
+    from maimai_py import Version
 
+    from nonebot_plugin_awmc_helper.constants import b15_cutoff_version
     from nonebot_plugin_awmc_helper.core.maxbest import max_bests
 
-    cur = current_version.value
+    boundary = b15_cutoff_version(Version.MAIMAI_DX_CIRCLE.value)
     songs = [_song(i, round(10.0 + i * 0.1, 1), version=21000) for i in range(40)]
-    songs += [_song(1000 + i, round(10.0 + i * 0.1, 1), version=cur) for i in range(20)]
+    songs += [
+        _song(1000 + i, round(10.0 + i * 0.1, 1), version=boundary) for i in range(20)
+    ]
     await lib(songs)
 
     bests = await max_bests(None)
     assert len(bests.scores_b35) == 35
     assert len(bests.scores_b15) == 15
-    assert all(s.version < cur for s in bests.scores_b35)
-    assert all(s.version >= cur for s in bests.scores_b15)
+    assert all(s.version < boundary for s in bests.scores_b35)
+    assert all(s.version >= boundary for s in bests.scores_b15)
     # RA 降序：旧侧首行 = 定数最高（13.9），新侧末行 = 入线定数（10.5）
     assert bests.scores_b35[0].level_value == 13.9
     assert bests.scores_b15[-1].level_value == 10.5
@@ -164,17 +167,20 @@ async def test_max_bests_legacy_old_coef_25_15(lib):
 
 @pytest.mark.asyncio
 async def test_max_bests_jp_view(lib, monkeypatch):
-    """NET 绑定 → 日服视图：池取 jp_all、分界 current_version_jp（27000）。"""
+    """NET 绑定 → 日服视图：池取 jp_all，B15 下界为 CiRCLE PLUS（26500）。"""
     from maimai_py import current_version_jp
 
+    from nonebot_plugin_awmc_helper.constants import b15_cutoff_version
     from nonebot_plugin_awmc_helper.core.score import score_service
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.store import UserBinding
     from nonebot_plugin_awmc_helper.core.maxbest import max_bests
 
     cur_jp = current_version_jp.value
+    boundary = b15_cutoff_version(cur_jp, jp=True)
     songs = [_song(i, 13.0, version=cur_jp) for i in range(20)]
-    songs += [_song(100 + i, 14.0, version=25000) for i in range(40)]
+    songs += [_song(100 + i, 14.0, version=boundary) for i in range(10)]
+    songs += [_song(200 + i, 12.0, version=25000) for i in range(40)]
     await lib(songs)
 
     monkeypatch.setattr(score_service, "view_of", lambda service: "jp")
@@ -187,5 +193,5 @@ async def test_max_bests_jp_view(lib, monkeypatch):
     bests = await max_bests(binding)
     assert len(bests.scores_b35) == 35
     assert len(bests.scores_b15) == 15
-    assert all(s.version >= cur_jp for s in bests.scores_b15)
-    assert all(s.version < cur_jp for s in bests.scores_b35)
+    assert all(s.version >= boundary for s in bests.scores_b15)
+    assert all(s.version < boundary for s in bests.scores_b35)

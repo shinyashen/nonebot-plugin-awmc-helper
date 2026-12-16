@@ -69,6 +69,7 @@ from ..constants import (
     COLOR_TO_LEVEL_INDEX,
     ds_text,
     normalize_text,
+    b15_cutoff_version,
 )
 
 # ---------------------------------------------------------------- 模型
@@ -1535,6 +1536,13 @@ def _current_of(binding) -> int:
     return current_version_jp.value if _is_jp_view(binding) else current_version.value
 
 
+def _b15_cutoff_of(binding) -> int:
+    """绑定源视图的 B15 下界：现行版本及其上一名义版本。"""
+    jp = _is_jp_view(binding)
+    current = current_version_jp.value if jp else current_version.value
+    return b15_cutoff_version(current, jp=jp)
+
+
 def _group_by_type(conds: "list[Cond]", attr: str) -> "dict[CondType, list[Cond]]":
     """条件按 CondType 分组（§9.0：同型 OR、跨型 AND——分组语义在执行器
     统一实现，本函数即其单源）。"""
@@ -1763,7 +1771,6 @@ async def run_combo(
     ``output``：b50（35/15 现行系数，n15 按条件集构成）或 b40（§3 旧口径：
     FiNALE 系数重算 + 恒拆分 25/15，可与回到过去叠加：dx2022b40）。
     """
-    cur = _current_of(binding)
     era = next((c for c in conds if c.ctype is CondType.ERA_YEAR), None)
     fit_songs = (
         await _songs_of(binding)
@@ -1810,7 +1817,9 @@ async def run_combo(
         bests = build_bests(
             scores,
             key=sort_key,
-            latest_version_value=era.value if era is not None else cur,
+            latest_version_value=(
+                era.value if era is not None else _b15_cutoff_of(binding)
+            ),
             old_cap=25 if output is OutputKind.B40 else 35,
         )
     return ComboResult(

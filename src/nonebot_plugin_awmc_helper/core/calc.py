@@ -19,11 +19,12 @@ from maimai_py import (
     ScoreExtend,
     SongDifficulty,
     current_version,
+    current_version_jp,
 )
 from maimai_py.utils import ScoreCoefficient
 from maimai_py.maimai import MaimaiScores
 
-from ..constants import RATE_TO_ZH
+from ..constants import RATE_TO_ZH, b15_cutoff_version
 
 # 推分试算的达成率档位（原版 RISE_ACHIEVEMENT_LIST）
 RISE_ACHIEVEMENTS = (99.0, 99.5, 100.0, 100.5)
@@ -76,23 +77,28 @@ def achievement_bps(a: "float | None") -> int:
     return round((a or 0) * _ACHIEVEMENT_BPS)
 
 
+def is_b15_chart(version: int, *, jp: bool = False) -> bool:
+    """谱面是否进入 B15：版本 ≥ 现行版与上一名义版本的共同下界。"""
+    current = current_version_jp.value if jp else current_version.value
+    return version >= b15_cutoff_version(current, jp=jp)
+
+
 def side_best_list(
-    bests: "MaimaiScores | PlayerBests", *, chart_version: int, sort: bool = False
+    bests: "MaimaiScores | PlayerBests",
+    *,
+    chart_version: int,
+    sort: bool = False,
+    jp: bool = False,
 ) -> list:
-    """B50 侧别选段单源：按谱面登场版本选 b35/b15 之一（谱面版本 ≥ 现行版本
-    → b15 侧、否则 b35 侧，选侧谓词单源 ``render.nb_chart.is_new_chart``，
-    NB ``song.isnew`` 语义）。
+    """B50 侧别选段单源：按谱面登场版本选 b35/b15 之一。
 
     消费方：谱面卡（chart_card，``sort=True`` 按 dx_rating 降序的展示列表
     + is_full 计数）与段位卡加分预测（dan，``new_best_score`` 扫描侧别
     全量取入线线、顺序无关故不排序）。旧版本→b35 / 当前版本→b15 的分段
     是 NB 侧别语义，SD/DX 均可——老曲补的 DX 谱按登场版本落 b35。
-    延迟导入 render.nb_chart：calc 是底层计算域，模块级反向依赖会把渲染
-    栈（PIL 等）拖进全部 calc 消费方的装加载入面。
+    2027/CiRCLE 起 B15 同时包含上一名义版本，见 :func:`is_b15_chart`。
     """
-    from .render.nb_chart import is_new_chart
-
-    side = bests.scores_b15 if is_new_chart(chart_version) else bests.scores_b35
+    side = bests.scores_b15 if is_b15_chart(chart_version, jp=jp) else bests.scores_b35
     if sort:
         side = sorted(side, key=lambda s: s.dx_rating or 0, reverse=True)
     return side
@@ -336,9 +342,10 @@ def rise_recommend(
     """推分推荐（对齐原版 get_rise_score_list 的双栏语义）。
 
     双栏按**版本**划分（用户确认口径，即 NB 旧版本/新版本谱面推荐）：
-    - ``old`` 旧版本谱面推荐 = 当前版本以前的全部谱面（进入 b35 的一侧），
+    - ``old`` 旧版本谱面推荐 = B15 下界以前的全部谱面（进入 b35 的一侧），
       SD/DX 均可；
-    - ``new`` 新版本谱面推荐 = 当前版本谱面（进入 b15 的一侧），SD/DX 均可。
+    - ``new`` 新版本谱面推荐 = B15 下界起的谱面（进入 b15 的一侧），SD/DX
+      均可；2027/CiRCLE 起包含上一名义版本。
 
     每栏以该侧 B50 末位 RA 为入线基准（低于基准的新成绩无法入栏替换），
     返回按定数降序、每侧至多 ``per_side`` 条的推荐列表
@@ -347,11 +354,11 @@ def rise_recommend(
     - ``scores``：玩家当前 B50 成绩（ScoreExtend，含 dx_rating 与 version）；
     - ``songs``：候选曲库（通常为按等级或定数过滤后的子集）；
     - ``level``：指定等级时按等级选谱，否则按 B50 末位 RA 反推定数区间；
-    - ``latest_version_value``：当前版本码；缺省取 maimai_py ``current_version``
-      （硬编码会在新版本时代漏推当前版本曲）。
+    - ``latest_version_value``：B15 下界版本码；缺省按国服现行版本计算
+      （2027 起新版本栏同时包含上一名义版本）。
     """
     if latest_version_value is None:
-        latest_version_value = current_version.value
+        latest_version_value = b15_cutoff_version(current_version.value)
     by_key: dict[tuple, ScoreExtend] = {
         (s.id, s.type, s.level_index): s for s in scores
     }
@@ -475,15 +482,15 @@ def build_bests(
     b50 变体（ap50、日服 NET、第三方 pc50）经本函数得到同构 PlayerBests。
 
     - ``key``：单侧排序键（降序；标量或元组皆可，平手次序由键的后续位决定）；
-    - ``latest_version_value``：「新版本侧」下界版本码，缺省取 maimai_py
-      ``current_version``（日服 NET 链路传 ``current_version_jp``）；
+    - ``latest_version_value``：B15 下界版本码，缺省按国服现行版本计算
+      （2027 起包含上一名义版本；日服 NET 链路传日服口径）；
     - rating 三字段为**所列成绩的 RA 之和**（b50 变体的模板占位口径，
       与 ap50 现状一致），不是玩家 rating。
 
     调用方自行完成过滤/去重/曲级聚合——本函数只做拆分、排序、截断、求和。
     """
     if latest_version_value is None:
-        latest_version_value = current_version.value
+        latest_version_value = b15_cutoff_version(current_version.value)
     old: list[ScoreExtend] = []
     new: list[ScoreExtend] = []
     for score in scores:

@@ -151,7 +151,7 @@ class ScoreService:
 
     async def get_b50_by_username(
         self, username: str
-    ) -> "tuple[DivingFishPlayer, MaimaiScores]":
+    ) -> "tuple[DivingFishPlayer, PlayerBests]":
         """水鱼公开代查：b50 <水鱼用户名>（无需绑定）。"""
         src = cast(DivingFishSource, source_of(SERVICE_DIVINGFISH))
         return await src.get_b50_public(username)

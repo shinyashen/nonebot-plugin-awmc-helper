@@ -38,7 +38,12 @@ from .calc import build_bests, score_extend
 from .songs import song_service, utage_diff_by_kanji
 from ..config import plugin_config
 from .ext.net import NetPlayer, NetRecord, NetCredentials, MaimaiNetClient
-from ..constants import LEVEL_INDEX_BY_EN, root_song_id, normalize_text
+from ..constants import (
+    LEVEL_INDEX_BY_EN,
+    root_song_id,
+    normalize_text,
+    b15_cutoff_version,
+)
 
 # NET 记录的 fc/fs 字符串（fc/fcp/ap/app、sync/fs/fsp/fsd/fsdp）本就是
 # maimai_py 枚举名的小写形式，直接按名转枚举（与上游 providers/lxns.py 同口径）
@@ -376,12 +381,13 @@ class NetScoreService:
         """按 maimai_py MaimaiScores.configure 同口径组装 b35/b15 与总 rating。
 
         宴谱先滤（2026-11-30 起抓取含宴谱页 diff=10，此滤即真实生效），
-        排序/拆分/求和收敛 core.calc.build_bests（版本侧用日服现行版本）。
+        排序/拆分/求和收敛 core.calc.build_bests（版本侧用日服 B15 下界，
+        CiRCLE 起同时包含上一名义版本）。
         """
         return build_bests(
             [s for s in scores if s.type in (SongType.STANDARD, SongType.DX)],
             key=lambda s: (s.dx_rating or 0, s.dx_score or 0, s.achievements or 0),
-            latest_version_value=current_version_jp.value,
+            latest_version_value=b15_cutoff_version(current_version_jp.value, jp=True),
         )
 
 

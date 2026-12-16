@@ -146,6 +146,37 @@ def test_cn_level_cutoff_supports_plus_first_package():
     )
 
 
+def test_b15_cutoff_uses_previous_nominal_generation():
+    """B15 从 2027/CiRCLE 起包含上一名义版本，而非数值相邻码。"""
+    from maimai_py import Version
+
+    from nonebot_plugin_awmc_helper.constants import b15_cutoff_version
+
+    # 国服 2027 的上一代是 2026=PRiSM PLUS；批次码落到同一包。
+    assert (
+        b15_cutoff_version(Version.MAIMAI_DX_CIRCLE.value)
+        == Version.MAIMAI_DX_PRISM_PLUS.value
+    )
+    assert (
+        b15_cutoff_version(Version.MAIMAI_DX_CIRCLE.value + 5)
+        == Version.MAIMAI_DX_PRISM_PLUS.value
+    )
+    # 规则生效前（舞萌DX2026）仍是自身。
+    assert (
+        b15_cutoff_version(Version.MAIMAI_DX_PRISM_PLUS.value)
+        == Version.MAIMAI_DX_PRISM_PLUS.value
+    )
+    # 日服 CiRCLE 的上一代是 PRiSM PLUS；MAGiCAL 的上一代是 CiRCLE PLUS。
+    assert (
+        b15_cutoff_version(Version.MAIMAI_DX_CIRCLE.value, jp=True)
+        == Version.MAIMAI_DX_PRISM_PLUS.value
+    )
+    assert (
+        b15_cutoff_version(Version.MAIMAI_DX_MAGICAL.value, jp=True)
+        == Version.MAIMAI_DX_CIRCLE_PLUS.value
+    )
+
+
 def test_dx_version_codes_matches_enum_slice():
     """DX 版本轴 = 枚举 MAIMAI_DX..MAIMAI_DX_CIRCLE_PLUS 值切片（01 文档 14 列）。"""
     from maimai_py import Version

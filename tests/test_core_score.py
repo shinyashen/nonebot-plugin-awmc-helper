@@ -67,6 +67,43 @@ async def test_get_b50_divingfish(db, songs):
     assert len(bests.scores_b15) == 1  # 199 DX 谱版本 26000 = 当前 CN 版本 → b15
 
 
+def test_prober_b50_resplit_uses_nominal_previous_generation():
+    """水鱼/落雪旧 35/15 返回合并后重排：2026 从 b35 移入 2027 的 b15。"""
+    from types import SimpleNamespace
+
+    from mocks import make_score
+    from maimai_py import SongType, LevelIndex
+
+    from nonebot_plugin_awmc_helper.core.sources import _resplit_b50
+
+    older = make_score(
+        10199,
+        version=25000,
+        li=LevelIndex.MASTER,
+        song_type=SongType.DX,
+    )
+    previous = make_score(
+        10200,
+        version=25500,
+        li=LevelIndex.MASTER,
+        song_type=SongType.DX,
+    )
+    current = make_score(
+        10201,
+        version=26000,
+        li=LevelIndex.MASTER,
+        song_type=SongType.DX,
+    )
+    result = SimpleNamespace(
+        scores_b35=[previous, older],
+        scores_b15=[current],
+    )
+
+    bests = _resplit_b50(result)
+    assert {s.version for s in bests.scores_b35} == {25000}
+    assert {s.version for s in bests.scores_b15} == {25500, 26000}
+
+
 @pytest.mark.asyncio
 async def test_score_service_filters_invalid_minfo_rows(db, songs, monkeypatch):
     """门面层过滤异常行：普通卡只保留能精确对应谱面的成绩。"""

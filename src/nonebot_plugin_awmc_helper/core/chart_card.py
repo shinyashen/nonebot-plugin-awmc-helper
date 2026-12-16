@@ -9,7 +9,7 @@ from nonebot import logger
 from maimai_py import Song, SongType
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from .calc import side_best_list
+from .calc import is_b15_chart, side_best_list
 from .score import UserScoreError, score_service
 
 # 单结果命中的日服限定标注：再导出 core.songs 的单源（random_song 直连
@@ -79,9 +79,7 @@ async def chart_card_bytes(
                 best_list = side_best_list(
                     bests, chart_version=chart_version, sort=True
                 )
-                is_full = len(best_list) >= (
-                    15 if nb_chart.is_new_chart(chart_version) else 35
-                )
+                is_full = len(best_list) >= (15 if is_b15_chart(chart_version) else 35)
                 calc = True
             except UserScoreError as e:
                 # 成绩卡照常出（不带 B50 信息），但留痕排障
