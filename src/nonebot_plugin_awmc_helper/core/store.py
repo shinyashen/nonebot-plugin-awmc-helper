@@ -54,6 +54,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..constants import DX_ID_OFFSET, DEFAULT_THEME, SERVICE_DIVINGFISH
 
+# Python 3.12 起 sqlite3 内置 datetime adapter 标为弃用；显式注册同格式适配器，
+# 消除每次写时间列时的 DeprecationWarning，并保持既有
+# ``YYYY-MM-DD HH:MM:SS.ffffff`` 落库格式不变。
+sqlite3.register_adapter(datetime, lambda value: value.isoformat(" "))
+
 # 游戏注册键：单一事实源在 core.games.protocol（多游戏共享协议，D2），
 # 本模块 re-export 供枢纽层与本地别名的 game 列消费（core.work 同样从
 # 本模块 re-export，既有导入面不变）
