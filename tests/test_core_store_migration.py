@@ -122,6 +122,63 @@ async def test_fresh_db_schema_matches_models(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_default_theme_migration_to_circle_is_one_shot(tmp_path: Path):
+    """历史持久化的 prism_plus 默认值一次性迁移；迁移后显式选择不再覆盖。"""
+    from sqlmodel import delete
+
+    from nonebot_plugin_awmc_helper.core import store
+
+    db = tmp_path / "theme-migration.db"
+    store.set_db_file(db)
+    try:
+        await store.init_db()
+        binding = store.UserBinding(
+            platform="qq",
+            user_id="10001",
+            service="divingfish",
+            theme="prism_plus",
+        )
+        profile = store.UserGameProfile(
+            platform="qq",
+            user_id="10001",
+            game="maimai",
+            service="divingfish",
+            theme="prism_plus",
+        )
+        await store.save_binding(binding)
+        await store.save_profile(profile)
+        async with store.session() as session:
+            await session.exec(
+                delete(store.KvCache).where(
+                    store.KvCache.key == "migrate_default_theme_circle_v1"
+                )
+            )
+            await session.commit()
+
+        await store.init_db()
+        got = await store.get_binding("qq", "10001")
+        got_profile = await store.get_profile("qq", "10001", "maimai")
+        assert got is not None
+        assert got.theme == "circle"
+        assert got_profile is not None
+        assert got_profile.theme == "circle"
+
+        got.theme = "prism_plus"
+        got_profile.theme = "prism_plus"
+        await store.save_binding(got)
+        await store.save_profile(got_profile)
+        await store.init_db()
+        got = await store.get_binding("qq", "10001")
+        got_profile = await store.get_profile("qq", "10001", "maimai")
+        assert got is not None
+        assert got.theme == "prism_plus"
+        assert got_profile is not None
+        assert got_profile.theme == "prism_plus"
+    finally:
+        store.set_db_file(None)
+
+
+@pytest.mark.asyncio
 async def test_init_db_idempotent(tmp_path: Path):
     """连续两次 init_db：不报错、不重复加列（列集不变）。"""
     from nonebot_plugin_awmc_helper.core import store

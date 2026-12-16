@@ -656,6 +656,7 @@ async def init_db() -> None:
     """
     await init_plugin_db(get_engine(), SQLModel.metadata)
     await _migrate_columns()
+    await _migrate_default_theme_to_circle()
 
 
 # SQLite 方言实例（列类型 → DDL 片段编译用；无状态，模块级复用）
@@ -804,6 +805,68 @@ async def _migrate_columns() -> None:
                     )
                     continue
                 await conn.execute(text(ddl))
+
+
+_DEFAULT_THEME_MIGRATION_KEY = "migrate_default_theme_circle_v1"
+
+
+async def _migrate_default_theme_to_circle() -> None:
+    """一次性把历史默认主题 ``prism_plus`` 切到 CIRCLE。
+
+    旧模型把默认值直接持久化进两表，无法从数据区分「从未设置」与「显式
+    选择 PRiSM PLUS」。2026-12-16 用户要求默认主题切到 CIRCLE，因此以
+    kv 标记执行一次全量迁移；迁移后用户再显式选择 PRiSM PLUS 不会被
+    后续启动覆盖。
+    """
+    async with get_engine().begin() as conn:
+        migrated = (
+            await conn.execute(
+                text("SELECT 1 FROM kv_cache WHERE key = :key"),
+                {"key": _DEFAULT_THEME_MIGRATION_KEY},
+            )
+        ).scalar_one_or_none()
+        if migrated:
+            return
+        await conn.execute(
+            update(UserBinding)
+            .where(col(UserBinding.theme) == "prism_plus")
+            .values(theme=DEFAULT_THEME)
+        )
+        await conn.execute(
+            update(UserGameProfile)
+            .where(
+                UserGameProfile.game == GAME_MAIMAI,
+                col(UserGameProfile.theme) == "prism_plus",
+            )
+            .values(theme=DEFAULT_THEME)
+        )
+        columns = {
+            row[1] for row in await conn.execute(text("PRAGMA table_info(kv_cache)"))
+        }
+        if "updated_at" in columns:
+            await conn.execute(
+                text(
+                    "INSERT OR IGNORE INTO kv_cache (key, payload, updated_at) "
+                    "VALUES (:key, :payload, :updated_at)"
+                ),
+                {
+                    "key": _DEFAULT_THEME_MIGRATION_KEY,
+                    "payload": json.dumps(True),
+                    "updated_at": datetime.now(),
+                },
+            )
+        else:
+            # 极端旧库的 kv_cache 尚未补 updated_at 时，迁移标记仍可写入。
+            await conn.execute(
+                text(
+                    "INSERT OR IGNORE INTO kv_cache (key, payload) "
+                    "VALUES (:key, :payload)"
+                ),
+                {
+                    "key": _DEFAULT_THEME_MIGRATION_KEY,
+                    "payload": json.dumps(True),
+                },
+            )
 
 
 def session() -> AsyncSession:
