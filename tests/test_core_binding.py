@@ -31,6 +31,7 @@ async def songs(db):
 async def test_binding_ensure_and_identifier(db):
     from maimai_py import PlayerIdentifier
 
+    from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE, DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.binding import (
         SERVICE_LXNS,
         SERVICE_DIVINGFISH,
@@ -40,6 +41,11 @@ async def test_binding_ensure_and_identifier(db):
 
     binding = await binding_service.ensure("qq", "10001")
     assert binding.service == SERVICE_DIVINGFISH  # 部署默认
+    assert DEFAULT_THEME == THEME_CIRCLE
+    assert binding.theme == THEME_CIRCLE
+    profile = await binding_service.get_profile("qq", "10001", "maimai")
+    assert profile is not None
+    assert profile.theme == THEME_CIRCLE
     # 空 QQ 绑定 → qq 公开查询凭据可用
     ident = binding_service.identifier(binding)
     assert ident.qq == 10001

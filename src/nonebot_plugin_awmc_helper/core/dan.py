@@ -516,7 +516,7 @@ def parse_version_prefix(arg: str) -> tuple[int | None, str]:
       大小写不敏感（如 dx/dx+/uni/uni+/bud+/mag/magical）；
     - 国服（随心配 S-2 口径）：舞萌dx无印 / 舞萌dxYYYY / 舞萌YYYY / dxYYYY /
       YYYY，年→码查 ``constants.ERA_YEAR_TO_CODE``（与 combo 回到过去同一
-      单一事实源）；年份未收录（2018 及以前 / 2027+）时不消费前缀、整体
+      单一事实源）；年份未收录（2018 及以前 / 2028+）时不消费前缀、整体
       返回 (None, arg)，由段位名解析自然落到「未识别段位」；
     - 无前缀返回 (None, arg)。MAGiCAL 无 PLUS，「mag+」等显式报错。
     """

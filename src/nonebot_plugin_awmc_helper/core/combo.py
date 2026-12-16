@@ -1301,7 +1301,7 @@ def _asm_genre_sub(t: Token, nxt: "Token | None"):
 def _asm_era_year(t: Token, nxt: "Token | None"):
     if t.value in ERA_YEAR_TO_CODE:
         return [_era_year_cond(t.value, t.text)], 1
-    return [], 1  # 未收录年份（2000–2018 / 2027+）：残片忽略
+    return [], 1  # 未收录年份（2000–2018 / 2028+）：残片忽略
 
 
 def _asm_era(t: Token, nxt: "Token | None"):
@@ -1531,7 +1531,7 @@ async def _songs_of(binding) -> "list[Song]":
 
 
 def _current_of(binding) -> int:
-    """绑定源视图的现行版本码（CN 25500 / JP 27000 分界）。"""
+    """绑定源视图的现行版本码（CN 26000 / JP 27000 分界）。"""
     return current_version_jp.value if _is_jp_view(binding) else current_version.value
 
 

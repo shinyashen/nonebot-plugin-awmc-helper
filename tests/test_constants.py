@@ -63,9 +63,23 @@ def test_plate_chars_align_with_library():
     )
     assert PLATE_CHARS == derived
     assert PLATE_CHARS.startswith("舞霸")
-    # 当前国服（PRiSM PLUS）未实装的 CiRCLE 代与无牌的 初/未 不在牌单
-    assert not ({"初", "丸", "回", "未"} & set(PLATE_CHARS))
-    assert plate_to_version["回"] == Version.MAIMAI_DX_CIRCLE_PLUS
+    # 国服「舞萌DX2027」合并 CiRCLE / CiRCLE PLUS：丸、回同代进入牌单；
+    # 初与 FUTURE 占位「未」仍不进。
+    assert {"丸", "回"} <= set(PLATE_CHARS)
+    assert not ({"初", "未"} & set(PLATE_CHARS))
+    assert current_version is Version.MAIMAI_DX_CIRCLE
+    assert plate_to_version["丸"] is Version.MAIMAI_DX_CIRCLE
+    assert plate_to_version["回"] is Version.MAIMAI_DX_CIRCLE
+
+
+def test_era_year_mapping_tracks_cn_annual_packages():
+    """国服年号按一年两代合并口径：2026=PRiSM PLUS，2027=CiRCLE。"""
+    from maimai_py import Version
+
+    from nonebot_plugin_awmc_helper.constants import ERA_YEAR_TO_CODE
+
+    assert ERA_YEAR_TO_CODE[2026] == Version.MAIMAI_DX_PRISM_PLUS.value
+    assert ERA_YEAR_TO_CODE[2027] == Version.MAIMAI_DX_CIRCLE.value
 
 
 def test_dx_version_codes_matches_enum_slice():
@@ -82,17 +96,20 @@ def test_dx_version_codes_matches_enum_slice():
     assert len(DX_VERSION_CODES) == 14
 
 
-def test_source_name_table_only_holds_lib_missing_names():
-    """与库 divingfish_to_version 重叠的名字不重复收录（songdb 查表兜底库表）；
-    值为 Version 枚举成员；MAGiCAL 段为按命名规律的预收。"""
+def test_source_name_table_preserves_accurate_jp_versions():
+    """同名源版本在本地表保留日服精确码，覆盖库表的国服合并口径。"""
     from maimai_py import Version
-    from maimai_py.enums import divingfish_to_version
 
     from nonebot_plugin_awmc_helper.constants import SOURCE_NAME_TO_VERSION
 
-    overlap = set(SOURCE_NAME_TO_VERSION) & set(divingfish_to_version)
-    assert not overlap, f"应交给库表兜底的重复条目：{sorted(overlap)}"
     assert all(isinstance(v, Version) for v in SOURCE_NAME_TO_VERSION.values())
+    assert (
+        SOURCE_NAME_TO_VERSION["maimai でらっくす CiRCLE PLUS"]
+        is Version.MAIMAI_DX_CIRCLE_PLUS
+    )
+    assert (
+        SOURCE_NAME_TO_VERSION["maimai でらっくす MAGiCAL"] is Version.MAIMAI_DX_MAGICAL
+    )
     # 两个命名域的代表条目仍在：dschange 英文域 + でらっくす PLUS 补收
     assert SOURCE_NAME_TO_VERSION["maimai DX Splash"] == Version.MAIMAI_DX_SPLASH
     assert SOURCE_NAME_TO_VERSION["maimai でらっくす PLUS"] == Version.MAIMAI_DX_PLUS
@@ -250,9 +267,9 @@ def test_plate_version_range_zhen_includes_first_gen():
     assert plate_version_range("真") == (10000, 11999)
     assert plate_version_range("超") == (12000, 12999)
     assert plate_version_range("彩") == (25500, 25999)
-    assert plate_version_range("丸") == (26000, 26499)
-    # 末段（当前最后一张牌字，上界为占位 FUTURE 前一位）
-    assert plate_version_range("回") == (26500, 29999)
+    # 国服 2027 合并 CiRCLE / CiRCLE PLUS：丸/回共同覆盖当前 26000 段。
+    assert plate_version_range("丸") == (26000, 26000)
+    assert plate_version_range("回") == (26000, 26000)
 
 
 def test_chart_display_id_rules():

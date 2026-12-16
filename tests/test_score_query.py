@@ -170,6 +170,7 @@ async def test_ginfo_rich_chart_card(app: App, db, songs):
     from nonebot.adapters.onebot.v11 import Message, MessageSegment
 
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import stats as stats_render
     from nonebot_plugin_awmc_helper.core.render import nb_chart
@@ -182,7 +183,7 @@ async def test_ginfo_rich_chart_card(app: App, db, songs):
     assert diff.curve is not None
 
     # 与 handler 相同的调用路径 → 相同数据 → 相同渲染（R9 统计卡）
-    card = nb_chart.song_chart_info(song, False, False, [], "prism_plus", None)
+    card = nb_chart.song_chart_info(song, False, False, [], DEFAULT_THEME, None)
     expected_png = _ginfo_image(card, stats_render.song_global_data(song, diff))
     expected = Message(
         [
@@ -712,6 +713,7 @@ async def test_ginfo_bare_id_uses_shape_type(app: App, db, songs):
     from nonebot.adapters.onebot.v11 import Message, MessageSegment
 
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import stats as stats_render
     from nonebot_plugin_awmc_helper.core.render import nb_chart
@@ -723,7 +725,7 @@ async def test_ginfo_bare_id_uses_shape_type(app: App, db, songs):
         d for d in song.difficulties.standard if d.level_index == LevelIndex.MASTER
     )
     card = nb_chart.song_chart_info(
-        song, False, False, [], "prism_plus", SongType.STANDARD
+        song, False, False, [], DEFAULT_THEME, SongType.STANDARD
     )
     expected_png = _ginfo_image(card, stats_render.song_global_data(song, sd))
     await _send_image_reply(
@@ -1175,6 +1177,7 @@ async def test_b50_at_bound_username_target(app: App, db, songs):
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
 
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.score import score_service
     from nonebot_plugin_awmc_helper.core.utils import player_display_name
     from nonebot_plugin_awmc_helper.core.binding import binding_service
@@ -1198,7 +1201,7 @@ async def test_b50_at_bound_username_target(app: App, db, songs):
             player=player,
             qqid=99999999,
             service="divingfish",
-            theme=binding.theme or "prism_plus",
+            theme=binding.theme or DEFAULT_THEME,
         )
         for call in route.calls:
             body = json.loads(call.request.content)
@@ -1823,9 +1826,10 @@ async def test_star50_help_image(app: App, db):
     from nonebot.adapters.onebot.v11 import Message, MessageSegment
 
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.render.star_rate import star50_help
 
-    expected_png = star50_help("prism_plus")
+    expected_png = star50_help(DEFAULT_THEME)
     expected = Message(
         [
             MessageSegment.at(12345678),
@@ -1846,6 +1850,7 @@ async def test_star50_query_rendered(app: App, db, songs, monkeypatch):
 
     from nonebot_plugin_awmc_helper.core import star_rate
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.score import score_service
     from nonebot_plugin_awmc_helper.core.songs import song_service
 
@@ -1878,7 +1883,7 @@ async def test_star50_query_rendered(app: App, db, songs, monkeypatch):
             player=None,
             qqid=12345678,
             service="divingfish",
-            theme="prism_plus",
+            theme=DEFAULT_THEME,
             view_ids=view_ids,
         )
         expected = Message(
@@ -2001,6 +2006,7 @@ async def test_rank_query_rendered(app: App, db, monkeypatch):
 
     from nonebot_plugin_awmc_helper.core import star_rate
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
 
     entries = [_rank_raw(1, full=13.324, cap6=12.288, cap5=11.037)]
     frame = _rank_frame()
@@ -2012,7 +2018,7 @@ async def test_rank_query_rendered(app: App, db, monkeypatch):
 
         entry = star_rate.board_of(parse_entries(entries), 7).entries[0]
         expected_png = await star_rate.rank50_card(
-            entry, frame, 7, 1, theme="prism_plus"
+            entry, frame, 7, 1, theme=DEFAULT_THEME
         )
         expected = Message(
             [

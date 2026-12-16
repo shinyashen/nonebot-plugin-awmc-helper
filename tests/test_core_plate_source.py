@@ -301,7 +301,7 @@ async def test_cn_disabled_ids_parses_song_doc(db, monkeypatch):
 async def test_filter_cn_plates_newcomer_bypass(db, monkeypatch):
     """当期新曲受控放行（2026-10-30）：白名单缺席 × 落雪删除检查三态。
 
-    彩将形态（魔法仕掛けのファンタジア 12025）：柚子单未及收录的国服新曲，
+    回将形态（舞萌DX2027 当期新曲）：柚子单未及收录的国服新曲，
     落雪未 disabled → 放行入表；disabled → 剔除（当版本删除曲防混入）；
     disabled 集不可用 → fail-closed 剔除。旧世代曲不适用放行面。
     """
@@ -309,7 +309,7 @@ async def test_filter_cn_plates_newcomer_bypass(db, monkeypatch):
 
     from nonebot_plugin_awmc_helper.core import plate_source
 
-    seed_plate_cache({"彩": [2044]})  # 柚子单未含 12025
+    seed_plate_cache({"回": [2044]})  # 柚子单未含当期新曲
 
     # 放行：未 disabled
     async def _empty():
@@ -320,11 +320,11 @@ async def test_filter_cn_plates_newcomer_bypass(db, monkeypatch):
         [],
         [
             # 库对象按根 id 给曲（CN 视图空间）：12025 显示 id 的根 = 2025
-            _plate_obj(2025, {LevelIndex.MASTER}, version=25505),
-            _plate_obj(2044, {LevelIndex.MASTER}, version=25500),
+            _plate_obj(2025, {LevelIndex.MASTER}, version=26005),
+            _plate_obj(2044, {LevelIndex.MASTER}, version=26000),
         ],
     )
-    out = await plate_source.filter_cn_plates("彩将", inner)
+    out = await plate_source.filter_cn_plates("回将", inner)
     assert sorted(p.song.id for p in await out.get_remained()) == [2025, 2044]
 
     # 删除检查命中：disabled 根 id 2025 → 12025 出表
@@ -332,11 +332,11 @@ async def test_filter_cn_plates_newcomer_bypass(db, monkeypatch):
         return frozenset({2025})
 
     monkeypatch.setattr(plate_source, "cn_disabled_ids", _deleted)
-    out = await plate_source.filter_cn_plates("彩将", inner)
+    out = await plate_source.filter_cn_plates("回将", inner)
     assert [p.song.id for p in await out.get_remained()] == [2044]
 
     # fail-closed（autouse 默认 None）：不放行
-    out = await plate_source.filter_cn_plates("彩将", inner)
+    out = await plate_source.filter_cn_plates("回将", inner)
     assert [p.song.id for p in await out.get_remained()] == [2044]
 
     # 旧世代曲（version ≤ current_version）不适用放行面：白名单外恒剔除

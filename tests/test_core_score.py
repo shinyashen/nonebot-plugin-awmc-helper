@@ -64,7 +64,7 @@ async def test_get_b50_divingfish(db, songs):
     assert player is not None  # get_player 经数据源适配层，类型上可空
     assert player.name == "tester"
     assert bests.rating == 300
-    assert len(bests.scores_b15) == 1  # 199 DX 谱版本 26000 ≥ 当前版本 25500 → b15
+    assert len(bests.scores_b15) == 1  # 199 DX 谱版本 26000 = 当前 CN 版本 → b15
 
 
 @pytest.mark.asyncio

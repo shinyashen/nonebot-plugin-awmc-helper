@@ -17,9 +17,11 @@ from . import net
 from ...core.ext import lxns as lxns_ext
 from ...core.ext import divingfish as df_ext
 from ...constants import (
+    THEMES,
     CHU_THEMES,
     SERVICE_ZH,
     THEME_CIRCLE,
+    DEFAULT_THEME,
     THEME_DISPLAY,
     THEME_PRISM_PLUS,
     CHU_THEME_DISPLAY,
@@ -581,7 +583,7 @@ async def _(session: Session = UniSession(), message: Message = CommandArg()):
         await UniMessage.text(
             f" 用法：主题 <0|1>（0 = {THEME_DISPLAY[THEME_PRISM_PLUS]}"
             f"（{THEME_PRISM_PLUS}），1 = {THEME_DISPLAY[THEME_CIRCLE]}"
-            f"（{THEME_CIRCLE}））"
+            f"（{THEME_CIRCLE}）；默认 {THEME_DISPLAY[DEFAULT_THEME]}）"
         ).finish(at_sender=True)
     if arg not in ("0", "1"):
         # 残片（「主题是什么」类闲聊）静默：参数表为严格枚举，非 0/1 的
@@ -698,8 +700,8 @@ async def _(_: NoTail, session: Session = UniSession()):
             if len(shown) > 4
             else "日服 NET：已绑定"
         )
-    # 与 set_theme 同口径归一展示（theme 缺失回落 circle，保持原行为）
-    theme = THEME_PRISM_PLUS if binding.theme == THEME_PRISM_PLUS else THEME_CIRCLE
+    # 与 set_theme 同口径归一展示：未知/缺失值回落当前默认主题。
+    theme = binding.theme if binding.theme in THEMES else DEFAULT_THEME
     lines.append(f"主题：{THEME_DISPLAY[theme]}")
     # 中二节奏档案（D6 拆表）：已建中二档案时追加分游戏展示
     # （未建中二档案的老用户与纯切换游戏场景零输出变化，D16 既有测试零迁移）
@@ -816,7 +818,8 @@ help_registry.declare(
             brief="切换成绩卡主题",
             detail=(
                 "切换成绩卡主题。"
-                f"格式：主题 <0|1>（{THEME_PRISM_PLUS}/{THEME_CIRCLE}）。\n"
+                f"格式：主题 <0|1>（{THEME_PRISM_PLUS}/{THEME_CIRCLE}），"
+                f"默认 {THEME_DISPLAY[DEFAULT_THEME]}。\n"
                 "当前游戏为中二节奏时切换中二主题（当前：薄荷 mint），"
                 "偏好按游戏独立记忆。"
             ),

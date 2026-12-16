@@ -829,6 +829,7 @@ async def test_ap50_net_command(app: App, db, net_service, jp_view, monkeypatch)
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.calc import build_bests
     from nonebot_plugin_awmc_helper.core.types import FCType
     from nonebot_plugin_awmc_helper.core.binding import binding_service
@@ -878,7 +879,7 @@ async def test_ap50_net_command(app: App, db, net_service, jp_view, monkeypatch)
         player=None,
         qqid=12345678,
         service="net",
-        theme="prism_plus",
+        theme=DEFAULT_THEME,
         trophy_name=label,
         force_trophy_name=True,
     )
@@ -918,6 +919,7 @@ async def test_b50_net_command(app: App, db, net_service, jp_view, monkeypatch):
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.render import best50
     from nonebot_plugin_awmc_helper.core.binding import binding_service
     from nonebot_plugin_awmc_helper.core.render.best50 import best50_bytes
@@ -953,7 +955,7 @@ async def test_b50_net_command(app: App, db, net_service, jp_view, monkeypatch):
         player=None,
         qqid=12345678,
         service="net",
-        theme="prism_plus",
+        theme=DEFAULT_THEME,
         trophy_name=net_player.trophy_name,
         trophy_color=net_player.trophy_color,
     )
@@ -997,6 +999,7 @@ async def test_minfo_net_command(app: App, db, net_service, jp_view, monkeypatch
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import jp_cover
     from nonebot_plugin_awmc_helper.core.binding import binding_service
@@ -1031,7 +1034,7 @@ async def test_minfo_net_command(app: App, db, net_service, jp_view, monkeypatch
         song,
         [s for s in scores if s.id % 10000 == song.id],
         service="net",
-        theme="prism_plus",
+        theme=DEFAULT_THEME,
         prefer_type=None,
     )
     event = fake_private_message_event_v11(message="minfo コネクト", user_id=12345678)
@@ -1065,6 +1068,7 @@ async def test_b50_at_net_target(app: App, db, net_service, jp_view, monkeypatch
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 
     from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.render import best50
     from nonebot_plugin_awmc_helper.core.binding import binding_service
     from nonebot_plugin_awmc_helper.core.render.best50 import best50_bytes
@@ -1090,7 +1094,7 @@ async def test_b50_at_net_target(app: App, db, net_service, jp_view, monkeypatch
         player=None,
         qqid=99999999,
         service="net",
-        theme="prism_plus",
+        theme=DEFAULT_THEME,
     )
     event = fake_group_message_event_v11(
         message=Message([MessageSegment.text("b50 "), MessageSegment.at(99999999)]),

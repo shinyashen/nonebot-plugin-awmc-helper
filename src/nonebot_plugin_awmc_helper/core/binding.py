@@ -28,7 +28,9 @@ from ..constants import (
     THEMES,
     SERVICE_NET,
     SERVICE_LXNS,
+    DEFAULT_THEME,
     SERVICE_DISPLAY,
+    DEFAULT_CHU_THEME,
     SERVICE_DIVINGFISH,
 )
 from .session_store import TtlSession, TtlSessionStore
@@ -46,11 +48,11 @@ QQ_PLATFORMS = frozenset({"qq", "OneBot V11"})
 
 # 每游戏的档案默认值（D6 拆表：service/theme 按游戏独立记忆）：
 # service 取部署级默认（舞萌 awmc_default_provider、中二
-# awmc_chunithm_default_provider，中二主源即落雪）；theme 舞萌 prism_plus、
+# awmc_chunithm_default_provider，中二主源即落雪）；theme 舞萌 circle、
 # 中二 mint（D17）
 _GAME_PROFILE_DEFAULTS: "dict[str, tuple[str, str]]" = {
-    GAME_MAIMAI: (SERVICE_DIVINGFISH, "prism_plus"),
-    GAME_CHUNITHM: (SERVICE_LXNS, "mint"),
+    GAME_MAIMAI: (SERVICE_DIVINGFISH, DEFAULT_THEME),
+    GAME_CHUNITHM: (SERVICE_LXNS, DEFAULT_CHU_THEME),
 }
 
 
@@ -834,13 +836,13 @@ class BindingService:
     def full_identifier(self, binding: UserBinding) -> PlayerIdentifier:
         """装配**全量成绩**查询键（scores/plates 等 records 类查询）。
 
-        10-01 后定稿：按绑定标志**确定性路由**，零换票浪费、零回落阶梯。
+        水鱼 OAuth 迁移定稿：按绑定标志**确定性路由**，零换票浪费、零回落阶梯。
         水鱼侧 subject（OAuth ref 摘要）与 Import-Token 并存时的优先级路由表：
 
         - ``divingfish_oauth=True``（完成过设备码授权，consent 在手）：
           **subject ＞ token**——OAuth subject 全量/单曲/写全凭据，token 死了
           也不受影响（分支 1 短路，不走 token）；
-        - ``divingfish_oauth=False``：**token ＞ subject**——10-01 后 token 仅剩
+        - ``divingfish_oauth=False``：**token ＞ subject**——token 仅剩
           全量只读一项能力，纯 token 用户直走（实测 27/28 存活），不做无谓的
           换票尝试（分支 2）；
         - 两侧都缺：subject 尝试——仅 QQ 档的水鱼迁移快照或然命中（实测命中

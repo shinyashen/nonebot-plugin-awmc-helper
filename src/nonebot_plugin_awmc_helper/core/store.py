@@ -102,7 +102,7 @@ class UserBinding(TableBase, table=True):
     # 日服 NET 凭据（SEGA ID + 密码；NET 无第三方 API，仅能凭账号登录官方站）
     net_sega_id: str | None = Field(default=None)
     net_password: str | None = Field(default=None)
-    theme: str = Field(default=DEFAULT_THEME)  # prism_plus / circle
+    theme: str = Field(default=DEFAULT_THEME)  # circle / prism_plus
     # 当前游戏偏好（多游戏框架 C1，D4）：个人切换（「切换游戏」指令），
     # 默认舞萌；群内游戏级开关关闭时由解析层自动降级（core.games.registry），
     # 本列恒存用户显式选择

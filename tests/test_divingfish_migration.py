@@ -31,6 +31,17 @@ SCORE_JSON = {
 }
 
 
+def test_divingfish_provider_is_oauth_only():
+    """开发者 Token 参数已从上游移除，防止旧注入路径回流。"""
+    import inspect
+
+    from maimai_py import DivingFishProvider
+
+    assert "developer_token" not in inspect.signature(DivingFishProvider).parameters
+    with pytest.raises(TypeError):
+        DivingFishProvider(developer_token="legacy")
+
+
 def _subject(external_id: str) -> str:
     return "ref:" + hashlib.sha256(f"{CID}:{external_id}".encode()).hexdigest()
 
@@ -105,7 +116,7 @@ async def test_identifier_oauth_routing(db, oauth):
     full = binding_service.full_identifier(binding)
     assert full.credentials == _subject("10001")
 
-    # oauth=0 档：token 直走全量（10-01 后仅剩全量只读，不做无谓换票）
+    # oauth=0 档：token 直走全量（Import-Token 仅剩全量只读，不做无谓换票）
     await binding_service.bind_divingfish_token(binding, "import-token-1")
     assert binding_service.full_identifier(binding).credentials == "import-token-1"
     # minfo 公开键仍带 subject（token 用户也能走 Bearer 单曲）

@@ -150,7 +150,7 @@ async def test_max_bests_legacy_old_coef_25_15(lib):
     from nonebot_plugin_awmc_helper.core.maxbest import max_bests
 
     songs = [_song(i, 13.0, version=21000) for i in range(30)]
-    songs += [_song(1000 + i, 13.0, version=25500) for i in range(5)]
+    songs += [_song(1000 + i, 13.0, version=26000) for i in range(5)]
     await lib(songs)
 
     bests = await max_bests(None, legacy=True)

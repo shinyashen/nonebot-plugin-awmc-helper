@@ -148,15 +148,18 @@ PLATE_KIND_ZH: dict[str, str] = {
 # 完成表预渲染枚举（SUPERUSER 指令与国服更新自动触发共用，song-db-design §7.3）。
 # 牌子需求只算国服：舞/霸为旧作全集特牌（库表无映射，置首），其余牌字由
 # maimai_py ``plate_to_version`` 键序（=发售序）按「版本 ≤ 国服当前版本
-# ``current_version``」派生——库推进 current_version 后新代牌字自动纳入，
-# 未实装代（如 CiRCLE 的丸/回）不进；「初」不在牌单（M4 定表以来即无，国服牌单自真起）。
+# ``current_version``」派生——库推进 current_version 后新代牌字自动纳入。
+# 国服「舞萌DX2027」合并日服 CiRCLE / CiRCLE PLUS，故丸、回同属 26000；
+# 「初」不在牌单（M4 定表以来即无，国服牌单自真起）。
 PLATE_CHARS = "舞霸" + "".join(
     ch for ch, ver in plate_to_version.items() if ver <= current_version and ch != "初"
 )
 
 # ---------------------------------------------------------------------------
-# 版本名 → Version（歌曲库日侧骨架用；只收录库表 divingfish_to_version 之外的
-# 名字，重叠条目由 core/songdb._source_version 兜底查库表）
+# 版本名 → Version（歌曲库日侧骨架用）。同名条目必须保留真实日服 PLUS 码：
+# 库表的 ``divingfish_to_version`` 是国服合并口径（如 CiRCLE PLUS → CiRCLE），
+# 而 maimaiinfo / dschange 的 ``from`` 仍是日服精确版本；查询顺序为本地表优先、
+# 库表兜底，见 core/songdb._source_version。
 # ---------------------------------------------------------------------------
 
 # 数据源两域命名 = 「前缀 + 日式尾名」（穷举自 dschange.json / all_data `from`
@@ -172,7 +175,6 @@ SOURCE_NAME_TO_VERSION: dict[str, Version] = {
         for ver, suffix in _JP_SUFFIX.items()
         for prefix in ("maimai DX", "maimai でらっくす")
         if (name := f"{prefix} {suffix}" if suffix != "DX" else prefix)
-        not in _DF_TO_VERSION
     },
     # 旧框 MiLK PLUS 库表键缺 maimai 前缀，以全名补收
     "maimai MiLK PLUS": Version.MAIMAI_MILK_PLUS,
@@ -210,7 +212,7 @@ THEME_DISPLAY: dict[str, str] = {
     THEME_PRISM_PLUS: "PRiSM PLUS 版式",
     THEME_CIRCLE: "圆圈版式",
 }
-DEFAULT_THEME = THEME_PRISM_PLUS
+DEFAULT_THEME = THEME_CIRCLE
 
 # 中二渲染主题（D17：主题机制自首个主题定型，static/chu/<theme>/ 目录约定；
 # 偏好按游戏独立存 profile(chunithm).theme，追加新主题零结构改动）
@@ -228,8 +230,9 @@ SERVICE_2FRATE = "2frate"  # 2fRATE 排行榜（dxscore-tools 社区 rating，�
 
 # 国服形式年份 → DX 代基码（随心配 S-2 口径：PLUS 尾码不分年，对齐 KarenBot
 # nowVersion 与 karenbot-combo-notes §9 S-2）。combo「回到过去」与 dan 段位名
-# 版本前缀共用的单一事实源（原为 combo 私有表）；2018 及以前 / 2027+ 未收录，
-# 由消费方丢弃
+# 版本前缀共用的单一事实源（原为 combo 私有表）。国服一年一更合并日服两版：
+# 2026 = PRiSM PLUS 25500，2027 = CiRCLE / CiRCLE PLUS 26000；2018 及以前
+# 未收录，由消费方丢弃。
 ERA_YEAR_TO_CODE: "dict[int, int]" = {
     2019: Version.MAIMAI_DX.value,
     2020: Version.MAIMAI_DX_PLUS.value,
@@ -238,7 +241,8 @@ ERA_YEAR_TO_CODE: "dict[int, int]" = {
     2023: Version.MAIMAI_DX_FESTIVAL.value,
     2024: Version.MAIMAI_DX_BUDDIES.value,
     2025: Version.MAIMAI_DX_PRISM.value,
-    2026: Version.MAIMAI_DX_CIRCLE.value,
+    2026: Version.MAIMAI_DX_PRISM_PLUS.value,
+    2027: Version.MAIMAI_DX_CIRCLE.value,
 }
 
 # 谱面类型别名前缀：社区对同根id双谱（标准/DX/宴）的惯用区分写法

@@ -356,11 +356,13 @@ def test_parse_version_prefix():
         "舞萌2022十段": (22000, "十段"),
         "dx2022十段": (22000, "十段"),
         "2022十段": (22000, "十段"),
+        "舞萌dx2027十段": (26000, "十段"),
+        "2027十段": (26000, "十段"),
         "dx无印十段": (20000, "十段"),
         "十段": (None, "十段"),
         # 未收录年份（查表 ERA_YEAR_TO_CODE 无值）：不消费前缀、整体原样返回
         "dx2018十段": (None, "dx2018十段"),
-        "2027十段": (None, "2027十段"),
+        "2028十段": (None, "2028十段"),
     }
     for arg, (code, rest) in cases.items():
         assert parse_version_prefix(arg) == (code, rest), arg
