@@ -134,6 +134,18 @@ def test_jp_version_image_matches_dx_names():
     assert Version.MAIMAI_DX_FUTURE not in JP_VERSION_IMAGE  # 占位枚举无 logo
 
 
+def test_cn_version_image_uses_annual_logos():
+    """国服年号 logo 显式映射 2026/2027，不依赖 CiRCLE 反向表碰撞。"""
+    from maimai_py import Version
+
+    from nonebot_plugin_awmc_helper.constants import CN_VERSION_IMAGE
+
+    assert CN_VERSION_IMAGE == {
+        Version.MAIMAI_DX_PRISM_PLUS: "舞萌DX 2026",
+        Version.MAIMAI_DX_CIRCLE: "舞萌DX 2027",
+    }
+
+
 def test_version_to_zh_covers_all_real_members():
     """显示名覆盖除 FUTURE 占位外的全部枚举成员（派生改动防漏）；规则与特例抽查。"""
     from maimai_py import Version

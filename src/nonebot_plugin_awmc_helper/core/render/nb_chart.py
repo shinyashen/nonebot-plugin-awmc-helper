@@ -30,6 +30,7 @@ from ...constants import (
     DEFAULT_THEME,
     VERSION_IMAGE,
     ACHIEVEMENT_LIST,
+    CN_VERSION_IMAGE,
     JP_VERSION_IMAGE,
     THEME_PRISM_PLUS,
     ds_text,
@@ -185,7 +186,11 @@ def version_image(version: int, jp: bool = False) -> Image.Image | None:
     ver = Version.from_value(version)
     if ver is None:
         return None
-    name = VERSION_IMAGE.get(ver) or version_zh(version)
+    name = (
+        (CN_VERSION_IMAGE.get(ver) if not jp else None)
+        or VERSION_IMAGE.get(ver)
+        or version_zh(version)
+    )
     path = assets.static_path() / "mai" / "pic" / f"{name}.png"
     if path.exists():
         return assets.get(path)

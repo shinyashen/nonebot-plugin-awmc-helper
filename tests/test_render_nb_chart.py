@@ -208,6 +208,70 @@ def test_jp_logo_name_batch_codes_fall_back_to_base():
     assert _jp_version_logo_name(19999) is None  # FiNALE 批次码：中日 logo 相同
 
 
+def test_version_image_prefers_cn_annual_logo(monkeypatch, tmp_path):
+    """国服 2026/2027 优先年号图；旧版本仍回落通用 VERSION_IMAGE。"""
+    from nonebot_plugin_awmc_helper.core.render import nb_chart
+    from nonebot_plugin_awmc_helper.core.render.assets import Assets
+
+    pic_dir = tmp_path / "mai" / "pic"
+    pic_dir.mkdir(parents=True)
+
+    def _logo(name: str, color: tuple[int, int, int, int]) -> None:
+        Image.new("RGBA", (8, 8), color).save(pic_dir / f"{name}.png")
+
+    _logo("舞萌DX 2026", (255, 0, 0, 255))
+    _logo("舞萌DX 2027", (0, 255, 0, 255))
+    _logo("maimai でらっくす PRiSM PLUS", (0, 0, 255, 255))
+    _logo("maimai でらっくす PRiSM", (255, 255, 0, 255))
+
+    monkeypatch.setattr(Assets, "static_path", staticmethod(lambda: tmp_path))
+    Assets._cache.clear()
+    try:
+        assert nb_chart.version_image(25500).convert("RGB").getpixel((0, 0)) == (
+            255,
+            0,
+            0,
+        )
+        assert nb_chart.version_image(26000).convert("RGB").getpixel((0, 0)) == (
+            0,
+            255,
+            0,
+        )
+        assert nb_chart.version_image(25000).convert("RGB").getpixel((0, 0)) == (
+            255,
+            255,
+            0,
+        )
+    finally:
+        Assets._cache.clear()
+
+
+def test_version_image_jp_keeps_jp_era_logo(monkeypatch, tmp_path):
+    """国服年号图只用于非 jp 视图，日服仍优先 pic/jp/ 世代 logo。"""
+    from nonebot_plugin_awmc_helper.core.render import nb_chart
+    from nonebot_plugin_awmc_helper.core.render.assets import Assets
+
+    pic_dir = tmp_path / "mai" / "pic"
+    jp_dir = pic_dir / "jp"
+    jp_dir.mkdir(parents=True)
+    Image.new("RGBA", (8, 8), (255, 0, 0, 255)).save(pic_dir / "舞萌DX 2026.png")
+    Image.new("RGBA", (8, 8), (0, 255, 0, 255)).save(pic_dir / "舞萌DX 2027.png")
+    Image.new("RGBA", (8, 8), (0, 0, 255, 255)).save(jp_dir / "PRiSM PLUS.png")
+    Image.new("RGBA", (8, 8), (255, 255, 0, 255)).save(jp_dir / "CiRCLE.png")
+
+    monkeypatch.setattr(Assets, "static_path", staticmethod(lambda: tmp_path))
+    Assets._cache.clear()
+    try:
+        assert nb_chart.version_image(25500, jp=True).convert("RGB").getpixel(
+            (0, 0)
+        ) == (0, 0, 255)
+        assert nb_chart.version_image(26000, jp=True).convert("RGB").getpixel(
+            (0, 0)
+        ) == (255, 255, 0)
+    finally:
+        Assets._cache.clear()
+
+
 # ---------------------------------------------------------------------------
 # 卡片版本跟随主类型谱面组（老曲补 DX：835 Believe the Rainbow / 10835）
 # ---------------------------------------------------------------------------

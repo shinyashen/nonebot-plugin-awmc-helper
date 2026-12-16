@@ -152,6 +152,10 @@ maimaiDX（Yuri-YuzuChaN/maimaiDX，开发机本地克隆于 `local/repos/maimai
 - **素材包的简繁命名与 maimai_py `plate_aliases` 不同**：牌头仅 晓/樱/堇/辉/华 +
   「極」用繁体（`render/assets.py` 的 `_S2T_VERSION`/`_S2T_KIND`），牌种
   將/鏡 等在素材包中是简体，不能从 `plate_aliases` 反推；
+- **国服年号 logo 与日服世代 logo 分离**：国服 2026/2027 经
+  `constants.CN_VERSION_IMAGE` 读取 `pic/舞萌DX 2026.png`、`pic/舞萌DX 2027.png`；
+  日服继续读取 `pic/jp/`，通用 `pic/maimai でらっくす PRiSM PLUS.png` 仍供旧版本
+  回落和查歌列表页头使用，不能以覆盖通用文件代替国服年号映射；
 - **素材尺寸与 Hoshino 原版可能不同**（如 `progress_big.png` 为 43 高，
   Hoshino 按 92 裁）：裁剪一律 clamp 到素材实际尺寸；
 - 牌子完成表/进度总览的网格为「**一格一曲**」语义（四槽完成小标画在同一格），

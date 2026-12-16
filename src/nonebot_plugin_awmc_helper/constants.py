@@ -412,6 +412,14 @@ RATE_FILE = {m.name: zh.replace("+", "p") for m, zh in RATE_TO_ZH.items()}
 # 官方尾名）。旧框（<MAIMAI_DX）中日 logo 相同，不在本表、走 VERSION_IMAGE 通用路径。
 JP_VERSION_IMAGE: dict[Version, str] = dict(_DX_VERSION_NAMES)
 
+# Version 枚举 → 国服年号 logo 文件名（static/mai/pic/）。国服年度主视觉与日服
+# 世代 logo 不是同一套素材；显式覆盖也避免 CiRCLE / CiRCLE PLUS 同映射到 26000
+# 时依赖反向表最后一项的偶然结果。未覆盖版本继续走 VERSION_IMAGE 通用素材。
+CN_VERSION_IMAGE: dict[Version, str] = {
+    Version.MAIMAI_DX_PRISM_PLUS: "舞萌DX 2026",
+    Version.MAIMAI_DX_CIRCLE: "舞萌DX 2027",
+}
+
 # Version 枚举 → 版本图文件名（pic/ 下，键与 maimai-py divingfish_to_version 一致）
 VERSION_IMAGE = {v: k for k, v in _DF_TO_VERSION.items()}
 
