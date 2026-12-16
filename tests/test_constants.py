@@ -88,19 +88,62 @@ def test_cn_level_cutoff_uses_later_component_version():
 
     from nonebot_plugin_awmc_helper.constants import cn_level_cutoff_version
 
+    # 历史双版本包：BASE + BASE_PLUS。
+    assert (
+        cn_level_cutoff_version(Version.MAIMAI_DX.value) == Version.MAIMAI_DX_PLUS.value
+    )
+    assert (
+        cn_level_cutoff_version(Version.MAIMAI_DX_SPLASH.value)
+        == Version.MAIMAI_DX_SPLASH_PLUS.value
+    )
+    # 当前双版本包：CiRCLE + CiRCLE PLUS。
     assert (
         cn_level_cutoff_version(Version.MAIMAI_DX_CIRCLE.value)
         == Version.MAIMAI_DX_CIRCLE_PLUS.value
     )
+    # 舞萌DX2026 本身就是单版本特例（PRiSM PLUS）；批次码仍保留自身，
+    # 以便包含同代后续批次产生的定数变化。
     assert (
         cn_level_cutoff_version(Version.MAIMAI_DX_PRISM_PLUS.value)
         == Version.MAIMAI_DX_PRISM_PLUS.value
     )
-    # 舞萌DX2026 本身就是单版本特例（PRiSM PLUS）；批次码也不跨到 CiRCLE。
     assert cn_level_cutoff_version(25503) == 25503
     assert cn_level_cutoff_version(26005) == Version.MAIMAI_DX_CIRCLE_PLUS.value
-    # 新代只需上游同时加入 BASE / BASE_PLUS 枚举，本函数按命名与 +500 规则
-    # 自动后移，不需要维护代目映射表。
+
+
+def test_cn_level_cutoff_supports_plus_first_package():
+    """PLUS 起始的合并包按牌表分组取到下一 BASE，不依赖 `_PLUS` 命名。"""
+    from maimai_py import Version
+
+    from nonebot_plugin_awmc_helper.constants import (
+        _cn_level_cutoff_from_plate_maps,
+    )
+
+    cn_plate_to_version = {
+        "甲": Version.MAIMAI_DX_PLUS,
+        "乙": Version.MAIMAI_DX_PLUS,
+    }
+    jp_plate_to_version = {
+        "甲": Version.MAIMAI_DX_PLUS,
+        "乙": Version.MAIMAI_DX_SPLASH,
+    }
+    assert (
+        _cn_level_cutoff_from_plate_maps(
+            Version.MAIMAI_DX_PLUS.value,
+            cn_plate_to_version,
+            jp_plate_to_version,
+        )
+        == Version.MAIMAI_DX_SPLASH.value
+    )
+    # 同代批次码也落到该包尾，而不是被当成单版本保留。
+    assert (
+        _cn_level_cutoff_from_plate_maps(
+            Version.MAIMAI_DX_PLUS.value + 3,
+            cn_plate_to_version,
+            jp_plate_to_version,
+        )
+        == Version.MAIMAI_DX_SPLASH.value
+    )
 
 
 def test_dx_version_codes_matches_enum_slice():

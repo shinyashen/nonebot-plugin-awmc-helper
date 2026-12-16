@@ -16,6 +16,7 @@ from maimai_py import (
     LevelIndex,
     current_version,
     plate_to_version,
+    plate_to_version_jp,
 )
 from maimai_py.enums import (
     name_to_genre as _LIB_NAME_TO_GENRE,
@@ -443,25 +444,50 @@ def align_version_code(version: int) -> int | None:
     return ver.value if ver is not None else None
 
 
-def cn_level_cutoff_version(version: int) -> int:
-    """国服包版本码 → 定数查询截点。
+def _cn_level_cutoff_from_plate_maps(
+    version: int,
+    cn_plate_to_version: dict[str, Version],
+    jp_plate_to_version: dict[str, Version],
+) -> int:
+    """按国服牌表的分组关系求某个国服包所含最后一个日服版本。
 
-    国服年更包合并日服两版时，``version_cn`` 仍使用前一代基码（如
-    ``舞萌DX2027``=CiRCLE 26000），但定数应读取后一代 CiRCLE PLUS 26500
-    的最终值。判断不依赖手写代目表：当前码不是 ``*_PLUS``，且相邻
-    ``+500`` 枚举确为同名 ``*_PLUS`` 时自动后移；未来新增双版本枚举无需
-    改本函数。已处于 PLUS 代或非成对版本时保持原值。
+    同一牌字在 ``plate_to_version`` / ``plate_to_version_jp`` 中的映射，
+    表达了该牌对应国服包与日服世代的归属。例如国服「丸」「回」都归
+    CiRCLE 26000，而日服分别映射 CiRCLE / CiRCLE PLUS 26000/26500。
+    不能按名字猜测 ``BASE → BASE_PLUS``：历史包也可能是
+    ``BASE_PLUS → 下一 BASE``。
+
+    批次后缀（如 26005）先对齐包基码再查分组。若包只含一个日服版本，
+    保留原批次码，避免把同代后续批次上的定数变化排除在截点外。
     """
     aligned = align_version_code(version)
     if aligned is None:
         return version
-    current = Version(aligned)
-    if current.name.endswith("_PLUS"):
-        return version
-    plus = Version.__members__.get(f"{current.name}_PLUS")
-    if plus is not None and plus.value == aligned + 500:
-        return plus.value
-    return version
+
+    jp_versions = [
+        jp_version.value
+        for plate, cn_version in cn_plate_to_version.items()
+        if cn_version.value == aligned
+        and (jp_version := jp_plate_to_version.get(plate)) is not None
+    ]
+    package_end = max(jp_versions, default=aligned)
+    return package_end if package_end > aligned else version
+
+
+def cn_level_cutoff_version(version: int) -> int:
+    """国服包版本码 → 定数查询截点。
+
+    国服年更包可能合并日服两个世代，定数应读取包内后一个世代的最终值。
+    ``maimai.py`` 的国服/日服牌表已经给出两边的世代分组，本函数据此求
+    包尾，不依赖 ``BASE`` / ``_PLUS`` 的命名或固定的 ``+500`` 关系。
+    因此 BASE 起始、历史 PLUS 起始和单版本包均走同一逻辑；未来上游添加
+    双版本牌字并映射到同一国服版本后无需再改插件代码。
+    """
+    return _cn_level_cutoff_from_plate_maps(
+        version,
+        plate_to_version,
+        plate_to_version_jp,
+    )
 
 
 # ---------------------------------------------------------------------------
