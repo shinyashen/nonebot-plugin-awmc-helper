@@ -26,7 +26,7 @@ async def max_bests(binding, *, legacy: bool = False) -> PlayerBests:
     return build_bests(
         max_scores(songs, legacy=legacy),
         key=max_sort_key,
-        latest_version_value=b15_cutoff_version(current, jp=jp),
+        latest_version_value=b15_cutoff_version(current),
         old_cap=25 if legacy else 35,
     )
 

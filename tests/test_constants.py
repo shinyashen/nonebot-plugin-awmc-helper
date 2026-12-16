@@ -168,11 +168,11 @@ def test_b15_cutoff_uses_previous_nominal_generation():
     )
     # 日服 CiRCLE 的上一代是 PRiSM PLUS；MAGiCAL 的上一代是 CiRCLE PLUS。
     assert (
-        b15_cutoff_version(Version.MAIMAI_DX_CIRCLE.value, jp=True)
+        b15_cutoff_version(Version.MAIMAI_DX_CIRCLE.value)
         == Version.MAIMAI_DX_PRISM_PLUS.value
     )
     assert (
-        b15_cutoff_version(Version.MAIMAI_DX_MAGICAL.value, jp=True)
+        b15_cutoff_version(Version.MAIMAI_DX_MAGICAL.value)
         == Version.MAIMAI_DX_CIRCLE_PLUS.value
     )
 

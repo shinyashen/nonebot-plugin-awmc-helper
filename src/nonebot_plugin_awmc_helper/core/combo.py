@@ -1540,7 +1540,7 @@ def _b15_cutoff_of(binding) -> int:
     """绑定源视图的 B15 下界：现行版本及其上一名义版本。"""
     jp = _is_jp_view(binding)
     current = current_version_jp.value if jp else current_version.value
-    return b15_cutoff_version(current, jp=jp)
+    return b15_cutoff_version(current)
 
 
 def _group_by_type(conds: "list[Cond]", attr: str) -> "dict[CondType, list[Cond]]":

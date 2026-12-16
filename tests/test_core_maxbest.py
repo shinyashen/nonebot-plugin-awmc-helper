@@ -177,7 +177,7 @@ async def test_max_bests_jp_view(lib, monkeypatch):
     from nonebot_plugin_awmc_helper.core.maxbest import max_bests
 
     cur_jp = current_version_jp.value
-    boundary = b15_cutoff_version(cur_jp, jp=True)
+    boundary = b15_cutoff_version(cur_jp)
     songs = [_song(i, 13.0, version=cur_jp) for i in range(20)]
     songs += [_song(100 + i, 14.0, version=boundary) for i in range(10)]
     songs += [_song(200 + i, 12.0, version=25000) for i in range(40)]

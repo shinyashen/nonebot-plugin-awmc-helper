@@ -80,7 +80,7 @@ def achievement_bps(a: "float | None") -> int:
 def is_b15_chart(version: int, *, jp: bool = False) -> bool:
     """谱面是否进入 B15：版本 ≥ 现行版与上一名义版本的共同下界。"""
     current = current_version_jp.value if jp else current_version.value
-    return version >= b15_cutoff_version(current, jp=jp)
+    return version >= b15_cutoff_version(current)
 
 
 def side_best_list(

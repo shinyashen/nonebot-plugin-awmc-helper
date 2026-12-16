@@ -387,7 +387,7 @@ class NetScoreService:
         return build_bests(
             [s for s in scores if s.type in (SongType.STANDARD, SongType.DX)],
             key=lambda s: (s.dx_rating or 0, s.dx_score or 0, s.achievements or 0),
-            latest_version_value=b15_cutoff_version(current_version_jp.value, jp=True),
+            latest_version_value=b15_cutoff_version(current_version_jp.value),
         )
 
 

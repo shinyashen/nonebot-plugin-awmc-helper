@@ -490,25 +490,23 @@ def cn_level_cutoff_version(version: int) -> int:
     )
 
 
-def b15_cutoff_version(version: int, *, jp: bool = False) -> int:
+def b15_cutoff_version(version: int) -> int:
     """B15 下界版本码：现行名义版本及其上一代。
 
     2027 起的国服与 CiRCLE 起的日服采用此口径：国服 2027 的上一代是
     2026（PRiSM PLUS），日服 CiRCLE 的上一代是 PRiSM PLUS、MAGiCAL 的
-    上一代是 CiRCLE PLUS。上一代按牌表中的**名义版本包起点**取得，不能
-    用数值相邻码或 ``_PLUS`` 命名猜测。
+    上一代是 CiRCLE PLUS。上一名义版本直接取 ``Version`` 枚举中的前一项。
 
-    规则生效前保持传入版本不变（含批次后缀）。``jp`` 选择日服牌表；
-    国服默认用国服牌表。
+    规则生效前保持传入版本不变（含批次后缀）。
     """
     aligned = align_version_code(version)
     if aligned is None or aligned < Version.MAIMAI_DX_CIRCLE.value:
         return version
-    package_starts = plate_to_version_jp.values() if jp else plate_to_version.values()
-    return max(
-        (candidate.value for candidate in package_starts if candidate.value < aligned),
-        default=aligned,
-    )
+    versions = [
+        candidate for candidate in Version if candidate != Version.MAIMAI_DX_FUTURE
+    ]
+    current_index = versions.index(Version(aligned))
+    return versions[current_index - 1].value
 
 
 # ---------------------------------------------------------------------------
