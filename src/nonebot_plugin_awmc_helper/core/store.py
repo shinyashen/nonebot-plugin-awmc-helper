@@ -835,7 +835,7 @@ async def _migrate_default_theme_to_circle() -> None:
         await conn.execute(
             update(UserGameProfile)
             .where(
-                UserGameProfile.game == GAME_MAIMAI,
+                col(UserGameProfile.game) == GAME_MAIMAI,
                 col(UserGameProfile.theme) == "prism_plus",
             )
             .values(theme=DEFAULT_THEME)
