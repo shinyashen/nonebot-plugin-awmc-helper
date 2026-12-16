@@ -82,6 +82,27 @@ def test_era_year_mapping_tracks_cn_annual_packages():
     assert ERA_YEAR_TO_CODE[2027] == Version.MAIMAI_DX_CIRCLE.value
 
 
+def test_cn_level_cutoff_uses_later_component_version():
+    """国服合并包查询定数时使用所含后一个日服版本的最终调整。"""
+    from maimai_py import Version
+
+    from nonebot_plugin_awmc_helper.constants import cn_level_cutoff_version
+
+    assert (
+        cn_level_cutoff_version(Version.MAIMAI_DX_CIRCLE.value)
+        == Version.MAIMAI_DX_CIRCLE_PLUS.value
+    )
+    assert (
+        cn_level_cutoff_version(Version.MAIMAI_DX_PRISM_PLUS.value)
+        == Version.MAIMAI_DX_PRISM_PLUS.value
+    )
+    # 舞萌DX2026 本身就是单版本特例（PRiSM PLUS）；批次码也不跨到 CiRCLE。
+    assert cn_level_cutoff_version(25503) == 25503
+    assert cn_level_cutoff_version(26005) == Version.MAIMAI_DX_CIRCLE_PLUS.value
+    # 新代只需上游同时加入 BASE / BASE_PLUS 枚举，本函数按命名与 +500 规则
+    # 自动后移，不需要维护代目映射表。
+
+
 def test_dx_version_codes_matches_enum_slice():
     """DX 版本轴 = 枚举 MAIMAI_DX..MAIMAI_DX_CIRCLE_PLUS 值切片（01 文档 14 列）。"""
     from maimai_py import Version

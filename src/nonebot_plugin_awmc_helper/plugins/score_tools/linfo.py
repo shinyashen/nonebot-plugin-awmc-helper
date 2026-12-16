@@ -27,6 +27,7 @@ from ...constants import (
     DEFAULT_THEME,
     LEVEL_COLOR_ZH,
     ds_text,
+    cn_level_cutoff_version,
 )
 from ...core.help import CommandSpec, spec_help_text
 from ...core.songs import cn_song_map
@@ -108,7 +109,7 @@ async def _(
         song,
         diff,
         points,
-        cn_current=await cn_current_version(),
+        cn_current=cn_level_cutoff_version(await cn_current_version()),
         jp=jp_view,
         theme=binding.theme or DEFAULT_THEME,
     )

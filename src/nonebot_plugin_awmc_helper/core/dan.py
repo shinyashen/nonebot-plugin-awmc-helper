@@ -30,7 +30,7 @@ from . import store
 from .calc import SSSP_ACHIEVEMENT, side_best_list
 from .http import create_smart_client
 from .songdb import norm_title
-from ..constants import ERA_YEAR_TO_CODE, level_from_value
+from ..constants import ERA_YEAR_TO_CODE, level_from_value, cn_level_cutoff_version
 
 if TYPE_CHECKING:
     from maimai_py.models import ScoreExtend
@@ -922,20 +922,23 @@ async def card_data(
     # 现行版本、抽曲区域随视图，日服源无国服 current 边界
     jp_source = binding is not None and score_service.view_of(binding.service) == "jp"
     cn_current = await cn_current_version()
+    cn_level_current = cn_level_cutoff_version(cn_current)
     if jp_source:
         cn_current = 0
+        cn_level_current = 0
     if dan_id.startswith("random_"):
         got = await _random_picks(
             dan_id,
             jp_source=jp_source,
-            cn_current=cn_current,
+            cn_current=cn_level_current,
             version_code=version_code,
         )
     else:
-        got = await _grade_picks(gallery_id, dan_id, cn_current=cn_current)
+        got = await _grade_picks(gallery_id, dan_id, cn_current=cn_level_current)
     if got is None:
         return None
     grade_row, course, picks, jp_view = got
+    view_jp = jp_source or jp_view
 
     # 玩家成绩：未绑定/数据源不可用统一降级（与歌曲卡无数据一致）
     score_map: dict[tuple, ScoreExtend] = {}
@@ -970,11 +973,14 @@ async def card_data(
         if song_id is not None:
             # 版本时效性：普通/真段位用段位表所属版本的时点定数（默认表=
             # 数据源现行版本）；随机档位无版本归属，无前缀即现行
+            chart_limit = course.version if course else version_code
+            if not view_jp and chart_limit is not None:
+                chart_limit = cn_level_cutoff_version(chart_limit)
             level, charter, bpm, ds, chart_version = await _chart_info(
                 song_id,
                 kind,
                 level_index,
-                course.version if course else version_code,
+                chart_limit,
             )
             if bests is not None and not jp_view:  # 日服 fallback 不显示加分
                 # 加分预测：目标 SSS+（ScoreCoefficient 内部封顶）的 B50 净
@@ -1015,7 +1021,6 @@ async def card_data(
 
     # 奖励区版本 logo：视图与版本对齐（国服视图=国服版本标志、日服视图=
     # 日服版本标志、指定版本=对应标志）；素材缺失时 None 由渲染跳过
-    view_jp = jp_source or jp_view
     logo_version = course.version if course else version_code
     if logo_version is None:
         # 非日服视图时局部 cn_current 即国服现行（jp_source 为真时已被置 0，

@@ -54,6 +54,7 @@ from ..constants import (
     normalize_text,
     level_from_value,
     align_version_code,
+    cn_level_cutoff_version,
 )
 
 Scope = Literal["cn", "jp"]
@@ -749,9 +750,11 @@ class State:
         return max(values) if values else current_version.value
 
 
-def cn_level_value(history: list[tuple[int, float]], cn_current: int) -> float | None:
-    """国服定数推导（§5.3）：≤ 国服当前版本最新值；区间无值取首值（同步上线的曲）。"""
-    eligible = [p for p in history if p[0] <= cn_current]
+def cn_level_value(
+    history: list[tuple[int, float]], level_version: int
+) -> float | None:
+    """国服定数推导（§5.3）：≤ 定数截点最新值；区间无值取首值（同步上线的曲）。"""
+    eligible = [p for p in history if p[0] <= level_version]
     if eligible:
         return eligible[-1][1]
     return history[0][1] if history else None
@@ -1430,6 +1433,7 @@ def apply_cn(state: State, cn: dict[int, Entry], df: dict[str, dict] | None) -> 
         if c.cn_version is not None
     ]
     cn_current = max(all_versions) if all_versions else state.cn_current_version()
+    cn_level_version = cn_level_cutoff_version(cn_current)
     for song_id, entry in cn.items():
         _fill_song_basics(state, song_id, entry)
         for kind, charts in entry.charts.items():
@@ -1467,7 +1471,7 @@ def apply_cn(state: State, cn: dict[int, Entry], df: dict[str, dict] | None) -> 
                 # §5.3 校验：推导国服定数 vs 落雪实测（超容差记警告）；
                 # 宴定数是标级推导的代理值（§3），与实测必然有差，不参与校验
                 if chart.cn_level_value and chart.history and kind != "utage":
-                    derived = cn_level_value(chart.history, cn_current)
+                    derived = cn_level_value(chart.history, cn_level_version)
                     if (
                         derived is not None
                         and abs(derived - chart.cn_level_value) > _CN_DS_WARN_TOL
@@ -1501,7 +1505,7 @@ def apply_cn(state: State, cn: dict[int, Entry], df: dict[str, dict] | None) -> 
                         state.levels[(song_id, kind, level_id)] = [
                             (group.version_cn, chart.cn_level_value)
                         ]
-        _crosscheck_df(state, song_id, entry, df, cn_current)
+        _crosscheck_df(state, song_id, entry, df, cn_level_version)
 
 
 def _crosscheck_df(
@@ -1509,7 +1513,7 @@ def _crosscheck_df(
     song_id: int,
     entry: Entry,
     df: dict[str, dict] | None,
-    cn_current: int,
+    level_version: int,
 ) -> None:
     """水鱼对账：version_cn（组级 from）与定数；仅告警，写入侧唯一来源仍是落雪。"""
     if not df:
@@ -1531,7 +1535,7 @@ def _crosscheck_df(
             )
         for idx, value in enumerate(item.get("ds") or []):
             history = state.history_of(song_id, kind, idx)
-            cn_value = cn_level_value(history, cn_current) if history else None
+            cn_value = cn_level_value(history, level_version) if history else None
             if cn_value and abs(cn_value - float(value)) > _CN_DS_WARN_TOL:
                 state.warn(
                     f"「{entry.title}」{kind}{idx} 定数两源不一致："
@@ -1890,12 +1894,12 @@ def build_song(
     song_id: int,
     scope: Scope,
     index: dict[tuple[str, int], store.SongChart] | None = None,
-    cn_current: int | None = None,
+    cn_level_version: int | None = None,
 ) -> Song | None:
     """规范表行 → maimai_py ``Song``（scope 决定用国服列还是日服列，§5.1/§5.2）。
 
-    ``index`` 为 ``(kind, level_id) → SongChart`` 索引；``cn_current`` 为国服当前
-    版本码——整库物化时由 :func:`all_songs` 计算一次传入（cn_current_version
+    ``index`` 为 ``(kind, level_id) → SongChart`` 索引；``cn_level_version`` 为国服
+    定数截点——整库物化时由 :func:`all_songs` 计算一次传入（cn_current_version
     内部全组扫描，原先每张谱面调一次，物化上万次）。
     谱面 ``version``：日服视图逐谱面取定数历史首点（组内后补谱面按真实追加
     版本归属，见物化循环内注释）；国服视图 = 组级 ``version_cn``。
@@ -1909,13 +1913,13 @@ def build_song(
         return None  # 该 scope 下无任何谱面组（如 JP-only 曲的 CN 视图）
     if index is None:
         index = state.charts_of_song(song_id)
-    if cn_current is not None:
-        cn_cur = cn_current
+    if cn_level_version is not None:
+        cn_level = cn_level_version
     elif scope == "cn":
-        cn_cur = state.cn_current_version()
+        cn_level = cn_level_cutoff_version(state.cn_current_version())
     else:
         # JP 定数不走 cn 推导，0 仅占位（cn_level_value 只在 cn 分支消费）
-        cn_cur = 0
+        cn_level = 0
     standard, dx, utage = [], [], []
     for group in groups:
         group_version = getattr(group, version_key)
@@ -1929,7 +1933,7 @@ def build_song(
                 level_value = state.resolve_chart_level(song_id, kind, level_id)
             elif scope == "cn":
                 level_value = cn_level_value(
-                    state.history_of(song_id, kind, level_id), cn_cur
+                    state.history_of(song_id, kind, level_id), cn_level
                 )
             else:
                 level_value = state.resolve_chart_level(song_id, kind, level_id)
@@ -1981,11 +1985,13 @@ def all_songs(state: State, scope: Scope) -> list[Song]:
     谱面索引走 ``state.charts_of_song`` 的懒建缓存（首次访问一次全表分桶，
     与本地自建 dict 同构，不再各写一份）。
     """
-    cn_current = state.cn_current_version() if scope == "cn" else None
+    cn_level_version = (
+        cn_level_cutoff_version(state.cn_current_version()) if scope == "cn" else None
+    )
     result = []
     for song_id in sorted(state.songs):
         if song := build_song(
-            state, song_id, scope, state.charts_of_song(song_id), cn_current
+            state, song_id, scope, state.charts_of_song(song_id), cn_level_version
         ):
             result.append(song)
     return result

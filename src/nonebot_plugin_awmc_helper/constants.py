@@ -443,6 +443,27 @@ def align_version_code(version: int) -> int | None:
     return ver.value if ver is not None else None
 
 
+def cn_level_cutoff_version(version: int) -> int:
+    """国服包版本码 → 定数查询截点。
+
+    国服年更包合并日服两版时，``version_cn`` 仍使用前一代基码（如
+    ``舞萌DX2027``=CiRCLE 26000），但定数应读取后一代 CiRCLE PLUS 26500
+    的最终值。判断不依赖手写代目表：当前码不是 ``*_PLUS``，且相邻
+    ``+500`` 枚举确为同名 ``*_PLUS`` 时自动后移；未来新增双版本枚举无需
+    改本函数。已处于 PLUS 代或非成对版本时保持原值。
+    """
+    aligned = align_version_code(version)
+    if aligned is None:
+        return version
+    current = Version(aligned)
+    if current.name.endswith("_PLUS"):
+        return version
+    plus = Version.__members__.get(f"{current.name}_PLUS")
+    if plus is not None and plus.value == aligned + 500:
+        return plus.value
+    return version
+
+
 # ---------------------------------------------------------------------------
 # 机台内部 id 规则（单一来源 maimai_py：Song.get_divingfish_id / diff_id；
 # 展示与解析两端的手写算术一律引用本组常量，勿再写裸数字）

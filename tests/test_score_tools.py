@@ -650,6 +650,58 @@ async def test_linfo_single_point_text(app: App, songs, db):
 
 
 @pytest.mark.asyncio
+async def test_linfo_cn_merged_package_marks_circle_plus_current(
+    app: App, db, monkeypatch
+):
+    """11823 国服定数使用 CiRCLE PLUS；linfo 的“现行”截点同步为 26500。"""
+    from mocks import make_diff, make_song, seed_service
+    from maimai_py import LevelIndex
+
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.plugins import score_tools
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.plugins.score_tools import linfo as linfo_mod
+
+    song = make_song(
+        1823,
+        "Zitronectar",
+        diffs=[
+            make_diff(
+                level_index=LevelIndex.MASTER,
+                level_value=14.4,
+                version=26000,
+            )
+        ],
+    )
+    await seed_service(song_service, [song])
+    async with store.session() as session:
+        for version, value in [(25500, 14.3), (26500, 14.4)]:
+            session.add(
+                store.SongChartLevel(
+                    song_id=1823,
+                    kind="dx",
+                    level_id=LevelIndex.MASTER.value,
+                    version=version,
+                    level_value=value,
+                )
+            )
+        await session.commit()
+
+    captured = {}
+    png = b"\x89PNG\r\n\x1a\ncircle-plus"
+
+    def fake_linfo_card(song, diff, points, **kwargs):
+        captured.update(points=points, **kwargs)
+        return png
+
+    monkeypatch.setattr(linfo_mod, "linfo_card", fake_linfo_card)
+    await _assert_image_reply(app, score_tools.linfo_cmd, "linfo 紫11823", lambda: png)
+    assert captured["points"][-1] == (26500, 14.4)
+    assert captured["cn_current"] == 26500
+    assert captured["jp"] is False
+
+
+@pytest.mark.asyncio
 async def test_linfo_utage_rejected(app: App, songs):
     """宴前缀入口即拦截：宴谱定数不采信、规范表不存其历史。"""
     from nonebot_plugin_awmc_helper.plugins import score_tools

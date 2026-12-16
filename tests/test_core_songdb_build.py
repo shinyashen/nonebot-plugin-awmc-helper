@@ -149,6 +149,32 @@ async def test_cn_derivation_and_fallback(db):
     assert cn_level_value(state.history_of(239, "sd", 4), 20000) == 13.9
 
 
+def test_cn_merged_package_uses_later_component_level():
+    """舞萌DX2027 归属码 26000，但定数取 CiRCLE PLUS 26500 的最终值。
+
+    真实锚：Zitronectar DX MASTER 在 CiRCLE PLUS 为 14.4。
+    """
+    from maimai_py import SongType, LevelIndex
+
+    from nonebot_plugin_awmc_helper.core.songdb import State, all_songs
+
+    state = State()
+    state.song(1823).title = "Zitronectar"
+    state.group(1823, "dx").version_cn = 26000
+    state.chart(1823, "dx", LevelIndex.MASTER.value)
+    state.set_history(
+        1823,
+        "dx",
+        LevelIndex.MASTER.value,
+        [(25500, 14.3), (26500, 14.4)],
+    )
+
+    (song,) = all_songs(state, "cn")
+    (diff,) = song.get_difficulties(SongType.DX)
+    assert diff.level_value == 14.4
+    assert diff.version == 26000  # 卡片归属仍是国服合并包
+
+
 @pytest.mark.asyncio
 async def test_cn_missing_and_restore(db):
     """CN 缺失/恢复：双源消失置 NULL 且历史保留；单源消失不动；回归直接回填。"""
