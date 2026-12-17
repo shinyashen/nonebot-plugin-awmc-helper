@@ -4,6 +4,7 @@ nonebug 在用例阶段才完成 nonebot 初始化，插件模块一律函数内
 """
 
 import ssl
+from types import SimpleNamespace
 
 import httpx
 import respx
@@ -123,6 +124,44 @@ def test_build_transport_merges_foreign_hosts(monkeypatch, fresh_cache):
     assert isinstance(inner, SmartProxyTransport)
     assert "sub.example.org" in inner._foreign_hosts
     assert "github.com" in inner._foreign_hosts
+
+
+def test_build_transport_log_does_not_expose_proxy(monkeypatch, fresh_cache):
+    """启用日志不包含代理 URL、认证信息、主机名或端口。"""
+    from nonebot_plugin_awmc_helper.core import http
+    from nonebot_plugin_awmc_helper.config import plugin_config
+
+    messages: list[str] = []
+
+    def capture_info(message, *_args, **_kwargs):
+        messages.append(message)
+
+    monkeypatch.setattr(
+        http,
+        "logger",
+        SimpleNamespace(info=capture_info),
+    )
+    monkeypatch.setattr(
+        plugin_config,
+        "awmc_proxy",
+        "http://proxy-user:proxy-pass@secret-proxy.internal:7796",
+    )
+    monkeypatch.setattr(plugin_config, "awmc_foreign_hosts", ["sub.example.org"])
+
+    http.build_smart_transport()
+
+    assert len(messages) == 1
+    message = messages[0]
+    assert "HTTP 智能代理已启用" in message
+    assert "国外站代理优先" in message
+    assert "sub.example.org" in message
+    for sensitive in (
+        "proxy-user",
+        "proxy-pass",
+        "secret-proxy.internal",
+        "7796",
+    ):
+        assert sensitive not in message
 
 
 @pytest.mark.asyncio

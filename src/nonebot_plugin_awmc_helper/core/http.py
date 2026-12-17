@@ -91,9 +91,7 @@ def build_smart_transport(
         foreign = _BUILTIN_FOREIGN_HOSTS + tuple(plugin_config.awmc_foreign_hosts)
         inner = SmartProxyTransport(proxy_url, foreign_hosts=foreign, verify=verify)
         _transport_cache[verify] = inner
-        logger.info(
-            f"HTTP 智能代理已启用：{proxy_url}（国外站代理优先，命中后缀 {foreign}）"
-        )
+        logger.info(f"HTTP 智能代理已启用（国外站代理优先，命中后缀 {foreign}）")
     return _SharedTransport(inner)
 
 
