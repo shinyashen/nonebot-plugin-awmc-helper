@@ -7,7 +7,7 @@ from collections.abc import Callable, Awaitable
 from nonebot import logger
 from nonebot.params import Depends, CommandArg
 from nonebot.adapters import Bot, Event, Message
-from nonebot.exception import MatcherException, FinishedException
+from nonebot.exception import NetworkError, MatcherException, FinishedException
 from nonebot_plugin_alconna.uniseg import UniMessage
 
 T = TypeVar("T")
@@ -113,6 +113,8 @@ def handle_errors(
 
     - NoneBot 的 MatcherException（Finished/Rejected/Paused/Skipped 等）
       在 matcher 控制流程中抛出，必须原样透传；
+    - OneBot API/消息发送阶段的 NetworkError（如大图 send_msg 超时）只记
+      告警、不再发送错误回执——图片可能已经送达，不能误报成“生成失败”；
     - ``except_with_message`` 中的业务异常（如 UserScoreError）把 str(e)
       作为用户文案发送；
     - 其余异常转友好文案并记录日志，不向用户泄漏堆栈。
@@ -125,6 +127,9 @@ def handle_errors(
                 return await func(*args, **kwargs)
             except MatcherException:
                 raise
+            except NetworkError as e:
+                logger.warning(f"OneBot API/消息发送网络异常，跳过错误回执：{e}")
+                return None
             except except_with_message as e:
                 await UniMessage.text(f" {e}").finish(at_sender=True)
             except Exception:
