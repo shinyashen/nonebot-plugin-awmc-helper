@@ -128,10 +128,13 @@ async def _():
                 f"（WE {chu['we_charts']} 归原曲，JP 侧{jp}）"
             )
         else:
-            reason = {
-                "cn_unavailable": "落雪 CN 源不可用",
-                "empty": "融合产物为空",
-            }.get(chu.get("status"), "刷新失败")
+            status = chu.get("status")
+            if status == "cn_unavailable":
+                reason = "落雪 CN 源不可用"
+            elif status == "empty":
+                reason = "融合产物为空"
+            else:
+                reason = "刷新失败"
             chu_text = f"中二：{reason}"
 
         title = (
