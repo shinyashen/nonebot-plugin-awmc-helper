@@ -104,6 +104,9 @@ class Config(BaseModel):
     awmc_lxns_keepalive: bool = True
     # 谱面预览（渲染 mp4，CPU 密集 + 热链落雪素材站）部署级开关
     awmc_chart_preview_enabled: bool = True
+    # 谱面预览可选内部 HTTP 媒体基础地址（OneBot 协议端需能访问，如
+    # http://<NoneBot 容器名>:31000）；空=始终使用 Base64 内联
+    awmc_chart_preview_media_base_url: str | None = None
     # 谱面预览单视频渲染时长上限（秒，0=整曲；QQ 对长视频有压缩/限制风险，
     # 可设 60 只渲染前 60 秒）
     awmc_chart_preview_limit_seconds: int = 0

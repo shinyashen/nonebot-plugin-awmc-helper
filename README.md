@@ -145,6 +145,7 @@ NoneBot2 的「舞萌DX」(maimaiDX) 街机音游辅助插件：查歌、别名�
 | `awmc_munet_alias_days` | 否 | `0` | MuNET 别名全量走查刷新间隔（天，0=禁用） |
 | `awmc_net_cooldown_minutes` | 否 | `15` | 日服 NET 数据源 per-user 查询冷却（分钟，0=禁用） |
 | `awmc_lxns_keepalive` | 否 | `true` | 落雪令牌每日保活（refresh_token 30 天不刷新即失效；每日 4:30 续期一次） |
+| `awmc_chart_preview_media_base_url` | 否 | 无 | 谱面预览可选内部 HTTP 媒体基础地址（OneBot 协议端需可访问，如 `http://<NoneBot 容器名>:31000`）；留空始终使用 Base64 内联 |
 
 ## 🎉 使用
 

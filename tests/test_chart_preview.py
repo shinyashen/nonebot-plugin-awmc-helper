@@ -1133,7 +1133,7 @@ async def test_command_forward_fallback(
         )
         ctx.should_call_send(
             event,
-            Message([MessageSegment.video(f"file://{fake_out}")]),
+            Message([MessageSegment.video(fake_out.read_bytes())]),
             result=None,
             bot=bot,
         )
@@ -1147,12 +1147,15 @@ async def test_command_forward_fallback(
 
 
 @pytest.mark.asyncio
-async def test_deliver_node_order(monkeypatch, tmp_path):
+async def test_deliver_node_order(app: App, monkeypatch, tmp_path):
     """合并转发节点顺序：视频 → 歌曲信息 → 提示（_deliver 单测）。"""
+    import base64
     from types import SimpleNamespace
 
     from nonebot.exception import FinishedException
-    from nonebot_plugin_alconna.uniseg import UniMessage
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot_plugin_alconna.uniseg import UniMessage, FallbackStrategy
 
     from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
 
@@ -1182,7 +1185,17 @@ async def test_deliver_node_order(monkeypatch, tmp_path):
     entries = captured["entries"]
     assert len(entries) == 3
     assert isinstance(entries[0], UniMessage)
-    assert "video" in [seg.type for seg in entries[0]]
+    video_segments = [seg for seg in entries[0] if seg.type == "video"]
+    assert len(video_segments) == 1
+    # 跨容器发送必须内联内容；file:// 路径只有 NoneBot 容器自己可见
+    assert video_segments[0].raw == b"\x00" * 16
+    assert video_segments[0].path is None
+    adapter = nonebot.get_adapter(OnebotV11Adapter)
+    export_bot = Bot(adapter=adapter, self_id="123456")
+    exported = await entries[0].export(export_bot, fallback=FallbackStrategy.forbid)
+    assert exported[0].data["file"] == (
+        "base64://" + base64.b64encode(b"\x00" * 16).decode()
+    )
     assert "【歌曲信息】" in entries[1]
     assert "【调整提示】" in entries[2]
     assert captured["group_id"] == 87654321

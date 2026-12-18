@@ -5,7 +5,8 @@
   下落式谱面预览视频（simai 热链落雪素材站 + 整曲音频，ffmpeg 合成 mp4）。
 
 内部结构：``matchers`` 定义指令入口；``preview`` 负责难度词解析、
-曲目定位与「抓取 → 解析 → 渲染 → 缓存」编排。
+曲目定位与「抓取 → 解析 → 渲染 → 缓存」编排；``media`` 提供可选的短期
+内部 HTTP 媒体路由，未启用时由发送层使用 Base64。
 """
 
 from nonebot import logger, get_driver
@@ -23,7 +24,10 @@ __plugin_meta__ = PluginMetadata(
     homepage="https://github.com/shinyashen/nonebot-plugin-awmc-helper",
 )
 
+from .media import register_media_route
 from .matchers import chart_preview  # noqa: F401
+
+register_media_route()
 
 
 @get_driver().on_startup

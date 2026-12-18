@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from nonebot import logger
 from nonebot_plugin_localstore import get_cache_dir
 
+from .media import pinned_cache_paths
 from ...config import plugin_config
 from ...core.ext import FallbackChartBundle
 from ...core.simai import parse_simai
@@ -170,9 +171,12 @@ def _sweep_cache(cap_mb: int) -> None:
     cap = cap_mb * 1024 * 1024
     files = sorted(cache_dir().glob("*.mp4"), key=lambda p: p.stat().st_mtime)
     total = sum(p.stat().st_size for p in files)
+    pinned = pinned_cache_paths()
     for p in files:
         if total <= cap:
             break
+        if p.resolve() in pinned:
+            continue
         total -= p.stat().st_size
         p.unlink(missing_ok=True)
         _stats_sidecar(p).unlink(missing_ok=True)

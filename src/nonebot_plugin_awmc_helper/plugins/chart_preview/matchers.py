@@ -1,14 +1,17 @@
 """谱面预览指令入口与帮助声明。"""
 
 import re
+import asyncio
 from typing import NoReturn
 
-from nonebot import on_command
+from nonebot import logger, on_command
 from nonebot.params import CommandArg
 from nonebot.adapters import Bot, Event
+from nonebot.exception import ActionFailed as BaseActionFailed
 from nonebot.exception import FinishedException
 from nonebot_plugin_alconna.uniseg import UniMessage
 
+from .media import issue_media_url
 from .preview import (
     _INDEX_NAMES,
     PreviewResult,
@@ -162,10 +165,41 @@ async def _deliver(
     """发送视频 + 歌曲信息 + 视频信息：优先合并转发，失败/不支持降级普通消息。
 
     两条发送路径均以 FinishedException 终止 matcher，故标注 NoReturn。
+
+    可选 HTTP 模式先把短期媒体 URL 交给 OneBot 协议端自行下载，避免大视频
+    进入 WebSocket 载荷；未配置、非 OneBot 或明确发送失败时回退到 Base64。
+    不能直接传 ``path``：NoneBot 与 LLBot 分容器部署时，后者看不到前者的
+    localstore 缓存路径，合并转发和普通发送都会报「路径不存在」。
     """
-    video = UniMessage.video(path=str(result.path))
     song_text = _song_info_text(entry, result)
     tips_text = _tips_text()
+    info_text = f"{song_text}\n\n{tips_text}"
+
+    http_url = issue_media_url(result.path) if is_ob11(bot) else None
+    if http_url is not None:
+        video = UniMessage.video(url=http_url, name=result.path.name)
+        group_id = getattr(event, "group_id", None)
+        user_id = None if group_id is not None else getattr(event, "user_id", None)
+        if await try_send_forward(
+            bot,
+            [video, song_text, tips_text],
+            group_id=group_id,
+            user_id=user_id,
+        ):
+            raise FinishedException
+        try:
+            await video.send()
+        except BaseActionFailed as exc:
+            logger.warning(f"谱面预览内部 HTTP 视频发送失败（{exc!r}），降级为 Base64")
+        else:
+            await UniMessage.text(info_text).send()
+            raise FinishedException
+
+    video = UniMessage.video(
+        raw=await asyncio.to_thread(result.path.read_bytes),
+        mimetype="video/mp4",
+        name=result.path.name,
+    )
     if is_ob11(bot):
         group_id = getattr(event, "group_id", None)
         user_id = None if group_id is not None else getattr(event, "user_id", None)
@@ -177,7 +211,7 @@ async def _deliver(
         ):
             raise FinishedException
     await video.send()
-    await UniMessage.text(f"{song_text}\n\n{tips_text}").send()
+    await UniMessage.text(info_text).send()
     raise FinishedException
 
 
