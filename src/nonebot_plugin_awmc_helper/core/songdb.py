@@ -2209,11 +2209,17 @@ async def refresh_all(
     *,
     include_cn: bool = True,
     include_jp: bool = True,
+    capture: dict[str, Any] | None = None,
+    flush_pending_after: bool = True,
 ) -> dict[str, Any]:
     """拉取全部可用源并重建规范表（单源失败跳过不阻塞），返回合并统计。
 
     - ``include_cn``：落雪（notes 全量）+ 水鱼；CN 检测用轻载荷由轮询层另行拉取；
     - ``include_jp``：maimaiinfo all_data+dschange + otoge-db 现役/下架。
+    - ``capture``：可选 collector，成功后填入原始 payload，供后续 MuNET/SaltMeta
+      补充器复用，避免重复拉取；不进入返回统计或持久化快照。
+    - ``flush_pending_after``：全量刷新时由协调层在全部补充源跑完后统一清理时
+      传 False，避免中途计数/删行，留下补录后的 pending 尾态。
     """
     from .ext import lxns as ext_lxns
     from .ext import otoge_db as ext_otoge
@@ -2254,6 +2260,8 @@ async def refresh_all(
             _fetch("divingfish", ext_df.fetch_music_data),
         ]
     await asyncio.gather(*jobs)  # 单源容错在 _fetch 内，互不阻塞
+    if capture is not None:
+        capture.update(payloads)
     excluded = await _excluded_song_ids()
     # otoge PR 预读标题并入现役集（day-0 窗口）：批次补充经 PR 分支建曲后、
     # main 尚未合并的窗口内，closed-world 判定不得把仍属 otoge 数据的标题
@@ -2326,10 +2334,11 @@ async def refresh_all(
     except Exception:
         logger.exception("songdb: gamerch 別名義图抓取失败（不影响规范表）")
     # 归并在外部源之后：本轮由外部源创建的曲即可清理对应 pending 行
-    try:
-        await flush_pending()
-    except Exception:
-        logger.exception("songdb: 待归并清理失败（不影响规范表）")
+    if flush_pending_after:
+        try:
+            await flush_pending()
+        except Exception:
+            logger.exception("songdb: 待归并清理失败（不影响规范表）")
     return result
 
 
@@ -2718,6 +2727,39 @@ async def apply_external_sources(
         summary["created"] = created
         summary["changed"] = bool(changed_fields or created)
         await store.kv_set("songdb_extra_hash", digest)
+    return summary
+
+
+async def apply_supplement_docs(
+    name: str,
+    doc: dict[str, Any],
+    *,
+    excluded_ids: set[int] | None = None,
+) -> dict[str, Any]:
+    """应用内置补充源的单份 fill 文档；不占用 ``songdb_extra_hash``。
+
+    MuNET 与 SaltMeta 这类内置通道各自掌握候选生命周期；若共用外部源哈希键，
+    两者会相互覆盖 digest，导致下一次刷新无谓重放。函数复用既有字段级 fill
+    合并、raw 留档、标准 JSON 与指纹刷新，返回与 :func:`apply_external_sources`
+    同构的统计。
+    """
+    summary: dict[str, Any] = {
+        "sources": 1,
+        "applied": 0,
+        "created": 0,
+        "changed_fields": 0,
+        "changed": False,
+    }
+    if not doc:
+        return summary
+    applied, created, changed_fields = await _merge_extra_docs(
+        [(name, "fill", doc)],
+        excluded_ids=excluded_ids,
+    )
+    summary["applied"] = applied
+    summary["created"] = created
+    summary["changed_fields"] = changed_fields
+    summary["changed"] = bool(created or changed_fields)
     return summary
 
 

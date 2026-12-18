@@ -1159,14 +1159,16 @@ async def _startup() -> None:
 
 
 async def _startup_load() -> None:
-    """启动链：冷启动（规范表为空先全量重建）→ 运行时加载（失败降级快照）。"""
+    """启动链：空库走完整刷新管线（含补充源），非空库直接加载运行时。"""
     try:
         if await songdb.is_empty():
-            logger.info("规范表为空，执行歌曲库冷启动全量重建（需要几分钟）……")
-            await songdb.refresh_all(include_cn=True, include_jp=True)
+            logger.info("规范表为空，执行歌曲库冷启动完整刷新（需要几分钟）……")
+            await full_refresh()
+        else:
+            await song_service.load()
     except Exception:
-        logger.exception("歌曲库冷启动重建失败（继续尝试加载运行时）")
-    await song_service.load()
+        logger.exception("歌曲库冷启动完整刷新失败（继续尝试加载运行时）")
+        await song_service.load()
 
 
 _load_task: asyncio.Task | None = None
@@ -1321,12 +1323,18 @@ async def _on_cn_update(
 
 
 async def full_refresh() -> dict:
-    """歌曲库全量管线（每日任务与 SUPERUSER 手动刷新共用）：四源重建 →
-    外部源底图 → 兜底 → 运行时刷新。返回重建统计；失败返回 {}（已记日志）。"""
+    """歌曲库全量管线：四源重建 → 外部源 → MuNET → SaltMeta → pending →
+    底图/运行时刷新。每日任务与 SUPERUSER 手动刷新共用。"""
     extra: dict = {}
     result: dict = {}
+    captured: dict[str, Any] = {}
     try:
-        result = await songdb.refresh_all(include_cn=True, include_jp=True)
+        result = await songdb.refresh_all(
+            include_cn=True,
+            include_jp=True,
+            capture=captured,
+            flush_pending_after=False,
+        )
         logger.info(
             f"歌曲库全量刷新完成：{result['songs']} 曲 / {result['groups']} 组 / "
             f"{result['charts']} 谱面 / {result['level_points']} 定数变化点，"
@@ -1349,6 +1357,31 @@ async def full_refresh() -> dict:
                 result["munet_batch"] = batch
         except Exception:
             logger.exception("MuNET 版本批次补充失败（不影响规范表管线）")
+    if plugin_config.awmc_saltmeta_fill:
+        # SaltMeta 严格后置于 MuNET：只补数字 id 与当前字段，不抢常规新曲，
+        # 并覆盖 MuNET 不收录的宴谱；候选沿用本轮 otoge + pending。
+        try:
+            from .ext import saltmeta
+
+            fill = await saltmeta.run_fill(
+                otoge_entries=captured.get("otoge_db"),
+                excluded_ids=set(result.get("removed_ids") or ()),
+            )
+            if result:
+                result["saltmeta_fill"] = fill
+            if fill.get("changed"):
+                extra["changed"] = True
+        except Exception:
+            logger.exception("SaltMeta 日服曲库补充失败（不影响规范表管线）")
+    if result or extra.get("changed"):
+        # pending 收尾必须放在全部补充源之后：同轮新建曲即可清掉暂存行，
+        # 避免“曲已入库但 pending 还要再等一轮”。
+        try:
+            merged = await songdb.flush_pending()
+            if result:
+                result["pending_merged"] = merged
+        except Exception:
+            logger.exception("songdb: 补充完成后 pending 清理失败")
     if extra.get("changed"):
         # 外部源已在 refresh_all 内应用（含新曲创建），此处只负责底图重建
         logger.info(f"外部补充源有变化，重建底图（{extra}）")
@@ -1356,6 +1389,8 @@ async def full_refresh() -> dict:
             await prerender_templates()
         except Exception:
             logger.exception("外部补充源触发的预渲染失败（保留旧底图，不阻塞）")
+    if result:
+        result["extra"] = extra
     await _ensure_templates()
     # 规范表已可能变化：指纹较上次加载不同时 maimai_py 自动重建运行时缓存
     await song_service.refresh()

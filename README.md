@@ -141,6 +141,7 @@ NoneBot2 的「舞萌DX」(maimaiDX) 街机音游辅助插件：查歌、别名�
 | `awmc_gamerch_max_age` | 否 | `24` | gamerch 页面磁盘缓存 TTL（小时） |
 | `awmc_github_token` | 否 | 无 | GitHub API 访问令牌（otoge-db 自动化 PR 预读等；配置后限额 5000 次/小时） |
 | `awmc_munet_batch` | 否 | `false` | MuNET current_jp 版本批次补充（每日管线内 title-diff 候选，需显式开启） |
+| `awmc_saltmeta_fill` | 否 | `true` | SaltMeta 日服补充（MuNET 后 fill 剩余数字 id、缺组与当前字段；不导入别名、不参与删曲） |
 | `awmc_munet_alias_days` | 否 | `0` | MuNET 别名全量走查刷新间隔（天，0=禁用） |
 | `awmc_net_cooldown_minutes` | 否 | `15` | 日服 NET 数据源 per-user 查询冷却（分钟，0=禁用） |
 | `awmc_lxns_keepalive` | 否 | `true` | 落雪令牌每日保活（refresh_token 30 天不刷新即失效；每日 4:30 续期一次） |

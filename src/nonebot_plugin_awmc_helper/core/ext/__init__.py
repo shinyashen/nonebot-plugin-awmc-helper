@@ -12,6 +12,7 @@
 - :mod:`.otoge_db`：otoge-db 日服谱面/版本/宴谱数据（GitHub raw）；
 - :mod:`.otoge_pr`：otoge-db 自动化 PR 分支预读（day-0 新曲标题/封面，分层修复）；
 - :mod:`.munet`：MuNET 门户公开 API（current_jp 版本批次补充 + 别名全量走查）；
+- :mod:`.saltmeta`：SaltMeta 聚合快照（日服数字 id/当前字段的 fill 兜底）；
 - :mod:`.gamerch`：gamerch wiki 运行时补充源（宴谱物量等）；
 - :mod:`.net`：日服 maimai でらっくす NET 官方直连；
 - :mod:`.two_frate`：2fRATE 排行榜（dxscore-tools 社区 rating，榜单/单人帧/头像）。

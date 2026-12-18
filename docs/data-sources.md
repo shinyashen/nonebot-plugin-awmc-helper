@@ -14,9 +14,14 @@
 | maimai でらっくす NET（日服官方） | 日服 B50（maimaidx.jp） | SEGA ID + 密码（用户级） |
 
 曲库不依赖单一服务：插件以**多源规范表管线**构建（国服骨架 = 水鱼/落雪双源、
-日服全集 = maimaiinfo + otoge-db、补充源 = gamerch wiki / MuNET /
+日服全集 = maimaiinfo + otoge-db、补充源 = MuNET / SaltMeta / gamerch wiki /
 `awmc_extra_song_sources` 外部 JSON），均为公开数据；每日自动重建，
 国服更新自动触发（详见 [架构说明](architecture.md)「数据层」）。
+
+MuNET 与 SaltMeta 都只补日服侧且严格采用 `fill` 语义：MuNET 先按标题解析
+current_jp 常规新曲 id，SaltMeta 再补剩余数字 id、缺失谱面组和当前字段，
+从不参与删曲或覆盖 maimaiinfo/otoge-db 的权威历史。SaltMeta 的别名来自现有
+落雪/柚子两源，不重复导入。
 
 ## 水鱼绑定
 

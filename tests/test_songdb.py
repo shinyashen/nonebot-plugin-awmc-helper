@@ -96,6 +96,7 @@ async def test_refresh_songs_success(app: App, monkeypatch):
             "warnings": ["otoge-db 未收录 3 首", "另一条"],
             "cn_current_version": 260901,
             "extra": {"changed": False},
+            "saltmeta_fill": {"matched_songs": 2},
         }
 
     monkeypatch.setattr(songs_mod, "full_refresh", fake_full_refresh)
@@ -117,6 +118,7 @@ async def test_refresh_songs_success(app: App, monkeypatch):
                     MessageSegment.text(
                         "歌曲库刷新完成：1699 曲 / 1650 谱面组 / 5000 谱面，"
                         "删除 0 曲，国服当前版本 260901（告警 2 条，详见日志）"
+                        "，SaltMeta 回填 2 首"
                     )
                 ]
             ),

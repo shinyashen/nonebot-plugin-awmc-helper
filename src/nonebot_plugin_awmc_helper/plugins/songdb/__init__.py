@@ -101,10 +101,17 @@ async def _():
             if mu.get("status") == "batch"
             else ""
         )
+        salt = result.get("saltmeta_fill") or {}
+        salt_msg = (
+            f"，SaltMeta 回填 {salt['matched_songs']} 首"
+            if salt.get("matched_songs")
+            else ""
+        )
         return (
             f" 歌曲库刷新完成：{result['songs']} 曲 / {result['groups']} 谱面组 / "
             f"{result['charts']} 谱面，删除 {result.get('removed', 0)} 曲，"
-            f"国服当前版本 {result.get('cn_current_version', '?')}{warn_msg}{mu_msg}"
+            f"国服当前版本 {result.get('cn_current_version', '?')}"
+            f"{warn_msg}{mu_msg}{salt_msg}"
         )
 
     await run_with_progress(" 正在刷新歌曲库（四源重建，预计几分钟）……", heavy)

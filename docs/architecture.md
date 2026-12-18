@@ -38,6 +38,7 @@ nonebot-plugin-awmc-helper（主插件，官方《嵌套插件》结构）
 │   │   ├── wahlap.py            华立机厅 location
 │   │   ├── maimaiinfo.py / otoge_db.py / otoge_pr.py / gamerch.py / munet.py
 │   │   │                        规范表管线的日侧源与补充源（曲库构建专用）
+│   │   └── saltmeta.py          SaltMeta compacted-next id/当前字段 fill 兜底
 │   └── render/                  绘图、音频、谱面视频及中二主题（chu/）
 └── plugins/                     子插件层（每个目录独立插件，可独立停用）
     └── base / bind / music_query / alias / score_query / score_tools / tables
@@ -65,8 +66,9 @@ nonebot-plugin-awmc-helper（主插件，官方《嵌套插件》结构）
   规范表内容哈希，重建后 maimai_py 缓存自动失效）；
 - 曲库是**多源规范表管线**（`core/songdb.py`）：国服骨架（水鱼/落雪双源，每小时
   轮询交集判定国服更新）∪ 日服全集（maimaiinfo + otoge-db，MAGiCAL 批次经
-  MuNET 补充）∪ 补充源（gamerch wiki 字段回填、`awmc_extra_song_sources` 外部
-  JSON），落库到 SQLite 的 song 表族并物化 CN/JP 双视图；每日 4:05 全量重建，
+  MuNET 补充，剩余数字 id/缺组由 SaltMeta 兜底）∪ 补充源（gamerch wiki 字段
+  回填、`awmc_extra_song_sources` 外部 JSON），落库到 SQLite 的 song 表族并
+  物化 CN/JP 双视图；每日 4:05 全量重建，
   国服更新自动重建 + 触发底图预渲染 + SUPERUSER 通知（均可配置）；
 - 冷启动空表先全量重建；联网失败降级为上次快照（仅查询可用）；
 - 别名索引由曲库服务自维护（柚子 + 落雪 + 本地 DB 别名热合并），

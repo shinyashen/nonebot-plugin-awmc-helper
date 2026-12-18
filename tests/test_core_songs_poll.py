@@ -257,8 +257,13 @@ async def test_daily_songdb_pipeline(db, monkeypatch):
     monkeypatch.setattr(songs_mod, "prerender_templates", fake_prerender)
     monkeypatch.setattr(songs_mod, "_ensure_templates", fake_ensure)
     monkeypatch.setattr(plugin_config, "awmc_extra_song_sources", [])
+    monkeypatch.setattr(plugin_config, "awmc_saltmeta_fill", False)
     await songs_mod._daily_songdb()
-    assert calls["refresh"] == [{"include_cn": True, "include_jp": True}]
+    first_refresh = calls["refresh"][0]
+    assert first_refresh["include_cn"] is True
+    assert first_refresh["include_jp"] is True
+    assert first_refresh["flush_pending_after"] is False
+    assert isinstance(first_refresh["capture"], dict)
     assert calls["templates"] == 0
 
     # 外部源变化 → 重建底图

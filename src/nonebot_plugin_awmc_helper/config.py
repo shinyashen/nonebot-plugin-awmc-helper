@@ -84,6 +84,9 @@ class Config(BaseModel):
     # MuNET current_jp 版本批次补充（当批曲目谱面/当前定数/别名/发布日期，
     # fill 语义 + 创建缺失曲；每日管线内 title-diff 候选，默认关需显式开启）
     awmc_munet_batch: bool = False
+    # SaltMeta 日服曲库补充（compacted-next 快照；仅在 MuNET 之后填补剩余
+    # 缺失 id、缺组与当前字段，严格 fill、不参与删除判定）
+    awmc_saltmeta_fill: bool = True
     # 曲库屏蔽名单（根 id 或显示 id 皆可，读入归一根 id）：人工确认的删除曲
     # 从曲库与全部重建/合并路径剔除。自动信号对其无效的场合使用——上线前
     # 删除曲（id12055 实测）maimaiinfo 机台全集持续收录、MuNET 未清理条目
