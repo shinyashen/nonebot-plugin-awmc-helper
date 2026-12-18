@@ -289,6 +289,39 @@ class ChunithmSongService:
             return row, True
         return None
 
+    async def preview_candidates(self, query: str) -> "list[tuple[ChuSongData, bool]]":
+        """静态谱面预览查询键 → 候选曲目 (行, 是否日服限定)。
+
+        与查歌族保持同一定位链：数字 id 直查；非数字先别名（CN→JP），再无
+        视图标题搜索（CN→JP）。多命中由调用方列 id 让用户消歧，不擅自选首条。
+        """
+        key = query.strip()
+        if not key:
+            return []
+        if key.isdigit():
+            hit = await self.resolve_id(int(key))
+            return [hit] if hit is not None else []
+        for view in ("cn", "jp"):
+            rows, _ = await self.by_alias_detail(key, view)
+            if rows:
+                return [(row, view == "jp" and not row.is_cn) for row in rows]
+        for view in ("cn", "jp"):
+            rows = await self.search_title(key, view)
+            if rows:
+                return [(row, view == "jp" and not row.is_cn) for row in rows]
+        return []
+
+    async def find_we_chart(
+        self, we_id: int
+    ) -> "tuple[ChuSongData, ChuChartData, bool] | None":
+        """按 WE 条目官方 id 定位谱面（直接解析 ``WE+<id>``，可及 WE-only）。"""
+        catalog = await self.ensure_loaded()
+        for row in sorted(catalog.values(), key=lambda item: item.id):
+            for chart in row.charts:
+                if chart.is_we and chart.we_id == we_id:
+                    return row, chart, not row.is_cn
+        return None
+
     async def search_title(self, keyword: str, view: str = "cn") -> "list[ChuSongData]":
         """完整标题归一 + 汉字骨架匹配；精确命中置顶、id 升序。
 

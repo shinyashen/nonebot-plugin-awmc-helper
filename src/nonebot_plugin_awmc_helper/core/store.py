@@ -480,6 +480,7 @@ class ChuChartRow(TableBase, table=True):
     version_cn: int | None = None  # None = JP 来源行（国服未收录）
     release_date_cn: int | None = None  # 国服上线日 YYYYMMDD
     notes: str | None = None  # ChuNotes dump JSON（None = 未收录）
+    chart_link: str | None = None  # sdvx.in 谱面相对路径（otoge JP 字段）
     star: int | None = None  # WE 星级
     origin_id: int | None = None  # WE 归原曲
 

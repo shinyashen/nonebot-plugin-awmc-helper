@@ -156,6 +156,15 @@ async def test_refresh_otoge_failure_merges_cn_only(db):
     assert by_id[3].image is not None
     # CN 列照常刷新（locked 仍在）
     assert by_id[2605].locked
+    # otoge chart_link 属于 JP 侧字段：otoge 缺档合并时保留旧链接。
+    assert (
+        next(
+            c
+            for c in chart_rows
+            if c.song_id == 3 and c.difficulty == 2 and c.we_id == 0
+        ).chart_link
+        == "01/01046exp"
+    )
     # otoge 先发谱行保留（2175 Ultima JP 行）
     assert any(
         c.difficulty == 4 and c.version_cn is None
@@ -220,6 +229,8 @@ async def test_rows_catalog_roundtrip(db):
     assert we.star == 4
     assert we.notes is not None
     assert we.notes.tap == 599
+    exp = next(c for c in bkk.charts if c.difficulty == ChuDifficulty.EXPERT)
+    assert exp.chart_link == "01/01046exp"
 
 
 # ---------------------------------------------------------------------------

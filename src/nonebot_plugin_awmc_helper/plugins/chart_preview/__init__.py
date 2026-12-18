@@ -1,8 +1,8 @@
 """awmc.chart_preview：谱面预览子插件。
 
 指令：
-- `谱面预览 <难度色>+<歌名/别名/id> [谱面流速] [时间范围]`——渲染 maimai
-  下落式谱面预览视频（simai 热链落雪素材站 + 整曲音频，ffmpeg 合成 mp4）。
+- `谱面预览 <难度色>+<歌名/别名/id>`——按当前游戏视图自动分派：
+  舞萌渲染下落式谱面预览视频；中二直接叠合图片源三层原图出静态谱面图。
 
 内部结构：``matchers`` 定义指令入口；``preview`` 负责难度词解析、
 曲目定位与「抓取 → 解析 → 渲染 → 缓存」编排；``media`` 提供可选的短期
@@ -14,11 +14,15 @@ from nonebot.plugin import PluginMetadata
 
 __plugin_meta__ = PluginMetadata(
     name="awmc.chart_preview",
-    description="舞萌DX 谱面预览：渲染下落式谱面预览视频",
+    description="按当前游戏输出舞萌动态谱面预览视频或中二静态谱面图",
     usage=(
-        "谱面预览 <难度色>+<歌名/别名/id> [谱面流速] [时间范围]\n"
+        "谱面预览 <难度色>+<歌名/别名/id>\n"
+        "按当前游戏视图自动切换：舞萌输出动态谱面视频；"
+        "中二输出静态谱面图\n"
+        "舞萌可选：谱面流速、时间范围\n"
         "难度色：绿/黄/红/紫/白（宴谱用 宴+<6 位 diff_id>），"
-        "缺省难度色按紫（MASTER）查询"
+        "缺省难度色按紫（MASTER）查询\n"
+        "中二难度色：绿/黄/红/紫/黑/WE（缺省紫=MASTER）"
     ),
     type="application",
     homepage="https://github.com/shinyashen/nonebot-plugin-awmc-helper",

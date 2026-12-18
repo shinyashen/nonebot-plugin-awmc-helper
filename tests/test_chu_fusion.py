@@ -61,6 +61,28 @@ def test_fuse_cn_rows_and_we_attachment():
     assert not {8024, 8000, 8123, 8129, 8159} & set(cat)  # WE 条目不建行
 
 
+def test_fuse_chart_links_for_intersection_and_we():
+    """otoge chart_link 回填交集 CN 谱面，并进入 JP-only WE。"""
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+
+    cat = _fuse()
+    bkk = cat[3]
+    charts = {c.difficulty: c for c in bkk.charts if not c.is_we}
+    assert charts[ChuDifficulty.EXPERT].chart_link == "01/01046exp"
+    assert charts[ChuDifficulty.MASTER].chart_link == "01/01046mst"
+    assert charts[ChuDifficulty.ULTIMA].chart_link == "ult/01046ult"
+    rnd_we = [
+        c
+        for c in cat[2267].charts
+        if c.difficulty == ChuDifficulty.WORLDS_END and c.we_id == 8244
+    ]
+    assert rnd_we[0].chart_link == "end/08014end"
+    # 落雪已归挂的 WE 条目也要由 otoge 同 we_id 补上静态图链接。
+    gemini = cat[608]
+    gemini_we = next(c for c in gemini.charts if c.we_id == 8123)
+    assert gemini_we.chart_link == "end/03163end"
+
+
 def test_fuse_jp_fields_and_jp_only_rows():
     """otoge 交集回填 JP 字段（CN 数据不动）+ JP-only 建行。"""
     cat = _fuse()

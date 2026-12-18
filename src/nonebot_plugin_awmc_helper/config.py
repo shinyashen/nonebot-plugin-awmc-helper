@@ -102,7 +102,7 @@ class Config(BaseModel):
     # 落雪令牌每日保活（refresh_token 30 天不刷新即失效；每日 4:30 对全部
     # 持有 refresh_token 的绑定续期一次，防止闲置绑定走进续期死局）
     awmc_lxns_keepalive: bool = True
-    # 谱面预览（渲染 mp4，CPU 密集 + 热链落雪素材站）部署级开关
+    # 谱面预览（舞萌渲染 mp4 / 中二静态叠图，热链落雪/sdvx）部署级开关
     awmc_chart_preview_enabled: bool = True
     # 谱面预览可选内部 HTTP 媒体基础地址（OneBot 协议端需能访问，如
     # http://<NoneBot 容器名>:31000）；空=始终使用 Base64 内联

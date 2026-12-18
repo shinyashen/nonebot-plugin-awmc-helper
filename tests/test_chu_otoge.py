@@ -25,6 +25,9 @@ def test_parse_entries():
     assert ult.designer is not None
     bas = next(c for c in silv.charts if c.difficulty.value == 0)
     assert bas.level_value is None  # bas/adv 定数官方不公布，恒 None
+    # sdvx 静态谱面链接随 otoge 谱面保留；we 条目同理。
+    exp = next(c for c in alive.charts if c.difficulty.value == 2)
+    assert exp.chart_link == "09/09001exp"
 
 
 def test_parse_host_index():
@@ -54,6 +57,7 @@ def test_parse_we_entries():
     assert we_chart.level == ""  # Random 类 WE 无固定标级（真实形态）
     assert we_chart.notes is not None
     assert we_chart.notes.total == 1563
+    assert we_chart.chart_link == "end/08014end"
 
 
 def test_deleted_and_intl_sets():

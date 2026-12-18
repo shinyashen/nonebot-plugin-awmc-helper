@@ -50,6 +50,8 @@ class ChuChartData:
     release_date_cn: int | None = None
     """国服上线日 YYYYMMDD（落雪谱面级 ``release_date``）。"""
     notes: ChuNotes | None = None
+    chart_link: str | None = None
+    """sdvx.in 谱面相对路径（otoge JP 基线字段；落雪 CN 谱无此字段）。"""
     star: int | None = None
     """WE 星级。"""
     origin_id: int | None = None
@@ -275,6 +277,7 @@ def _apply_otoge(catalog: dict[int, ChuSongData], otoge: OtogeData) -> None:
                         level_value=chart.level_value,
                         note_designer=chart.designer,
                         notes=chart.notes,
+                        chart_link=chart.chart_link,
                     )
                 )
             catalog[entry.id] = row
@@ -288,9 +291,14 @@ def _apply_otoge(catalog: dict[int, ChuSongData], otoge: OtogeData) -> None:
             row.intl = row.intl or entry.intl
             # JP 谱面行（落雪没有的难度，如 otoge 有 Ultima 而落雪未同步）：
             # 按 (difficulty) 补 CN 缺席的谱面；已有难度以 CN 数据为准不覆盖
-            present = {c.difficulty for c in row.charts}
+            by_difficulty = {c.difficulty: c for c in row.charts if not c.is_we}
             for chart in entry.charts:
-                if chart.difficulty in present:
+                existing = by_difficulty.get(chart.difficulty)
+                if existing is not None:
+                    # chart_link 只存在于 otoge；交集曲的 CN 行也要补上且允许
+                    # 随 sdvx 路径修正更新，不能被“CN 已有谱面行”跳过。
+                    if chart.chart_link:
+                        existing.chart_link = chart.chart_link
                     continue
                 row.charts.append(
                     ChuChartData(
@@ -300,6 +308,7 @@ def _apply_otoge(catalog: dict[int, ChuSongData], otoge: OtogeData) -> None:
                         level_value=chart.level_value,
                         note_designer=chart.designer,
                         notes=chart.notes,
+                        chart_link=chart.chart_link,
                     )
                 )
 
@@ -322,8 +331,25 @@ def _apply_otoge_we(
 
     kanji = entry.we_kanji or ""
     host_id = otoge.host_of(entry.title)
+    we_chart = next(
+        (c for c in entry.charts if c.difficulty == ChuDifficulty.WORLDS_END), None
+    )
     if host_id is None and any(_has_we_id(r) for r in catalog.values()):
         # 宿主匹配失败但落雪已将该 WE 条目（同官方 id）归挂 → 不重复建行
+        if we_chart is not None and we_chart.chart_link:
+            for row in catalog.values():
+                existing = next(
+                    (
+                        c
+                        for c in row.charts
+                        if c.difficulty == ChuDifficulty.WORLDS_END
+                        and c.we_id == entry.id
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    existing.chart_link = we_chart.chart_link
+                    break
         return
     if host_id is None:
         # 宿主缺失且 CN 侧亦无此谱（宿主已删/从未以非 WE 形态在役）：独立建
@@ -349,6 +375,7 @@ def _apply_otoge_we(
                 level_value=chart.level_value,
                 note_designer=chart.designer,
                 notes=chart.notes,
+                chart_link=chart.chart_link,
                 star=entry.we_star,
                 origin_id=None,
             )
@@ -381,14 +408,19 @@ def _apply_otoge_we(
                     level_value=chart.level_value,
                     note_designer=chart.designer,
                     notes=chart.notes,
+                    chart_link=chart.chart_link,
                 )
             )
         catalog[host_id] = row
     if _has_we_id(row):
+        if we_chart is not None and we_chart.chart_link:
+            existing = next(
+                c
+                for c in row.charts
+                if c.difficulty == ChuDifficulty.WORLDS_END and c.we_id == entry.id
+            )
+            existing.chart_link = we_chart.chart_link
         return  # 同 WE 条目已由落雪（或前序 otoge 条目）建行
-    we_chart = next(
-        (c for c in entry.charts if c.difficulty == ChuDifficulty.WORLDS_END), None
-    )
     if we_chart is None:
         return
     row.charts.append(
@@ -401,6 +433,7 @@ def _apply_otoge_we(
             level_value=we_chart.level_value,
             note_designer=we_chart.designer,
             notes=we_chart.notes,
+            chart_link=we_chart.chart_link,
             star=entry.we_star,
             origin_id=host_id,
         )

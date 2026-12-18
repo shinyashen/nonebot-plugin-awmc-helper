@@ -66,6 +66,8 @@ class OtogeChart:
     """定数（bas/adv 恒 None——官方不公布）。"""
     designer: str | None = None
     notes: ChuNotes | None = None
+    chart_link: str | None = None
+    """sdvx.in 相对谱面路径（``{folder}/{sdvx_id}{diff}``；缺档为 None）。"""
 
 
 @dataclass
@@ -142,6 +144,7 @@ def _parse_charts(item: dict) -> list[OtogeChart]:
                 level_value=_float_or_none(item.get(f"lev_{key}_i")),
                 designer=(item.get(f"lev_{key}_designer") or None) or None,
                 notes=notes,
+                chart_link=(item.get(f"lev_{key}_chart_link") or None) or None,
             )
         )
     # WE 谱（WE 独立条目携带 we_kanji）：判据 = we_kanji 非空而非 lev_we
@@ -168,6 +171,7 @@ def _parse_charts(item: dict) -> list[OtogeChart]:
                 level_value=None,  # WE 无定数（lev_we_i 不存在）
                 designer=(item.get("lev_we_designer") or None) or None,
                 notes=notes,
+                chart_link=(item.get("lev_we_chart_link") or None) or None,
             )
         )
     return charts

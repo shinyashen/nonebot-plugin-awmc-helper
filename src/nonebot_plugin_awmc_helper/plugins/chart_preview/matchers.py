@@ -9,6 +9,7 @@ from nonebot.params import CommandArg
 from nonebot.adapters import Bot, Event
 from nonebot.exception import ActionFailed as BaseActionFailed
 from nonebot.exception import FinishedException
+from nonebot_plugin_uninfo import Session, UniSession
 from nonebot_plugin_alconna.uniseg import UniMessage
 
 from .media import issue_media_url
@@ -21,6 +22,14 @@ from .preview import (
 )
 from ...config import plugin_config
 from ...core.ext import ExtError
+from .chu_static import (
+    CHU_STATIC_USAGE,
+    ChuStaticNotice,
+    ChuStaticPreview,
+    chu_static_tips_text,
+    format_chu_static_info,
+    prepare_chu_static_preview,
+)
 from ...constants import root_song_id
 from ...core.help import CommandSpec, help_registry
 from ...core.songs import song_service
@@ -28,8 +37,8 @@ from ...core.types import SongType, LevelIndex
 from ...core.utils import handle_errors
 from ...core.forward import is_ob11, try_send_forward
 from ...core.chart_query import split_color_query
-from ...core.games.protocol import GAME_MAIMAI
-from ...core.games.registry import MAI_GATE
+from ...core.games.protocol import GAME_MAIMAI, GAME_CHUNITHM
+from ...core.games.registry import session_game
 from ...core.render.chart_range import parse_range_token
 from ...core.render.chart_stats import (
     format_chart_duration,
@@ -37,9 +46,8 @@ from ...core.render.chart_stats import (
 )
 from ...core.render.chart_video import DEFAULT_HI_SPEED, normalize_hi_speed
 
-# 谱面预览为舞萌专属（simai 源与渲染均为舞萌谱面）：MAI_GATE
-# 中二态静默（D3）
-chart_preview = on_command("谱面预览", block=True, rule=MAI_GATE)
+# 共享入口：handler 按会话当前游戏视图分派，舞萌出动态视频、中二出静态叠图。
+chart_preview = on_command("谱面预览", block=True)
 
 _USAGE = (
     "用法：谱面预览 <难度色>+<歌名/别名/id> [谱面流速] [时间范围]\n"
@@ -215,6 +223,40 @@ async def _deliver(
     raise FinishedException
 
 
+async def _deliver_chu_static(
+    bot: Bot,
+    event: Event,
+    item: ChuStaticPreview,
+) -> NoReturn:
+    """发送中二静态图 + 歌曲信息 + 使用提示，组成与舞萌侧一致。
+
+    OneBot 优先合并转发；不支持或转发失败时降级为普通图片消息 + 文本消息。
+    注意与舞萌相同：成功发送不再额外 ``at_sender``，仅错误/选择提示保留
+    ``at_sender``。
+    """
+    song_text = format_chu_static_info(item)
+    tips_text = chu_static_tips_text()
+    info_text = f"{song_text}\n\n{tips_text}"
+    image = UniMessage.image(
+        raw=await asyncio.to_thread(item.preview.path.read_bytes),
+        mimetype="image/png",
+        name=item.preview.path.name,
+    )
+    if is_ob11(bot):
+        group_id = getattr(event, "group_id", None)
+        user_id = None if group_id is not None else getattr(event, "user_id", None)
+        if await try_send_forward(
+            bot,
+            [image, song_text, tips_text],
+            group_id=group_id,
+            user_id=user_id,
+        ):
+            raise FinishedException
+    await image.send()
+    await UniMessage.text(info_text).send()
+    raise FinishedException
+
+
 async def _resolve_normal_entry(name: str):
     """普通谱面定位：数字 id 直查，否则别名/标题链（多命中列 id）。"""
     entry = None
@@ -298,10 +340,25 @@ async def _list_utage(uts, song) -> None:
 
 @chart_preview.handle()
 @handle_errors(except_with_message=(ValueError, ExtError))
-async def _(bot: Bot, event: Event, args=CommandArg()):
+async def _(
+    bot: Bot,
+    event: Event,
+    session: Session = UniSession(),
+    args=CommandArg(),
+):
     if not plugin_config.awmc_chart_preview_enabled:
         await UniMessage.text(" 谱面预览功能未开启").finish(at_sender=True)
     text = args.extract_plain_text().strip()
+    if await session_game(session) == GAME_CHUNITHM:
+        if not text:
+            await UniMessage.text(CHU_STATIC_USAGE).finish(at_sender=True)
+        try:
+            item = await prepare_chu_static_preview(text)
+        except ChuStaticNotice as notice:
+            await UniMessage.text(notice.text).finish(at_sender=True)
+        await _deliver_chu_static(bot, event, item)
+        return
+
     if not text:
         await UniMessage.text(_USAGE).finish(at_sender=True)
     level, is_utage, name, speed, range_token = _parse_args(text)
@@ -347,24 +404,26 @@ async def _(bot: Bot, event: Event, args=CommandArg()):
 
 # ---------------------------------------------------------------- 帮助声明
 
-_MAI_GAMES = frozenset({GAME_MAIMAI})
-"""全块指令为舞萌专属（D5）；中二态由 MAI_GATE 静默门禁（D3）。"""
+_MULTI_GAMES = frozenset({GAME_MAIMAI, GAME_CHUNITHM})
+"""共享入口按当前游戏视图分派（D5）；不再注册中二独立指令。"""
 
 help_registry.declare(
     plugin="awmc.chart_preview",
     title="谱面预览",
     category="query",
-    description="渲染下落式谱面预览视频（含音频）",
+    description="按当前游戏输出舞萌动态谱面预览视频或中二静态谱面图",
     commands=[
         CommandSpec(
-            games=_MAI_GAMES,
+            games=_MULTI_GAMES,
             matcher=chart_preview,
             name="谱面预览",
-            brief="渲染下落式谱面预览视频（含音频与打击音效，可指定片段）",
+            brief="按当前游戏视图分派：舞萌动态视频，中二 sdvx 静态叠图",
             detail=(
-                "格式：谱面预览 <难度色>+<歌名/别名/id> [谱面流速] [时间范围]\n"
-                "难度色：绿/黄/红/紫/白（宴谱用 宴+<id>），缺省难度色按紫\n"
-                "（MASTER）查询。\n"
+                "格式：谱面预览 <难度色>+<歌名/别名/id>\n"
+                "按当前游戏视图自动切换：舞萌输出动态谱面视频，中二直接叠合"
+                "图片源提供的三层静态谱面图。\n"
+                "舞萌难度色：绿/黄/红/紫/白（宴谱用 宴+<id>），缺省紫=MASTER；"
+                "可选 [谱面流速] [时间范围]。\n"
                 "谱面流速：3–9.75、步长 0.25，默认 7.0；非法值回退默认。\n"
                 "时间范围：0:35-1:20 / -1:20 / 0:35-（- 前后可省略一侧），"
                 "自动按小节对齐；片段会带 2 小节前置（音乐渐入、打击音效从内容"
@@ -373,8 +432,14 @@ help_registry.declare(
                 "buddy 宴谱输出 1200×600：左侧 1P、右侧 2P，歌曲信息分别给 "
                 "1P/2P 物量。\n"
                 "国服先行曲等暂无谱面数据的曲目无法预览。\n"
-                "结果为合并转发（视频 + 歌曲信息（谱面真实时长/各类型音符与 EX "
-                "分布）+ 调参提示（改流速/指定时间范围））；协议端不支持"
+                "中二难度色：绿/黄/红/紫/黑/WE（缺省紫=MASTER）；当前源"
+                "未覆盖的难度会提示暂无静态图片，后续补充图片源无需改指令。\n"
+                "中二静态图直接叠合图片源已经按小节切分好的 bg/obj/bar 三层"
+                "原图，保留自然分辨率，不重新排版。\n"
+                "同曲有多张 WORLD'S END 时，按返回列表使用"
+                "「谱面预览 WE+<we_id>」指定。\n"
+                "结果均为合并转发（舞萌：视频 + 歌曲信息 + 调整提示；"
+                "中二：静态谱面图 + 歌曲信息 + 使用提示）；协议端不支持"
                 "时自动降级为普通消息。"
             ),
         ),

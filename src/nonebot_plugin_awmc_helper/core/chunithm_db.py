@@ -89,6 +89,7 @@ def _rows_to_catalog(
                 version_cn=row.version_cn,
                 release_date_cn=row.release_date_cn,
                 notes=notes,
+                chart_link=row.chart_link,
                 star=row.star,
                 origin_id=row.origin_id,
             )
@@ -157,6 +158,7 @@ def _catalog_to_rows(
                     version_cn=c.version_cn,
                     release_date_cn=c.release_date_cn,
                     notes=c.notes.model_dump_json() if c.notes else None,
+                    chart_link=c.chart_link,
                     star=c.star,
                     origin_id=c.origin_id,
                 )
@@ -208,11 +210,17 @@ async def _merge_chu_cn(
                 )
             ).all()
         )
+        old_links = {
+            (row.song_id, row.difficulty, row.we_id): row.chart_link
+            for row in stale_charts
+        }
         for row in stale_charts:
             if (row.song_id, row.difficulty, row.we_id) not in chart_keys:
                 continue  # otoge 先发谱行（本轮缺档未重算）保留
             await db.delete(row)
         for row in charts:
+            if row.chart_link is None:
+                row.chart_link = old_links.get((row.song_id, row.difficulty, row.we_id))
             db.add(row)
         await db.commit()
 
