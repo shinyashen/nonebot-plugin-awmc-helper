@@ -4,13 +4,22 @@
 importlib（否则 monkeypatch 目标是实例而非模块）。
 """
 
+import io
 import importlib
 from pathlib import Path
 
 import respx
 import pytest
+from PIL import Image
 
-PNG = b"\x89PNG-fake-bytes"
+
+def _png_bytes() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGBA", (4, 4), (12, 34, 56, 255)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+PNG = _png_bytes()
 
 URL = "https://maimaidx.jp/maimai-mobile/img/Music/c4ec.png"
 
@@ -69,6 +78,75 @@ async def test_ensure_downloads_and_caches(jp_env, mock):
     assert await jp_cover.ensure(2019, cache_dir=cache) is True
     assert (cache / "2019.png").read_bytes() == PNG
     assert (cache / "2019.png") in assets.cover_candidates(2019)
+
+
+@pytest.mark.asyncio
+async def test_download_rejects_non_image_payload(jp_env, mock):
+    """HTTP 200 的 HTML/脚本反爬页不得写入缓存；随后官方链正常成功。"""
+    store, _static, cache = jp_env
+    await _seed_song(store)
+    bad = mock.get(url=LXNS_URL).respond(
+        200, content=b"<script>anti-bot challenge</script>"
+    )
+    good = mock.get(url=URL).respond(200, content=PNG)
+
+    from nonebot_plugin_awmc_helper.core.render import jp_cover
+
+    assert await jp_cover.ensure(2019, cache_dir=cache) is True
+    assert bad.call_count == 1
+    assert good.call_count == 1
+    assert (cache / "2019.png").read_bytes() == PNG
+
+
+@pytest.mark.asyncio
+async def test_download_non_image_never_leaves_cache_file(jp_env, mock):
+    """所有上游都返回 HTTP 200 非图片时，不得留下会炸 PIL 的缓存文件。"""
+    store, _static, cache = jp_env
+    await _seed_song(store)
+    bad_lxns = mock.get(url=LXNS_URL).respond(
+        200, content=b"<script>anti-bot challenge</script>"
+    )
+    bad_official = mock.get(url=URL).respond(200, content=b"<html>not an image</html>")
+    bad_otoge = mock.get(url=OTOGE_URL).respond(
+        200, content=b"<html>not an image</html>"
+    )
+
+    from nonebot_plugin_awmc_helper.core.render import jp_cover
+
+    assert await jp_cover.ensure(2019, cache_dir=cache) is False
+    assert bad_lxns.call_count == 1
+    assert bad_official.call_count == 1
+    assert bad_otoge.call_count == 1
+    assert not (cache / "2019.png").exists()
+
+
+@pytest.mark.asyncio
+async def test_ensure_replaces_corrupt_cached_cover(jp_env, mock):
+    """已有缓存内容损坏时先删再拉，不能把坏字节继续交给 PIL。"""
+    store, _static, cache = jp_env
+    await _seed_song(store)
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / "2019.png").write_bytes(b"<script>bad cache</script>")
+    lxns = mock.get(url=LXNS_URL).respond(200, content=PNG)
+
+    from nonebot_plugin_awmc_helper.core.render import jp_cover
+
+    assert await jp_cover.ensure(2019, cache_dir=cache) is True
+    assert lxns.call_count == 1
+    assert (cache / "2019.png").read_bytes() == PNG
+
+
+def test_assets_cover_skips_corrupt_cache(jp_env):
+    """同步渲染入口遇到坏缓存也回退占位图，不传播 UnidentifiedImageError。"""
+    _store, _static, cache = jp_env
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / "2019.png").write_bytes(b"<script>bad cache</script>")
+
+    from nonebot_plugin_awmc_helper.core.render import assets
+
+    image = assets.cover(2019)
+    assert image.size == (400, 400)
+    assert not (cache / "2019.png").exists()
 
 
 @pytest.mark.asyncio

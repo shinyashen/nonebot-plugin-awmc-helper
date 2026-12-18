@@ -17,6 +17,7 @@ import asyncio
 from pathlib import Path
 from collections.abc import Iterable
 
+from PIL import Image, UnidentifiedImageError
 from nonebot import logger
 
 from .. import store
@@ -39,12 +40,29 @@ _DEFAULT_PLATE_URL = (
 随官方改版轮换——404 时未牌头图退化为缺省跳过，下次启动重试新地址。"""
 
 
+def _cached_cover_valid(path: Path) -> bool:
+    """缓存存在且是可解码图片；坏文件（HTTP 非图片误落盘）自动删除重拉。"""
+    if not path.exists():
+        return False
+    try:
+        with Image.open(path) as image:
+            image.verify()
+            return image.format is not None
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.exception(f"jp_cover：删除损坏缓存失败 {path.name}")
+        else:
+            logger.warning(f"jp_cover：删除损坏缓存 {path.name}")
+        return False
+
+
 def _has_local(song_id: int, cache: Path) -> bool:
     # static 封面路径单源 assets.cover_candidates（首环）；缓存路径随调用方
-    return (
-        assets.cover_candidates(song_id)[0].exists()
-        or (cache / f"{song_id}.png").exists()
-    )
+    if assets.cover_candidates(song_id)[0].exists():
+        return True
+    return _cached_cover_valid(cache / f"{song_id}.png")
 
 
 _MUSIC_IMG_URL = "https://maimaidx.jp/maimai-mobile/img/Music/{image_url}"
@@ -110,10 +128,13 @@ async def get_cover_path(song_id: int, cache_dir: Path | None = None) -> Path:
     otoge 哈希名，无 image_url 的曲跳过。
     ``cache_dir`` 供测试注入缓存目录，默认取 localstore 的 ``jp_covers``。
     """
-    static, cached, placeholder = assets.cover_candidates(song_id)
+    cache = cache_dir or jp_cache_dir()
+    candidates = assets.cover_candidates(song_id)
+    static, placeholder = candidates[0], candidates[-1]
+    cached = cache / f"{song_id}.png"
     if static.exists():
         return static
-    if cached.exists():
+    if _cached_cover_valid(cached):
         return cached
     image_url = await store.song_image_url(song_id)
     if await _fetch_cover_chain(song_id, image_url, cached, with_lxns=True):
@@ -195,7 +216,7 @@ async def ensure_image(
     """
     cache = cache_dir or jp_cache_dir()
     path = cache / f"{key}.png"
-    if path.exists():
+    if _cached_cover_valid(path):
         return path
     ok = await _fetch_cover_chain(key, image_url, path, with_lxns=False)
     return path if ok else None

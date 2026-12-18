@@ -405,7 +405,13 @@ async def test_plate_sidecar_written_and_heals(songs, tmp_path, monkeypatch):
 
     # 缺口封面被他路补齐（本地可得）：重渲并清档
     cache.mkdir(parents=True, exist_ok=True)
-    (cache / "8013.png").write_bytes(b"\x89PNG-fake")
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGBA", (4, 4), (12, 34, 56, 255)).save(buffer, format="PNG")
+    (cache / "8013.png").write_bytes(buffer.getvalue())
     png = await table_template.draw_plate_table_with_fallback(
         "华", "将", [], [], page=1, song_service=song_service
     )

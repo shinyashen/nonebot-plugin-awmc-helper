@@ -7,7 +7,8 @@
 from typing import ClassVar
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
+from nonebot import logger
 from maimai_py import RateType
 from nonebot_plugin_localstore import get_data_dir
 
@@ -102,8 +103,17 @@ class Assets:
     def cover(cls, song_id: int) -> Image.Image:
         """曲绘（400×400），按候选链取第一个存在的；全缺时返回占位图。"""
         for path in cls.cover_candidates(song_id):
-            if path.exists():
+            if not path.exists():
+                continue
+            try:
                 return cls.get(path)
+            except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
+                logger.warning(f"曲绘缓存损坏，跳过：{path.name}")
+                if path.parent == jp_cache_dir():
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        logger.exception(f"删除损坏曲绘缓存失败：{path.name}")
         return Image.new("RGBA", (400, 400), "#666666")
 
     @classmethod

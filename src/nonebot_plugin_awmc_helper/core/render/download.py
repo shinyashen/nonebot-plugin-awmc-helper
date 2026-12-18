@@ -6,6 +6,7 @@ B50 收藏品（best50）与日服曲绘（jp_cover）共用同一套行为：�
 :class:`DownloadGate` 合并为一次下载。
 """
 
+import io
 import ssl
 import asyncio
 from typing import Any
@@ -13,11 +14,24 @@ from pathlib import Path
 from collections.abc import Callable, Hashable, Coroutine
 
 import httpx
+from PIL import Image, UnidentifiedImageError
 from nonebot import logger
 
 from ..http import create_smart_client
 
 _DOWNLOAD_TIMEOUT = httpx.Timeout(connect=10, read=30, write=10, pool=10)
+
+
+def _is_valid_image(content: bytes) -> bool:
+    """按内容验真图片：HTTP 200 的 HTML/脚本/截断文件不得落成缓存。"""
+    if not content:
+        return False
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            image.verify()
+            return image.format is not None
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
+        return False
 
 
 async def download_to_file(
@@ -35,6 +49,10 @@ async def download_to_file(
             resp = await client.get(url)
             resp.raise_for_status()
             content = resp.content
+
+        if not _is_valid_image(content):
+            logger.warning(f"{subject}内容不是有效图片（{url}，{len(content)} bytes）")
+            return False
 
         def _write() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
