@@ -31,10 +31,9 @@ from maimai_py import (
     SongDifficultyUtage,
     current_version_jp,
 )
-from maimai_py.utils import ScoreCoefficient
 
 from . import store
-from .calc import build_bests, score_extend
+from .calc import build_bests, score_extend, compute_rating
 from .songs import song_service, utage_diff_by_kanji
 from ..config import plugin_config
 from .ext.net import NetPlayer, NetRecord, NetCredentials, MaimaiNetClient
@@ -335,10 +334,16 @@ class NetScoreService:
         )
         # 宴谱不入 rating：RA 仅保持与 CN 源宴行同构（水鱼宴行存 ra），
         # b50/minfo 渲染均不消费；评级 buddy 按合计÷2 查档（SSS+=201 口径）
+        fc = _flag_of(FCType, record.fc)
         ra = (
             0
             if utage
-            else int(ScoreCoefficient(record.achievement).ra(diff.level_value))
+            else compute_rating(
+                diff.level_value,
+                record.achievement,
+                fc=fc,
+                version=current_version_jp.value,
+            )
         )
         rate = (
             RateType._from_achievement(record.achievement / 2)
@@ -358,7 +363,7 @@ class NetScoreService:
                 LevelIndex.BASIC if utage else LEVEL_INDEX_BY_EN[record.difficulty]
             ),  # 宴行恒 LevelIndex(0)（maimai_py 反序列化同口径）
             achievements=record.achievement,
-            fc=_flag_of(FCType, record.fc),
+            fc=fc,
             fs=_flag_of(FSType, record.fs),
             dx_score=record.dx_score,
             dx_rating=ra,

@@ -1283,6 +1283,94 @@ class _FakeState:
 
 
 @pytest.mark.asyncio
+async def test_run_combo_ideal_uses_current_view_version(db, songs, monkeypatch):
+    """理想修改器绑定当前视图版本：2027 起 SSS+ 升 AP+ 才多一分。"""
+    from maimai_py import FCType, Version
+
+    from nonebot_plugin_awmc_helper.core import combo as combo_mod
+    from nonebot_plugin_awmc_helper.core.combo import parse_combo
+
+    s = _score(1, achievements=100.5, fc=FCType.APP, level_value=13.0)
+    monkeypatch.setattr(combo_mod, "score_service", _FakeScoreService([s]))
+
+    for version, expected in (
+        (Version.MAIMAI_DX_PRISM_PLUS.value, 292),
+        (Version.MAIMAI_DX_CIRCLE.value, 293),
+    ):
+        monkeypatch.setattr(combo_mod, "_current_of", lambda _binding, v=version: v)
+        (ideal,) = (await combo_mod.run_combo(parse_combo("理想"), _binding())).scores
+        assert ideal.dx_rating == expected
+
+
+@pytest.mark.asyncio
+async def test_era_level_modifier_ap_bonus_version_gate():
+    """回到过去按目标时点版本重算：2026 不加，2027 才给 AP +1。"""
+    from maimai_py import FCType, Version
+
+    from nonebot_plugin_awmc_helper.core.calc import compute_rating
+    from nonebot_plugin_awmc_helper.core.combo import _era_level_modifier
+
+    s = _score(1, achievements=100.5, fc=FCType.APP, level_value=13.0)
+    state = _FakeState({(1, "sd", 3): [(20000, 13.5)]})
+
+    before = (await _era_level_modifier(Version.MAIMAI_DX_PRISM_PLUS.value, state))(s)
+    since = (await _era_level_modifier(Version.MAIMAI_DX_CIRCLE.value, state))(s)
+
+    assert before.dx_rating == compute_rating(
+        13.5,
+        100.5,
+        fc=FCType.APP,
+        version=Version.MAIMAI_DX_PRISM_PLUS.value,
+    )
+    assert since.dx_rating == compute_rating(
+        13.5,
+        100.5,
+        fc=FCType.APP,
+        version=Version.MAIMAI_DX_CIRCLE.value,
+    )
+    assert since.dx_rating == before.dx_rating + 1
+
+
+@pytest.mark.asyncio
+async def test_run_combo_fit_uses_current_view_version(db, songs, monkeypatch):
+    """拟合重算绑定视图版本，避免 AP 成绩在门槛前后算错一分。"""
+    from mocks import make_diff, make_song
+    from maimai_py import FCType, Version, SongType
+
+    from nonebot_plugin_awmc_helper.core import combo as combo_mod
+    from nonebot_plugin_awmc_helper.core.combo import parse_combo
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    await seed_service(
+        song_service,
+        [
+            make_song(
+                199,
+                "チルノのパーフェクトさんすう教室",
+                version=12000,
+                diffs=[make_diff(curve=_curve(13.5), version=12000)],
+            )
+        ],
+    )
+    s = _score(
+        199,
+        type_=SongType.DX,
+        achievements=100.5,
+        fc=FCType.APP,
+        level_value=13.0,
+    )
+    monkeypatch.setattr(combo_mod, "score_service", _FakeScoreService([s]))
+
+    for version, expected in (
+        (Version.MAIMAI_DX_PRISM_PLUS.value, 303),
+        (Version.MAIMAI_DX_CIRCLE.value, 304),
+    ):
+        monkeypatch.setattr(combo_mod, "_current_of", lambda _binding, v=version: v)
+        (fitted,) = (await combo_mod.run_combo(parse_combo("拟合"), _binding())).scores
+        assert fitted.dx_rating == expected
+
+
+@pytest.mark.asyncio
 async def test_run_combo_era_timepoint_ds(db, songs, monkeypatch):
     """回到过去 × 定数条件：DS 对比**时点定数**（现行 14.0、2020 时点 13.0 →
     「13定数」命中）；无历史（首变化点晚于分界）→ 视为未实装不命中。"""
@@ -1840,8 +1928,9 @@ def test_version_run_purple_white_context():
 
 def test_ideal_sssp_cap():
     """理想 SSSP 封顶 = 理论值（101/AP+）。"""
-    from maimai_py import FCType, RateType
+    from maimai_py import FCType, RateType, current_version
 
+    from nonebot_plugin_awmc_helper.core.calc import compute_rating
     from nonebot_plugin_awmc_helper.core.combo import _ideal_of, parse_combo
 
     s = _score(1, achievements=100.5)  # 已 SSSP
@@ -1849,8 +1938,45 @@ def test_ideal_sssp_cap():
     assert ideal.achievements == 101.0
     assert ideal.fc == FCType.APP
     assert ideal.rate == RateType.SSSP
+    assert ideal.dx_rating == compute_rating(
+        ideal.level_value,
+        101.0,
+        fc=FCType.APP,
+        version=current_version.value,
+    )
     # 记录行为：理想条件与 modifier 直调同源
     assert parse_combo("理想")[0].modifier is _ideal_of
+
+
+def test_rating_modifiers_use_effective_version():
+    """理想/拟合重算按有效版本决定是否给 AP/AP+ 加一分。"""
+    from maimai_py import FCType, Version
+
+    from nonebot_plugin_awmc_helper.core.calc import compute_rating
+    from nonebot_plugin_awmc_helper.core.combo import (
+        _ideal_of,
+        _fit_modifier_of,
+        _ideal_modifier_of,
+    )
+
+    before = Version.MAIMAI_DX_PRISM_PLUS.value
+    since = Version.MAIMAI_DX_CIRCLE.value
+    s = _score(1, achievements=100.5, fc=FCType.APP, level_value=13.0)
+
+    assert _ideal_of(s, version=before).dx_rating == compute_rating(
+        13.0, 101.0, fc=FCType.APP, version=before
+    )
+    assert _ideal_modifier_of(since)(s).dx_rating == compute_rating(
+        13.0, 101.0, fc=FCType.APP, version=since
+    )
+
+    fit_map = {(s.id, s.type, s.level_index): 13.5}
+    assert _fit_modifier_of(fit_map, version=before)(s).dx_rating == compute_rating(
+        13.5, 100.5, fc=FCType.APP, version=before
+    )
+    assert _fit_modifier_of(fit_map, version=since)(s).dx_rating == compute_rating(
+        13.5, 100.5, fc=FCType.APP, version=since
+    )
 
 
 def test_tokenizer_longest_match():

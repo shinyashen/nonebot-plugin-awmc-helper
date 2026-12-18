@@ -10,9 +10,17 @@
 from pathlib import Path
 
 from PIL import Image, ImageDraw
-from maimai_py import Song, Version, SongType, ScoreExtend, current_version
-from maimai_py.utils import ScoreCoefficient
+from maimai_py import (
+    Song,
+    FCType,
+    Version,
+    SongType,
+    ScoreExtend,
+    current_version,
+    current_version_jp,
+)
 
+from ..calc import compute_rating
 from .fonts import FONT_HAN, FONT_RODIN, font
 from .tools import (
     WHITE,
@@ -39,10 +47,21 @@ from ...constants import (
 )
 
 
-def _get_best_rating(level_value: float) -> list[int]:
-    """高达成率段的 7 档 RA（NB get_best_rating：最后 6 档 + SSS+ 再 +1，降序）。"""
-    ra = [int(ScoreCoefficient(r).ra(level_value)) for r in ACHIEVEMENT_LIST[-6:]]
-    ra.append(int(ScoreCoefficient(ACHIEVEMENT_LIST[-1]).ra(level_value)) + 1)
+def _get_best_rating(level_value: float, *, version: int | None = None) -> list[int]:
+    """高达成率段的 7 档 RA（NB get_best_rating：最后 6 档 + AP+ 封顶档）。"""
+    rating_version = current_version.value if version is None else version
+    ra = [
+        compute_rating(level_value, achievement, version=rating_version)
+        for achievement in ACHIEVEMENT_LIST[-6:]
+    ]
+    ra.append(
+        compute_rating(
+            level_value,
+            ACHIEVEMENT_LIST[-1],
+            fc=FCType.APP,
+            version=rating_version,
+        )
+    )
     return sorted(ra, reverse=True)
 
 
@@ -409,7 +428,8 @@ def song_chart_info(
             )
 
         if index > 1:
-            ra_list = _get_best_rating(diff.level_value)
+            rating_version = current_version_jp.value if jp else current_version.value
+            ra_list = _get_best_rating(diff.level_value, version=rating_version)
             for n, value in enumerate(ra_list):
                 size = 22
                 if not calc:

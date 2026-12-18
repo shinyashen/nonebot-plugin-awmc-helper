@@ -24,7 +24,7 @@ async def max_bests(binding, *, legacy: bool = False) -> PlayerBests:
     songs = await (song_service.jp_all() if jp else song_service.get_all())
     current = current_version_jp.value if jp else current_version.value
     return build_bests(
-        max_scores(songs, legacy=legacy),
+        max_scores(songs, legacy=legacy, version=current),
         key=max_sort_key,
         latest_version_value=b15_cutoff_version(current),
         old_cap=25 if legacy else 35,

@@ -56,10 +56,17 @@ def _song(song_id: int, ds: float, *, version: int = 21000, **diff_kwargs):
 @pytest.mark.asyncio
 async def test_max_scores_full_badges():
     """满分行构造：SSS+ 101.0000% / AP+ / 舞舞 / DX 分满 → 星满 / RA 理论最大。"""
-    from maimai_py import FCType, FSType, RateType, SongType, LevelIndex
-    from maimai_py.utils import ScoreCoefficient
+    from maimai_py import (
+        FCType,
+        FSType,
+        Version,
+        RateType,
+        SongType,
+        LevelIndex,
+        current_version,
+    )
 
-    from nonebot_plugin_awmc_helper.core.calc import max_scores
+    from nonebot_plugin_awmc_helper.core.calc import max_scores, compute_rating
 
     rows = max_scores([_song(1, 13.6, version=21000)])
     assert len(rows) == 1
@@ -71,8 +78,24 @@ async def test_max_scores_full_badges():
     # DX 分满 = 物量合计 × 3（maimai_py level_dx_score 单一事实源）
     assert row.dx_score == row.level_dx_score == (457 + 43 + 107 + 49 + 37) * 3
     assert row.dx_star == 5
-    # 理论 RA：达成率封顶 100.5（公式内部），ds 13.6 → int(22.4×13.6×1.005)=306
-    assert row.dx_rating == ScoreCoefficient(101.0).ra(13.6) == 306
+    # 达成率封顶 100.5 得 306；现行版再给 AP+ +1。
+    expected = compute_rating(13.6, 101.0, fc=FCType.APP, version=current_version.value)
+    assert row.dx_rating == expected == 307
+    assert (
+        max_scores([_song(1, 13.6)], version=Version.MAIMAI_DX_PRISM_PLUS.value)[
+            0
+        ].dx_rating
+        == 306
+    )
+    assert (
+        compute_rating(
+            13.6,
+            101.0,
+            fc=FCType.APP,
+            version=Version.MAIMAI_DX_PRISM_PLUS.value,
+        )
+        == 306
+    )
     assert row.type is SongType.DX
     assert row.level_index is LevelIndex.MASTER
     assert row.version == 21000
@@ -116,9 +139,10 @@ async def test_max_scores_zero_notes_star_none():
 async def test_max_bests_split_and_caps(lib):
     """35/15 切分与封顶：旧侧取满 35、B15 从上一名义版本起取满 15，
     RA 降序、合计 = 两侧之和；两次执行结果一致（稳定排序保证确定性）。"""
-    from maimai_py import Version
+    from maimai_py import FCType, Version, current_version
 
     from nonebot_plugin_awmc_helper.constants import b15_cutoff_version
+    from nonebot_plugin_awmc_helper.core.calc import compute_rating
     from nonebot_plugin_awmc_helper.core.maxbest import max_bests
 
     boundary = b15_cutoff_version(Version.MAIMAI_DX_CIRCLE.value)
@@ -139,6 +163,16 @@ async def test_max_bests_split_and_caps(lib):
     assert bests.rating_b35 == sum(s.dx_rating for s in bests.scores_b35)
     assert bests.rating_b15 == sum(s.dx_rating for s in bests.scores_b15)
     assert bests.rating == bests.rating_b35 + bests.rating_b15
+    assert all(
+        s.dx_rating
+        == compute_rating(
+            s.level_value,
+            101.0,
+            fc=FCType.APP,
+            version=current_version.value,
+        )
+        for s in bests.scores
+    )
 
     again = await max_bests(None)
     assert [s.id for s in again.scores_b35 + again.scores_b15] == [
@@ -168,9 +202,10 @@ async def test_max_bests_legacy_old_coef_25_15(lib):
 @pytest.mark.asyncio
 async def test_max_bests_jp_view(lib, monkeypatch):
     """NET 绑定 → 日服视图：池取 jp_all，B15 下界为 CiRCLE PLUS（26500）。"""
-    from maimai_py import current_version_jp
+    from maimai_py import FCType, current_version_jp
 
     from nonebot_plugin_awmc_helper.constants import b15_cutoff_version
+    from nonebot_plugin_awmc_helper.core.calc import compute_rating
     from nonebot_plugin_awmc_helper.core.score import score_service
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.store import UserBinding
@@ -195,3 +230,13 @@ async def test_max_bests_jp_view(lib, monkeypatch):
     assert len(bests.scores_b15) == 15
     assert all(s.version >= boundary for s in bests.scores_b15)
     assert all(s.version < boundary for s in bests.scores_b35)
+    assert all(
+        s.dx_rating
+        == compute_rating(
+            s.level_value,
+            101.0,
+            fc=FCType.APP,
+            version=current_version_jp.value,
+        )
+        for s in bests.scores
+    )

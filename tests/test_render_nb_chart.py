@@ -449,6 +449,18 @@ def test_notes_cell_text_touch_convention():
     assert notes_cell_text(0, 0, is_dx=False, row_has_notes=False) == "-"
 
 
+def test_get_best_rating_ap_plus_version_gate():
+    """查歌卡最高档 AP+ 按 2027/CiRCLE 门槛决定是否加一分。"""
+    from maimai_py import Version
+
+    from nonebot_plugin_awmc_helper.core.render.nb_chart import _get_best_rating
+
+    before = _get_best_rating(14.0, version=Version.MAIMAI_DX_PRISM_PLUS.value)
+    since = _get_best_rating(14.0, version=Version.MAIMAI_DX_CIRCLE.value)
+    assert before[:2] == [315, 315]
+    assert since[:2] == [316, 315]
+
+
 @requires_assets
 @pytest.mark.asyncio
 async def test_pending_card_renders():

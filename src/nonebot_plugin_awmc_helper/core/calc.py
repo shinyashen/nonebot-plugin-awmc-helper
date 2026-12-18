@@ -13,6 +13,7 @@ from maimai_py import (
     Score,
     FCType,
     FSType,
+    Version,
     RateType,
     SongType,
     PlayerBests,
@@ -31,6 +32,9 @@ RISE_ACHIEVEMENTS = (99.0, 99.5, 100.0, 100.5)
 
 SSSP_ACHIEVEMENT = 100.5
 """SSS+ 达成率阈值（推分忽略集与评级上界）。"""
+
+AP_RATING_BONUS_MIN_VERSION = Version.MAIMAI_DX_CIRCLE.value
+"""AP Rating 加分起始版本：国服 2027 与日服 CiRCLE 同映射为 26000。"""
 
 THEORETICAL_ACHIEVEMENT = 101.0
 """理论值达成率（理论值计算与 RA 上限用；AP+ 即 100% 基础 + 1% BREAK 额外分）。"""
@@ -151,9 +155,28 @@ def min_ds_of_ra(ra: float) -> float:
     return ra / SSSP_COEFFICIENT
 
 
-def compute_rating(ds: float, achievement: float) -> int:
-    """达成率 → RA（maimai-py 系数表）。"""
-    return int(ScoreCoefficient(achievement).ra(ds))
+def compute_rating(
+    ds: float,
+    achievement: float,
+    *,
+    fc: FCType | None = None,
+    version: int | None = None,
+) -> int:
+    """达成率与 FC 状态 → RA（maimai-py 系数表 + 2027 AP 加分）。
+
+    国服 2027 / 日服 CiRCLE（版本码 26000）起，AP 与 AP+ 的 SSS+ 单曲
+    RA 在常规取整结果上额外 +1。未提供版本时只计算基础 RA；普通数据源
+    已下发的 RA 不经本函数重算，避免重复加分。
+    """
+    rating = int(ScoreCoefficient(achievement).ra(ds))
+    if (
+        version is not None
+        and version >= AP_RATING_BONUS_MIN_VERSION
+        and achievement >= SSSP_ACHIEVEMENT
+        and fc in (FCType.AP, FCType.APP)
+    ):
+        rating += 1
+    return rating
 
 
 _OLD_RATE_COEF: "dict[RateType, float]" = {
@@ -552,15 +575,22 @@ def score_extend(
     )
 
 
-def max_scores(songs: "list[Song]", *, legacy: bool = False) -> list[ScoreExtend]:
+def max_scores(
+    songs: "list[Song]",
+    *,
+    legacy: bool = False,
+    version: int | None = None,
+) -> list[ScoreExtend]:
     """视图曲库谱面 → 理论满分成绩行（max50 上界卡用，与用户成绩无关）。
 
     每张标准/DX 谱面按满档构造：达成率 101.0000（游戏上限，RA 公式内部
     按 100.5 封顶）、AP+ / 舞舞 / DX 分满（物量×3）→ DX 星满，单曲 RA 即
     该谱理论最大（``legacy=True`` 改用 FiNALE 旧系数，b40max 用）。宴谱不
-    参与 rating，跳过；id 取根 id、类型取谱面自身（字段约定对齐
+    参与 rating，跳过；现行口径在 2027/CiRCLE 起计入 AP+ 的一分，``version``
+    缺省按国服现行版本。id 取根 id、类型取谱面自身（字段约定对齐
     net_score._to_score_extend 的归一根 id 口径）。
     """
+    rating_version = current_version.value if version is None else version
     rows: list[ScoreExtend] = []
     for song in songs:
         for diff in song.get_difficulties():
@@ -571,7 +601,12 @@ def max_scores(songs: "list[Song]", *, legacy: bool = False) -> list[ScoreExtend
             ra = (
                 _old_ra(ds, THEORETICAL_ACHIEVEMENT)
                 if legacy
-                else compute_rating(ds, THEORETICAL_ACHIEVEMENT)
+                else compute_rating(
+                    ds,
+                    THEORETICAL_ACHIEVEMENT,
+                    fc=FCType.APP,
+                    version=rating_version,
+                )
             )
             score = Score(
                 id=song.id,

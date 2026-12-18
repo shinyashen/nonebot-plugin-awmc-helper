@@ -201,9 +201,7 @@ async def test_build_b50_mapping_and_split(net_service, jp_view):
     old = next(s for s in all_scores if s.title == "コネクト")
     assert old.id == 21  # Score.id 为根 id（SD/DX 同根，类型由 Score.type 区分）
     assert old.type == SongType.DX
-    assert old.dx_rating == int(
-        22.4 * 12.8 * 1.005
-    )  # ra = int(c * ds * min(100.5, a)/100)
+    assert old.dx_rating == int(22.4 * 12.8 * 1.005) + 1  # AP 现行口径 +1
     assert old.rate.name == "SSSP"
     assert old.fc.name == "AP"
     assert old.version == 20500
@@ -211,6 +209,12 @@ async def test_build_b50_mapping_and_split(net_service, jp_view):
     new = next(s for s in all_scores if s.title == "物語はここから")
     assert new.dx_rating == int(21.6 * 13.5)  # 100% → c=21.6, a=100
     assert new.fs.name == "FSD"
+    non_ap_sssp = next(
+        s
+        for s in all_scores
+        if s.title == "Believe the Rainbow" and s.type == SongType.DX
+    )
+    assert non_ap_sssp.dx_rating == int(22.4 * 13.0 * 1.005)  # 非 AP 不加
 
     # b35/b15 用日服现行版本（current_version_jp = MAGiCAL 27000）划分：
     # 仅物語はここから（27000）入 b15；835 新旧两体与コネクト全在 b35
@@ -220,9 +224,9 @@ async def test_build_b50_mapping_and_split(net_service, jp_view):
     assert {s.type for s in bests.scores_b35} == {SongType.STANDARD, SongType.DX}
     # rating = b35 + b15 的 ra 合计（835 SD 98% → c=20.3 × 13.4 × 0.98）
     assert bests.rating == bests.rating_b35 + bests.rating_b15
-    assert bests.rating_b35 == int(22.4 * 12.8 * 1.005) + int(20.3 * 13.4 * 0.98) + int(
-        22.4 * 13.0 * 1.005
-    )
+    assert bests.rating_b35 == int(22.4 * 12.8 * 1.005) + 1 + int(
+        20.3 * 13.4 * 0.98
+    ) + int(22.4 * 13.0 * 1.005)
     assert bests.rating_b15 == int(21.6 * 13.5)
 
 

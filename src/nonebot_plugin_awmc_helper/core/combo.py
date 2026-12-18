@@ -941,24 +941,38 @@ def _kill_record(
     return record
 
 
-def _ideal_of(s: ScoreExtend) -> ScoreExtend:
+def _ideal_of(s: ScoreExtend, *, version: int | None = None) -> ScoreExtend:
     """理想（S-25）：升一档重算 RA（SSSP 封顶=理论值 101/AP+）。
 
     返回 ``dataclasses.replace`` 副本——NET 成绩是窗口缓存共享对象，
     原地改会污染缓存。
     """
+    rating_version = current_version.value if version is None else version
     if s.rate == RateType.SSSP:
         return replace(
             s,
             achievements=THEORETICAL_ACHIEVEMENT,
             fc=FCType.APP,
-            dx_rating=compute_rating(s.level_value, THEORETICAL_ACHIEVEMENT),
+            dx_rating=compute_rating(
+                s.level_value,
+                THEORETICAL_ACHIEVEMENT,
+                fc=FCType.APP,
+                version=rating_version,
+            ),
         )
     nxt = RateType(s.rate.value - 1)
     ach = _RATE_FLOOR[nxt]
     return replace(
-        s, rate=nxt, achievements=ach, dx_rating=compute_rating(s.level_value, ach)
+        s,
+        rate=nxt,
+        achievements=ach,
+        dx_rating=compute_rating(s.level_value, ach, fc=s.fc, version=rating_version),
     )
+
+
+def _ideal_modifier_of(version: int):
+    """绑定执行口径的版本码（无回到过去时=视图现行版）。"""
+    return lambda s: _ideal_of(s, version=version)
 
 
 def _ideal_cond() -> Cond:
@@ -989,7 +1003,7 @@ async def _era_level_modifier(boundary: int, state: "State | None" = None):
         if hist is None:
             return s
         ra = (
-            compute_rating(hist, s.achievements)
+            compute_rating(hist, s.achievements, fc=s.fc, version=boundary)
             if s.achievements is not None
             else s.dx_rating
         )
@@ -1034,17 +1048,28 @@ def _build_fit_map(
     return fit_map
 
 
-def _fit_modifier_of(fit_map: "dict[tuple[int, SongType, LevelIndex], float]"):
+def _fit_modifier_of(
+    fit_map: "dict[tuple[int, SongType, LevelIndex], float]",
+    *,
+    version: int | None = None,
+):
     """拟合重算器：成绩副本替换 level_value 并按拟合定数重算 RA。
 
     副行「定数 -> 单曲Ra」随 level_value 替换自动显示拟合值，无需 sub_of。
     """
+    rating_version = current_version.value if version is None else version
 
     def fit_mod(s: ScoreExtend) -> ScoreExtend:
         ds = fit_map.get((s.id, s.type, s.level_index))
         if ds is None or s.achievements is None:
             return s
-        return replace(s, level_value=ds, dx_rating=compute_rating(ds, s.achievements))
+        return replace(
+            s,
+            level_value=ds,
+            dx_rating=compute_rating(
+                ds, s.achievements, fc=s.fc, version=rating_version
+            ),
+        )
 
     return fit_mod
 
@@ -1790,15 +1815,22 @@ async def run_combo(
     # 排序覆盖：取最后声明者（§9.0）；modifier：声明序链式应用。链序定案：
     # 时点定数居首（历史值先落位），理想/拟合随声明序，b40 旧系数恒居链尾
     # （对最终 (达成率, 定数) 做旧口径重算）
+    rating_version = era.value if era is not None else _current_of(binding)
     sort_key = next(
         (c.sort_key for c in reversed(conds) if c.sort_key is not None),
         lambda s: s.dx_rating or 0,
     )
-    modifiers = [c.modifier for c in conds if c.modifier is not None]
+    modifiers = [
+        _ideal_modifier_of(rating_version) if c.ctype is CondType.IDEAL else c.modifier
+        for c in conds
+        if c.modifier is not None
+    ]
     if era is not None:
         modifiers.insert(0, await _era_level_modifier(era.value, state=hist_state))
     if fit_songs is not None:
-        modifiers.append(_fit_modifier_of(_build_fit_map(fit_songs)))
+        modifiers.append(
+            _fit_modifier_of(_build_fit_map(fit_songs), version=rating_version)
+        )
     if output is OutputKind.B40:
         modifiers.append(_b40_modifier)
     if modifiers:

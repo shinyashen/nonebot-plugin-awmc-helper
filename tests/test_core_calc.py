@@ -269,6 +269,26 @@ def test_compute_rating_consistent_with_library():
     assert compute_rating(13.5, 99.0) == ScoreCoefficient(99.0).ra(13.5)
 
 
+def test_compute_rating_ap_bonus_version_and_grade_gate():
+    """国服 2027 / 日服 CiRCLE（26000）起，仅 AP/AP+ 的 SSS+ 额外 +1。"""
+    from maimai_py import FCType, Version
+
+    from nonebot_plugin_awmc_helper.core.calc import compute_rating
+
+    before = Version.MAIMAI_DX_PRISM_PLUS.value
+    since = Version.MAIMAI_DX_CIRCLE.value
+    base = 315  # 14.0 × 22.4 × 100.5% floor
+
+    assert compute_rating(14.0, 100.5, fc=FCType.AP, version=before) == base
+    assert compute_rating(14.0, 100.5, fc=FCType.APP, version=before) == base
+    assert compute_rating(14.0, 100.5, fc=FCType.AP, version=since) == base + 1
+    assert compute_rating(14.0, 100.5, fc=FCType.APP, version=since) == base + 1
+    assert compute_rating(14.0, 100.5, fc=None, version=since) == base
+    assert compute_rating(14.0, 100.5, fc=FCType.FCP, version=since) == base
+    assert compute_rating(14.0, 100.0, fc=FCType.AP, version=since) == 302
+    assert compute_rating(14.0, 100.5, fc=FCType.AP) == base
+
+
 def test_level_value_match_boundaries():
     """定数等值匹配（十分位 round 口径，S-9）：边界与浮点表示误差行为锁定。
 
