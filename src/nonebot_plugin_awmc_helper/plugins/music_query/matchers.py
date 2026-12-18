@@ -29,7 +29,7 @@ from .resolve import (
     _split_page,
     parse_range_args,
 )
-from ...constants import display_song_id
+from ...constants import DEFAULT_THEME, display_song_id
 from ...core.help import CommandSpec, help_registry
 from ...core.songs import song_service
 from ...core.store import UserBinding
@@ -219,7 +219,12 @@ async def _(
             song, prefer, jp, utage_diff = hit
             card_song, jp_card = await resolve_card_view(song, binding)
             png = (
-                await _banquet_card(card_song, utage_diff, jp)
+                await _banquet_card(
+                    card_song,
+                    utage_diff,
+                    jp,
+                    theme=binding.theme or DEFAULT_THEME,
+                )
                 if utage_diff is not None
                 else await chart_card_bytes(card_song, binding, prefer, jp or jp_card)
             )
@@ -290,7 +295,12 @@ async def _(
     song, card_prefer, jp, utage_diff = hit
     card_song, jp_card = await resolve_card_view(song, binding)
     png = (
-        await _banquet_card(card_song, utage_diff, jp)
+        await _banquet_card(
+            card_song,
+            utage_diff,
+            jp,
+            theme=binding.theme or DEFAULT_THEME,
+        )
         if utage_diff is not None
         else await chart_card_bytes(card_song, binding, card_prefer, jp or jp_card)
     )

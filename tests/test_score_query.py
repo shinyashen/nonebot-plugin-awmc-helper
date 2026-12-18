@@ -840,6 +840,77 @@ async def test_minfo_utage_played_draws_banquet_card(app: App, db, songs, monkey
     )
 
 
+def test_banquet_score_forwards_theme(monkeypatch):
+    """宴成绩卡把主题传给宴会卡共享绘制体。"""
+    from types import SimpleNamespace
+
+    from mocks import make_song, make_utage
+
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.render import info as info_render
+
+    class _StopRender(Exception):
+        pass
+
+    seen = {}
+
+    def fake_banquet(*_args, **kwargs):
+        seen.update(kwargs)
+        raise _StopRender
+
+    monkeypatch.setattr(info_render, "banquet_card_image", fake_banquet)
+    with pytest.raises(_StopRender):
+        info_render.song_play_banquet_data(
+            make_song(199, "チルノ"),
+            SimpleNamespace(),  # type: ignore[arg-type]
+            make_utage(),
+            theme=THEME_PRISM_PLUS,
+        )
+    assert seen["theme"] == THEME_PRISM_PLUS
+
+
+@pytest.mark.asyncio
+async def test_minfo_utage_card_uses_binding_theme(app: App, db, songs, monkeypatch):
+    """minfo 宴成绩卡使用用户保存的主题（不依赖素材包即可回归）。"""
+    import base64
+
+    from maimai_py import PlayerSong
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.render import info as info_render
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await binding_service.set_theme(binding, THEME_PRISM_PLUS)
+    host = await song_service.by_id(199)
+    assert host is not None
+    diff = host.difficulties.utage[0]
+    score = _utage_score_extend(diff.diff_id)
+    seen = {}
+
+    async def fake_minfo(song, binding, song_type=None, notify_slow=None):
+        return PlayerSong(song, [score])
+
+    def fake_banquet(_song, _score, _diff, **kwargs):
+        seen.update(kwargs)
+        return b"png"
+
+    monkeypatch.setattr(score_service, "get_minfo", fake_minfo)
+    monkeypatch.setattr(info_render, "song_play_banquet_data", fake_banquet)
+    expected = Message(
+        [
+            MessageSegment.at(12345678),
+            MessageSegment.image(f"base64://{base64.b64encode(b'png').decode()}"),
+        ]
+    )
+    await _send_image_reply(app, score_query.minfo, "minfo 100199", expected)
+    assert seen["theme"] == THEME_PRISM_PLUS
+
+
 @requires_assets
 def test_minfo_utage_buddy_card_renders(db):
     """buddy 宴成绩卡：合计达成率 >100 如实显示、评级按 ÷2 档位落章。"""

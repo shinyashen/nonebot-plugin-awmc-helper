@@ -5,7 +5,7 @@
 
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from ...constants import ds_text, display_song_id
+from ...constants import DEFAULT_THEME, ds_text, display_song_id
 from ...core.songs import cn_song_map, list_jp_note
 from ...core.render import song as song_render
 from ...core.render import jp_cover, nb_chart
@@ -30,18 +30,25 @@ def _reply(text: str) -> UniMessage:
 NOT_FOUND = "没有找到这样的乐曲。\n※ 如果是别名请使用「XXX是什么歌」指令进行查询哦。"
 
 
-async def _banquet_card(song, utage_diff=None, jp: bool = False) -> bytes:
+async def _banquet_card(
+    song,
+    utage_diff=None,
+    jp: bool = False,
+    *,
+    theme: str = DEFAULT_THEME,
+) -> bytes:
     """宴谱条目卡：宿主曲可能同时有普通谱（is_banquet 判定不成立），
     但条目 id ≥ 100000 时必须渲染宴会场卡（Hoshino 按 song_id ≥ 100000
     路由同语义）；日服宴曲封面在线兜底。
 
     ``utage_diff``：要画的宴谱（id/条目召唤传命中的那张；一个宴谱 id 只
     对应一张谱面），缺省取宿主曲第一张。``jp=True``：日服限定宿主曲
-    （JP 视图对象），宴会卡不渲染国服口径的新曲标。
+    （JP 视图对象），宴会卡不渲染国服口径的新曲标。``theme``：左上主 logo
+    使用的用户主题。
     """
     await jp_cover.get_cover_path(song.id)  # 封面解析唯一入口（含在线兜底链）
     diffs = [utage_diff] if utage_diff is not None else None
-    return nb_chart.song_chart_banquet_info(song, diffs, jp=jp)
+    return nb_chart.song_chart_banquet_info(song, diffs, jp=jp, theme=theme)
 
 
 async def _render_result(songs, page: int, binding=None) -> None:
@@ -83,7 +90,7 @@ async def _render_jp_result(songs, page: int, binding=None) -> None:
         return
     note = list_jp_note(flags)
     if len(songs) == 1:
-        png = await chart_card_bytes(songs[0], None, None, True)
+        png = await chart_card_bytes(songs[0], binding, None, True)
         await _reply(JP_ONLY_NOTE).image(raw=png).finish(at_sender=True)
     if len(songs) <= 5:
         text = "".join(

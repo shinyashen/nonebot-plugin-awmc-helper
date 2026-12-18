@@ -15,6 +15,16 @@ def _plain_song():
     )
 
 
+def _banquet_song():
+    """无谱面数据的纯宴曲（is_banquet 判 True 即可）。"""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id=199,
+        difficulties=SimpleNamespace(standard=[], dx=[], utage=[object()]),
+    )
+
+
 @pytest.mark.asyncio
 async def test_theme_survives_b50_failure(monkeypatch):
     """B50 拉取失败只丢成绩嵌入，查歌卡仍用绑定主题（修复前退默认配色）。"""
@@ -63,3 +73,62 @@ async def test_theme_applies_without_identifier(monkeypatch):
 
     await chart_card.chart_card_bytes(_plain_song(), binding)  # type: ignore[arg-type]
     assert seen["theme"] == "circle"
+
+
+@pytest.mark.asyncio
+async def test_banquet_chart_uses_binding_theme(monkeypatch):
+    """宴会谱面卡同样把绑定主题写给渲染层（修复前恒 PRiSM PLUS）。"""
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core import chart_card
+    from nonebot_plugin_awmc_helper.core.render import jp_cover
+
+    seen = {}
+
+    async def no_prefetch(_song_id):
+        return None
+
+    def fake_banquet(song, utage_diffs=None, jp=False, *, theme):
+        seen["theme"] = theme
+        return b"img"
+
+    monkeypatch.setattr(jp_cover, "get_cover_path", no_prefetch)
+    monkeypatch.setattr(chart_card.nb_chart, "song_chart_banquet_info", fake_banquet)
+
+    binding = SimpleNamespace(theme="prism_plus")
+    out = await chart_card.chart_card_bytes(_banquet_song(), binding)  # type: ignore[arg-type]
+    assert out == b"img"
+    assert seen["theme"] == "prism_plus"
+
+
+@pytest.mark.asyncio
+async def test_banquet_lookup_uses_binding_theme(monkeypatch):
+    """「是什么歌」宴条目出卡同样沿用绑定主题。"""
+    from types import SimpleNamespace
+
+    from mocks import make_song, make_utage
+
+    from nonebot_plugin_awmc_helper.core import chart_card
+    from nonebot_plugin_awmc_helper.core.render import jp_cover
+
+    song = make_song(199, "チルノ", utage=[make_utage(diff_id=100199)])
+    seen = {}
+
+    async def same_cn_map(_songs):
+        return {song.id: song}
+
+    async def no_prefetch(_song_id):
+        return None
+
+    def fake_banquet(song, utage_diffs=None, jp=False, *, theme):
+        seen["theme"] = theme
+        return b"img"
+
+    monkeypatch.setattr(chart_card, "cn_song_map", same_cn_map)
+    monkeypatch.setattr(jp_cover, "get_cover_path", no_prefetch)
+    monkeypatch.setattr(chart_card.nb_chart, "song_chart_banquet_info", fake_banquet)
+
+    binding = SimpleNamespace(theme="prism_plus")
+    message = await chart_card.song_lookup_reply([(100199, song, None)], binding)
+    assert message is not None
+    assert seen["theme"] == "prism_plus"

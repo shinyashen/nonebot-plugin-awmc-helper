@@ -332,7 +332,12 @@ async def _minfo_utage_card(entry: ChartEntry, binding: UserBinding) -> None:
     if jp:  # 日服宿主封面在线兜底（与 _minfo_net 同口径）
         await jp_cover.get_cover_path(song.id)
     png = info_render.song_play_banquet_data(
-        song, score, diff, service=binding.service, jp=jp
+        song,
+        score,
+        diff,
+        service=binding.service,
+        jp=jp,
+        theme=binding.theme or DEFAULT_THEME,
     )
     await UniMessage.image(raw=png).finish(at_sender=True)
 

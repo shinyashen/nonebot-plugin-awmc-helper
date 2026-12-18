@@ -227,6 +227,7 @@ def song_play_banquet_data(
     *,
     service: str | None = None,
     jp: bool = False,
+    theme: str = DEFAULT_THEME,
 ) -> bytes:
     """minfo 宴谱成绩卡（宴会卡无物量变体 + 成绩面板，v5 定稿版式）。
 
@@ -241,6 +242,8 @@ def song_play_banquet_data(
     本体只占画布 ~81%，72×72 才能盖住 54px 白圆；ra_dx 素材 176×80、分隔线
     y≈39.5，缩 112×48 后上行中心 +12 / 下行 +35，DX 星 32×19 贴紫柱内
     （右缘不越白区）。
+
+    ``theme``：左上主 logo 随用户绑定主题切换。
     """
     im = banquet_card_image(
         song,
@@ -248,6 +251,7 @@ def song_play_banquet_data(
         jp=jp,
         play=True,
         credit=credit_text(service),
+        theme=theme,
     )
     mr = ImageDraw.Draw(im)
     overlay = Image.new("RGBA", im.size, (0, 0, 0, 0))

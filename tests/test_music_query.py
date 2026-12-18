@@ -734,6 +734,35 @@ async def test_utage_id_command_draws_banquet_card(app: App, db):
     )
 
 
+@pytest.mark.asyncio
+async def test_utage_id_command_uses_binding_theme(app: App, db, songs, monkeypatch):
+    """id 宴谱入口把绑定主题传给宴会卡（修复前左上 logo 恒 PRiSM PLUS）。"""
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.render import jp_cover, nb_chart
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await binding_service.set_theme(binding, THEME_PRISM_PLUS)
+    seen = {}
+
+    async def no_prefetch(_song_id):
+        return None
+
+    def fake_banquet(song, utage_diffs=None, jp=False, *, theme):
+        seen["theme"] = theme
+        return b"png"
+
+    monkeypatch.setattr(jp_cover, "get_cover_path", no_prefetch)
+    monkeypatch.setattr(nb_chart, "song_chart_banquet_info", fake_banquet)
+    await _assert_image_reply(
+        app,
+        "query_chart",
+        "id100199",
+        lambda: b"png",
+    )
+    assert seen["theme"] == THEME_PRISM_PLUS
+
+
 @requires_assets
 @pytest.mark.asyncio
 async def test_utage_alias_keyword_draws_banquet_card(app: App, db):

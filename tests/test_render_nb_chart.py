@@ -6,7 +6,7 @@
 """
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from mocks import make_song, make_utage, requires_assets, make_buddy_notes
 from maimai_py import Genre
 from songdb_fixtures import make_pending_item, make_pending_revealed
@@ -32,6 +32,40 @@ def _buddy_host(buddy_notes):
             )
         ],
     )
+
+
+def test_banquet_logo_follows_theme(monkeypatch, tmp_path):
+    """宴会卡左上主 logo 使用入参主题，不再硬编码 PRiSM PLUS。"""
+    from nonebot_plugin_awmc_helper.core.render import nb_chart
+
+    class _FakeAssets:
+        """本用例只验证主题传参，底图与子素材用空画布替代。"""
+
+        def canvas(self, *_args, **_kwargs):
+            return Image.new("RGBA", (1200, 1200), (0, 0, 0, 0))
+
+        def pic(self, *_args, **_kwargs):
+            return Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+
+        def cover(self, *_args, **_kwargs):
+            return Image.new("RGBA", (400, 400), (0, 0, 0, 0))
+
+        def static_path(self):
+            return tmp_path
+
+    seen: list[str] = []
+    monkeypatch.setattr(nb_chart, "assets", _FakeAssets())
+    monkeypatch.setattr(
+        nb_chart, "font", lambda *_args, **_kwargs: ImageFont.load_default()
+    )
+    monkeypatch.setattr(
+        nb_chart,
+        "paste_logo",
+        lambda _im, theme, _pos: seen.append(theme),
+    )
+
+    nb_chart.banquet_card_image(_buddy_host(None), theme="circle")
+    assert seen == ["circle"]
 
 
 @requires_assets

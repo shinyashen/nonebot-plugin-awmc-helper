@@ -32,7 +32,6 @@ from ...constants import (
     ACHIEVEMENT_LIST,
     CN_VERSION_IMAGE,
     JP_VERSION_IMAGE,
-    THEME_PRISM_PLUS,
     ds_text,
     version_zh,
     display_song_id,
@@ -458,6 +457,7 @@ def banquet_card_image(
     *,
     play: bool = False,
     credit: str | None = None,
+    theme: str = DEFAULT_THEME,
 ) -> Image.Image:
     """宴会卡绘制共享体（查询卡与 minfo 宴成绩卡两变体单源）。
 
@@ -469,7 +469,7 @@ def banquet_card_image(
 
     ``utage_diff``：要画的宴谱（None 取宿主曲第一张，查询卡缺省语义）；
     ``jp=True``：宿主曲为日服限定，不渲染国服「新曲」标、版本 logo 用日服
-    世代图。
+    世代图；``theme``：左上主 logo 随用户主题切换。
     """
     im = assets.canvas("chart_info_enkaijou.png")
     mr = ImageDraw.Draw(im)
@@ -494,7 +494,7 @@ def banquet_card_image(
         im.alpha_composite(assets.pic(player_file), (98, p_y))
 
     # logo / 新曲标
-    paste_logo(im, THEME_PRISM_PLUS, (10, 35))
+    paste_logo(im, theme, (10, 35))
     # 版本/新曲标口径 = 宴谱组自己的登场版本：宿主曲整曲最小版本常由普通谱
     # 决定（悪戯センセーション DX 21000 / 宴[奏] 26509），按整曲取会画错世代；
     # 宴谱组无版本时回落整曲版本。日服限定卡（jp）用日服世代图（pic/jp/）
@@ -596,7 +596,13 @@ def banquet_card_image(
     return im
 
 
-def song_chart_banquet_info(song: Song, utage_diffs=None, jp: bool = False) -> bytes:
+def song_chart_banquet_info(
+    song: Song,
+    utage_diffs=None,
+    jp: bool = False,
+    *,
+    theme: str = DEFAULT_THEME,
+) -> bytes:
     """宴会场谱面卡（Hoshino/NB chart.py::song_chart_banquet_info 1:1 移植）。
 
     底图 ``chart_info_enkaijou.png``（1200×1200）：左侧曲绘与 utg 玩家牌、
@@ -608,6 +614,7 @@ def song_chart_banquet_info(song: Song, utage_diffs=None, jp: bool = False) -> b
     （kanji/等级/描述同源，不会出现牌信息与物量行不同谱）。
     ``jp=True``：宿主曲为日服限定（JP 视图对象）——「新曲だよ!」徽章是
     国服当前版本口径，日服曲不渲染（同 :func:`song_chart_info` 的 jp 口径）。
+    ``theme``：左上主 logo 使用的用户主题。
     """
     utage_diffs = list(
         utage_diffs
@@ -616,7 +623,7 @@ def song_chart_banquet_info(song: Song, utage_diffs=None, jp: bool = False) -> b
     )
     # 一个宴谱 id 只对应一张谱面：卡片恒取一张（缺省=宿主曲第一张）
     first = next(iter(utage_diffs[:1]), None)
-    return image_to_bytes(banquet_card_image(song, first, jp))
+    return image_to_bytes(banquet_card_image(song, first, jp, theme=theme))
 
 
 def is_banquet(song: Song) -> bool:

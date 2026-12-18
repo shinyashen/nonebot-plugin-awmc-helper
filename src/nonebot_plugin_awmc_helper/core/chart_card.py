@@ -47,6 +47,10 @@ async def chart_card_bytes(
     时指定卡片主类型；``jp=True``：日服视图渲染（日服 logo，不嵌国服 B50
     ——谱面与定数可能不同，混算无意义）。
     """
+    # 主题取用户偏好且不受 B50 拉取成败影响；日服卡也保留同一界面偏好
+    theme = (
+        getattr(binding, "theme", None) if binding is not None else None
+    ) or DEFAULT_THEME
     is_banquet = nb_chart.is_banquet(song)
     # 封面解析唯一入口（2026-10-30）：static/缓存缺失时按需走在线链
     # （官方站日本 IP 门后经落雪资产站/otoge 仓库逐级兜底），国服卡同样生效；
@@ -55,12 +59,9 @@ async def chart_card_bytes(
 
     await jp_cover.get_cover_path(song.id)
     if is_banquet:
-        return nb_chart.song_chart_banquet_info(song, jp=jp)
+        return nb_chart.song_chart_banquet_info(song, jp=jp, theme=theme)
     calc, is_full, best_list = False, False, []
-    theme = DEFAULT_THEME
     if binding is not None and not jp:
-        # 主题取用户偏好且不受 B50 拉取成败影响：失败只丢成绩嵌入，不退默认配色
-        theme = binding.theme or DEFAULT_THEME
         ident = binding_service_ident(binding)
         if ident is not None:
             try:
@@ -110,6 +111,9 @@ async def song_lookup_reply(
     """
     cn_songs = await cn_song_map([s for _, s, _ in entries])
     flags = [cn_songs[s.id] is None for _, s, _ in entries]
+    theme = (
+        getattr(binding, "theme", None) if binding is not None else None
+    ) or DEFAULT_THEME
     if len(entries) == 1:
         entry_id, song, prefer = entries[0]
         if entry_id >= UTAGE_ID_BASE:
@@ -124,7 +128,7 @@ async def song_lookup_reply(
                 jp = True
                 utage_diff = utage_diff_of(song, entry_id)
             diffs = [utage_diff] if utage_diff is not None else None
-            png = nb_chart.song_chart_banquet_info(song, diffs, jp=jp)
+            png = nb_chart.song_chart_banquet_info(song, diffs, jp=jp, theme=theme)
         else:
             cn_song = cn_songs[song.id]
             song = cn_song or song
