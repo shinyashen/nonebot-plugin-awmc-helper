@@ -193,7 +193,10 @@ def parse_metadata(payload: Any) -> SaltMetaCatalog:
         for raw_chart in raw_charts:
             if not isinstance(raw_chart, list) or len(raw_chart) < 5:
                 continue
-            kind = _TYPE_BY_INDEX.get(_int_value(raw_chart[0]))
+            type_index = _int_value(raw_chart[0])
+            if type_index is None:
+                continue
+            kind = _TYPE_BY_INDEX.get(type_index)
             if kind is None:
                 continue
             # 普通曲/宴谱两个 id 空间不能混用；异常条目按谱面丢弃。
