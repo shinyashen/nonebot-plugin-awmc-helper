@@ -46,6 +46,7 @@ from .tools import (
     truncate_hoshino,
 )
 from .assets import assets, online_item_cache_dir
+from ..plates import norm_plate
 from ...config import plugin_config
 from .download import DownloadGate, download_to_file
 from .nb_chart import paste_logo
@@ -361,6 +362,51 @@ async def _qq_avatar(qqid: int) -> Image.Image | None:
         return None
 
 
+def _version_plate_image(plate: str) -> Image.Image | None:
+    """水鱼版本牌字符串转本地牌头图；先归一繁体/和制牌字再拆版本与牌种。"""
+    raw = plate.strip()
+    if len(raw) < 2:
+        return None
+    return assets.plate_version(norm_plate(raw[0]), norm_plate(raw[1:]))
+
+
+async def _player_plate_image(
+    player: Player | None,
+    *,
+    nameplate_image: bytes | None = None,
+) -> Image.Image:
+    """按数据源身份字段取 B50 头部名牌，失败逐级回退到默认牌框。
+
+    - 水鱼：``DivingFishPlayer.plate`` 是版本牌字符串，如「彩将」；
+    - 落雪/其它收藏品源：``name_plate`` 是收藏品对象，按 id 在线取图；
+    - NET：``nameplate_image`` 注入装备中的姓名框原图；
+    - 均缺失：默认 ``UI_Plate_550101``。
+    """
+    version_plate = getattr(player, "plate", None)
+    if isinstance(version_plate, str):
+        plate_img = _version_plate_image(version_plate)
+        if plate_img is not None:
+            return plate_img
+
+    plate_item = getattr(player, "name_plate", None)
+    if isinstance(plate_item, str):
+        plate_img = _version_plate_image(plate_item)
+        if plate_img is not None:
+            return plate_img
+    elif plate_item is not None:
+        plate_img = await _fetch_item_image("plate", plate_item.id)
+        if plate_img is not None:
+            return plate_img
+
+    if nameplate_image:
+        return fit_into(
+            Image.open(BytesIO(nameplate_image)).convert("RGBA"),
+            (800, 130),
+            allow_upscale=True,
+        )
+    return assets.get(assets.static_path() / "mai" / "pic" / "UI_Plate_550101.png")
+
+
 async def _draw_header(
     im: Image.Image,
     draw: ImageDraw.ImageDraw,
@@ -400,22 +446,7 @@ async def _draw_header(
 
     # 名牌：水鱼版本牌字符串 → plate_version；落雪收藏牌 → 在线素材；
     # NET 装备中姓名框 → 官方原图放大适配；缺省 550101
-    plate_item = getattr(player, "name_plate", None)
-    plate_img: Image.Image | None = None
-    if isinstance(plate_item, str):
-        candidate = assets.static_path() / "mai" / "plate_version" / f"{plate_item}.png"
-        if candidate.exists():
-            plate_img = assets.get(candidate)
-    elif plate_item is not None:
-        plate_img = await _fetch_item_image("plate", plate_item.id)
-    if plate_img is None and nameplate_image:
-        plate_img = fit_into(
-            Image.open(BytesIO(nameplate_image)).convert("RGBA"),
-            (800, 130),
-            allow_upscale=True,
-        )
-    if plate_img is None:
-        plate_img = assets.get(pic / "UI_Plate_550101.png")
+    plate_img = await _player_plate_image(player, nameplate_image=nameplate_image)
     im.alpha_composite(plate_img.resize((800, 130)), (300, 60))
 
     # 头像：落雪 icon → NET 头像 bytes → QQ 头像 → 缺省 509506

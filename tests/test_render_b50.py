@@ -92,6 +92,63 @@ def test_dani_plate_num_skips_after_10():
     assert dani_plate_num(15) == "16"
 
 
+@pytest.mark.asyncio
+async def test_player_plate_image_uses_divingfish_plate(monkeypatch):
+    """水鱼 player.plate 字符串进入 B50 名牌链，繁体牌字先归一。"""
+
+    from PIL import Image
+    from maimai_py import DivingFishPlayer
+
+    from nonebot_plugin_awmc_helper.core.render import best50
+    from nonebot_plugin_awmc_helper.core.render.assets import Assets
+
+    marker = Image.new("RGBA", (10, 10))
+    seen: list[tuple[str, str]] = []
+
+    def fake_plate_version(cls, version, kind):
+        seen.append((version, kind))
+        return marker
+
+    async def fail_fetch(*args, **kwargs):
+        raise AssertionError("水鱼本地版本牌不应走在线收藏品下载")
+
+    monkeypatch.setattr(Assets, "plate_version", classmethod(fake_plate_version))
+    monkeypatch.setattr(best50, "_fetch_item_image", fail_fetch)
+    player = DivingFishPlayer(
+        name="someone",
+        rating=1,
+        nickname="nik",
+        plate="彩將",
+        additional_rating=0,
+    )
+
+    assert await best50._player_plate_image(player) is marker
+    assert seen == [("彩", "将")]
+
+
+@pytest.mark.asyncio
+async def test_player_plate_image_uses_lxns_name_plate(monkeypatch):
+    """落雪 name_plate 收藏品对象仍按 id 走在线素材链。"""
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from nonebot_plugin_awmc_helper.core.render import best50
+
+    marker = Image.new("RGBA", (10, 10))
+    seen: list[tuple[str, int]] = []
+
+    async def fake_fetch(kind, item_id):
+        seen.append((kind, item_id))
+        return marker
+
+    monkeypatch.setattr(best50, "_fetch_item_image", fake_fetch)
+    player = SimpleNamespace(name_plate=SimpleNamespace(id=609102))
+
+    assert await best50._player_plate_image(player) is marker
+    assert seen == [("plate", 609102)]
+
+
 def test_ra_badge_num_thresholds():
     """边界与 Hoshino 一致（rating < limit 才归下一段，14500 归 10 号牌）。"""
     from nonebot_plugin_awmc_helper.core.render.best50 import ra_badge_num
