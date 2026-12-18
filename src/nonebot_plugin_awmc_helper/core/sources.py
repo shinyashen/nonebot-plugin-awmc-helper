@@ -244,9 +244,9 @@ def _has_scores(
 def _map_error(e: Exception, service: str | None = None) -> UserScoreError:
     """maimai-py / ext 异常 → 用户文案（统一映射表，含已知坑）。
 
-    ``service``：数据源键，数据站拒绝访问类按站给文案（:func:`access_denied_hint`）；
-    该判断须先于 ExtError 分支——ext 的 ``DivingFishAgreementRequired`` 也是
-    ExtError，后判会把水鱼原话直接甩给用户。
+    ``service``：数据源键，数据站拒绝访问与部署凭据类按站给文案；拒绝访问判断
+    须先于 ExtError 分支——ext 的 ``DivingFishAgreementRequired`` 也是 ExtError，
+    后判会把水鱼原话直接甩给用户。
     """
     if (hint := access_denied_hint(e, service)) is not None:
         return UserScoreError(hint)
@@ -265,8 +265,12 @@ def _map_error(e: Exception, service: str | None = None) -> UserScoreError:
             "没有找到这个玩家，请确认绑定信息（水鱼用户名/QQ、落雪好友码或个人 Token）"
         )
     if isinstance(e, InvalidDeveloperTokenError):
-        # 1.6.0 起 dev 端点及其 410 映射已从库中删除，此异常只剩 OAuth 应用凭据
-        # 缺失/无效（换票被拒、scope 未获批）一类部署问题
+        # 同一异常在两端含义不同：落雪是部署级开发者 Token（仅有 QQ、无好友码
+        # 时补查好友码前就会抛出），水鱼才是 OAuth 应用凭据问题。
+        if service == SERVICE_LXNS:
+            return UserScoreError(
+                "落雪开发者 Token 无效或缺失，请联系管理员检查部署配置"
+            )
         return UserScoreError("水鱼 OAuth 应用凭据无效或缺失，请联系管理员检查部署配置")
     if isinstance(e, InvalidPlateError):
         return UserScoreError(

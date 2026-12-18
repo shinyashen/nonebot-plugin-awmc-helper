@@ -288,6 +288,30 @@ async def test_error_mapping_privacy(db, songs):
 
 
 @pytest.mark.asyncio
+async def test_minfo_lxns_missing_developer_token_maps_to_lxns_config(
+    db, songs, monkeypatch
+):
+    """落雪仅有 QQ、无好友码且缺开发者 Token：minfo 补查好友码失败时，
+    应提示落雪部署配置，不能误报成水鱼 OAuth 应用凭据问题。"""
+    from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.client import lxns_provider
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await binding_service.ensure("OneBot V11", "30001")
+    await binding_service.bind_lxns(binding, token=None, friend_code=None)
+    song = await song_service.by_id(199)
+    assert song is not None
+    monkeypatch.setattr(lxns_provider, "developer_token", None)
+
+    with pytest.raises(
+        UserScoreError,
+        match="落雪开发者 Token 无效或缺失，请联系管理员检查部署配置",
+    ):
+        await score_service.get_minfo(song, binding)
+
+
+@pytest.mark.asyncio
 async def test_lxns_token_auto_refresh(db, songs, monkeypatch):
     """落雪 personal token 401 → refresh_token 自动续期落库 → 重试成功。
 

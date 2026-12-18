@@ -682,3 +682,22 @@ def test_access_denied_hint():
     assert str(_map_error(DivingFishAgreementRequired("该用户未同意用户协议"))) == (
         DF_AGREEMENT_HINT
     )
+
+
+def test_developer_token_error_maps_by_source():
+    """InvalidDeveloperTokenError 是两端共用的部署凭据异常，文案必须按源区分。"""
+    from maimai_py import InvalidDeveloperTokenError
+
+    from nonebot_plugin_awmc_helper.core.binding import (
+        SERVICE_LXNS,
+        SERVICE_DIVINGFISH,
+    )
+    from nonebot_plugin_awmc_helper.core.sources import _map_error
+
+    error = InvalidDeveloperTokenError("Developer token is not provided.")
+    assert str(_map_error(error, SERVICE_LXNS)) == (
+        "落雪开发者 Token 无效或缺失，请联系管理员检查部署配置"
+    )
+    assert str(_map_error(error, SERVICE_DIVINGFISH)) == (
+        "水鱼 OAuth 应用凭据无效或缺失，请联系管理员检查部署配置"
+    )
