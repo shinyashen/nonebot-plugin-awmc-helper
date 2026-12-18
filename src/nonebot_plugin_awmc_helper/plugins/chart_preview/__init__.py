@@ -5,8 +5,8 @@
   舞萌渲染下落式谱面预览视频；中二直接叠合图片源三层原图出静态谱面图。
 
 内部结构：``matchers`` 定义指令入口；``preview`` 负责难度词解析、
-曲目定位与「抓取 → 解析 → 渲染 → 缓存」编排；``media`` 提供可选的短期
-内部 HTTP 媒体路由，未启用时由发送层使用 Base64。
+曲目定位与「抓取 → 解析 → 渲染 → 缓存」编排；跨容器大媒体由官方
+``nonebot-plugin-filehost`` 临时托管后发送 URL。
 """
 
 from nonebot import logger, get_driver
@@ -28,10 +28,7 @@ __plugin_meta__ = PluginMetadata(
     homepage="https://github.com/shinyashen/nonebot-plugin-awmc-helper",
 )
 
-from .media import register_media_route
 from .matchers import chart_preview  # noqa: F401
-
-register_media_route()
 
 
 @get_driver().on_startup

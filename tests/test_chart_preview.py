@@ -1149,7 +1149,6 @@ async def test_command_forward_fallback(
 @pytest.mark.asyncio
 async def test_deliver_node_order(app: App, monkeypatch, tmp_path):
     """合并转发节点顺序：视频 → 歌曲信息 → 提示（_deliver 单测）。"""
-    import base64
     from types import SimpleNamespace
 
     from nonebot.exception import FinishedException
@@ -1163,6 +1162,7 @@ async def test_deliver_node_order(app: App, monkeypatch, tmp_path):
     video.write_bytes(b"\x00" * 16)
     result = _preview_result(video)
     captured = {}
+    url = "http://bot-container:31000/filehost/order.mp4"
 
     async def fake_forward(bot, entries, *, group_id=None, user_id=None):
         captured["entries"] = entries
@@ -1170,6 +1170,10 @@ async def test_deliver_node_order(app: App, monkeypatch, tmp_path):
         captured["user_id"] = user_id
         return True
 
+    async def fake_filehost(_path):
+        return url
+
+    monkeypatch.setattr(matchers, "_filehost_url", fake_filehost)
     monkeypatch.setattr(matchers, "is_ob11", lambda bot: True)
     monkeypatch.setattr(matchers, "try_send_forward", fake_forward)
     bot = SimpleNamespace(self_id="123456")
@@ -1187,15 +1191,14 @@ async def test_deliver_node_order(app: App, monkeypatch, tmp_path):
     assert isinstance(entries[0], UniMessage)
     video_segments = [seg for seg in entries[0] if seg.type == "video"]
     assert len(video_segments) == 1
-    # 跨容器发送必须内联内容；file:// 路径只有 NoneBot 容器自己可见
-    assert video_segments[0].raw == b"\x00" * 16
+    # 大媒体走 FileHost URL，不再把视频字节编码进 OneBot JSON。
+    assert video_segments[0].url == url
+    assert video_segments[0].raw is None
     assert video_segments[0].path is None
     adapter = nonebot.get_adapter(OnebotV11Adapter)
     export_bot = Bot(adapter=adapter, self_id="123456")
     exported = await entries[0].export(export_bot, fallback=FallbackStrategy.forbid)
-    assert exported[0].data["file"] == (
-        "base64://" + base64.b64encode(b"\x00" * 16).decode()
-    )
+    assert exported[0].data["file"] == url
     assert "【歌曲信息】" in entries[1]
     assert "【调整提示】" in entries[2]
     assert captured["group_id"] == 87654321

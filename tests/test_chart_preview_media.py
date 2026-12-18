@@ -1,28 +1,11 @@
-"""谱面预览内部 HTTP 媒体传输测试。"""
+"""谱面预览大媒体发送测试：统一走官方 nonebot-plugin-filehost。"""
 
 from types import SimpleNamespace
 from pathlib import Path
 
-import httpx
 import pytest
 from nonebot.exception import FinishedException
 from nonebot.adapters.onebot.v11.exception import ActionFailed
-
-
-@pytest.fixture
-def media_state(monkeypatch):
-    from nonebot_plugin_awmc_helper.config import plugin_config
-    from nonebot_plugin_awmc_helper.plugins.chart_preview import media
-
-    monkeypatch.setattr(media, "_grants", {})
-    monkeypatch.setattr(media, "_route_registered", False)
-    monkeypatch.setattr(plugin_config, "awmc_chart_preview_enabled", True)
-    monkeypatch.setattr(
-        plugin_config,
-        "awmc_chart_preview_media_base_url",
-        "http://bot-container:31000",
-    )
-    return media
 
 
 def _preview_result(path: Path):
@@ -43,127 +26,87 @@ def _song_entry():
     return (11355, song, None)
 
 
-@pytest.mark.asyncio
-async def test_http_media_route_serves_grant_only(media_state, tmp_path):
-    """路由只按不透明 token 提供对应视频，支持 HEAD 且拒绝伪造 token。"""
-    from fastapi import FastAPI
-
-    app = FastAPI()
-    video = tmp_path / "preview.mp4"
-    payload = b"fake-mp4-payload"
-    video.write_bytes(payload)
-    assert media_state.register_media_route(app)
-
-    url = media_state.issue_media_url(video)
-    assert url is not None
-    assert url.startswith("http://bot-container:31000/awmc/chart-preview/media/")
-    token = url.rsplit("/", 1)[-1]
-    assert str(video) not in url
-    assert video.name not in url
-
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get(f"{media_state.MEDIA_ROUTE_PREFIX}/{token}")
-        assert response.status_code == 200
-        assert response.content == payload
-        assert response.headers["content-type"] == "video/mp4"
-        assert response.headers["cache-control"] == "private, no-store"
-        assert response.headers["x-content-type-options"] == "nosniff"
-
-        head = await client.head(f"{media_state.MEDIA_ROUTE_PREFIX}/{token}")
-        assert head.status_code == 200
-        assert head.content == b""
-        assert head.headers["content-length"] == str(len(payload))
-
-        missing = await client.get(f"{media_state.MEDIA_ROUTE_PREFIX}/not-a-token")
-        assert missing.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_media_url_expires_and_stops_pinning_cache(
-    media_state, tmp_path, monkeypatch
-):
-    """过期授权立即返回 404，并解除对缓存文件的 LRU 保护。"""
-    from fastapi import FastAPI
-
-    app = FastAPI()
-    video = tmp_path / "preview.mp4"
-    video.write_bytes(b"mp4")
-    assert media_state.register_media_route(app)
-    now = [100.0]
-    monkeypatch.setattr(media_state.time, "monotonic", lambda: now[0])
-
-    url = media_state.issue_media_url(video)
-    assert url is not None
-    token = url.rsplit("/", 1)[-1]
-    assert video.resolve() in media_state.pinned_cache_paths()
-
-    now[0] = 100.0 + media_state.MEDIA_URL_TTL_SECONDS + 1
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get(f"{media_state.MEDIA_ROUTE_PREFIX}/{token}")
-    assert response.status_code == 404
-    assert video.resolve() not in media_state.pinned_cache_paths()
-
-
-def test_media_transport_config_validation(media_state, tmp_path, monkeypatch):
-    """无效基础地址或非 FastAPI 应用自动禁用 HTTP，不影响 Base64 主路径。"""
-    from fastapi import FastAPI
-
-    from nonebot_plugin_awmc_helper.config import plugin_config
-
-    video = tmp_path / "preview.mp4"
-    video.write_bytes(b"mp4")
-    monkeypatch.setattr(
-        plugin_config, "awmc_chart_preview_media_base_url", "bot-container:31000"
+def _chu_item(path: Path):
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import (
+        ChuSongData,
+        ChuChartData,
     )
-    app = FastAPI()
-    assert media_state.register_media_route(app) is False
-    assert media_state.issue_media_url(video) is None
-
-    monkeypatch.setattr(
-        plugin_config,
-        "awmc_chart_preview_media_base_url",
-        "http://bot-container:31000",
+    from nonebot_plugin_awmc_helper.core.render.chu.sdvx_chart import SdvxPreview
+    from nonebot_plugin_awmc_helper.plugins.chart_preview.chu_static import (
+        ChuStaticPreview,
     )
-    assert media_state.register_media_route(object()) is False
 
-
-def test_cache_sweep_keeps_issued_media(media_state, tmp_path, monkeypatch):
-    """仍有有效 URL 的视频不参与 LRU 清理，避免下载中途文件消失。"""
-    from nonebot_plugin_awmc_helper.plugins.chart_preview import preview
-
-    monkeypatch.setattr(preview, "cache_dir", lambda: tmp_path)
-    pinned = tmp_path / "pinned.mp4"
-    evictable = tmp_path / "evictable.mp4"
-    pinned.write_bytes(b"a" * 16)
-    evictable.write_bytes(b"b" * 16)
-    monkeypatch.setattr(media_state, "_route_registered", True)
-    assert media_state.issue_media_url(pinned) is not None
-
-    preview._sweep_cache(0)
-
-    assert pinned.exists()
-    assert not evictable.exists()
+    song = ChuSongData(id=2869, title="OUTRAGE", artist="USAO vs DJ Myosuke")
+    chart = ChuChartData(
+        song_id=2869,
+        difficulty=ChuDifficulty.MASTER,
+        level="15",
+        note_designer='TraNsforM "AMAZON"',
+    )
+    return ChuStaticPreview(
+        row=song,
+        chart=chart,
+        preview=SdvxPreview(path=path, width=4, height=3, cached=False),
+        difficulty=ChuDifficulty.MASTER,
+    )
 
 
 @pytest.mark.asyncio
-async def test_deliver_prefers_http_url(monkeypatch, tmp_path):
-    """配置生效后合并转发使用内部 URL，且不需要读取整部视频。"""
+async def test_filehost_url_uses_official_plugin(monkeypatch, tmp_path):
     from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
 
-    url = "http://bot-container:31000/awmc/chart-preview/media/token"
+    url = "http://9aa04484-26db-4474-83a7-d53af3045a47:31000/filehost/test.mp4"
+    captured: list[tuple[Path, str]] = []
+
+    class FakeFileHost:
+        def __init__(self, path: Path, *, suffix: str = ""):
+            captured.append((Path(path), suffix))
+
+        async def to_url(self) -> str:
+            return url
+
+    monkeypatch.setattr(matchers, "FileHost", FakeFileHost)
+    video = tmp_path / "preview.mp4"
+    assert await matchers._filehost_url(video) == url
+    assert captured == [(video, ".mp4")]
+
+
+@pytest.mark.asyncio
+async def test_filehost_failure_degrades_cleanly(monkeypatch, tmp_path):
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
+
+    class BrokenFileHost:
+        def __init__(self, _path: Path, *, suffix: str = ""):
+            pass
+
+        async def to_url(self) -> str:
+            raise ValueError("no request host")
+
+    monkeypatch.setattr(matchers, "FileHost", BrokenFileHost)
+    assert await matchers._filehost_url(tmp_path / "preview.mp4") is None
+
+
+@pytest.mark.asyncio
+async def test_deliver_prefers_filehost_url(monkeypatch, tmp_path):
+    """舞萌视频合并转发直接使用 FileHost URL，不读取视频字节。"""
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
+
+    url = "http://bot-container:31000/filehost/test.mp4"
     captured = {}
 
     async def fake_forward(bot, entries, *, group_id=None, user_id=None):
         captured["entries"] = entries
         return True
 
-    monkeypatch.setattr(matchers, "issue_media_url", lambda _path: url)
+    async def fake_filehost(_path):
+        return url
+
+    monkeypatch.setattr(matchers, "_filehost_url", fake_filehost)
     monkeypatch.setattr(matchers, "is_ob11", lambda _bot: True)
     monkeypatch.setattr(matchers, "try_send_forward", fake_forward)
 
-    # 故意不创建文件：进入 HTTP 路径时若误读整部视频会直接失败。
+    # 文件故意不存在：URL 路径不能立刻读回整部视频。
     video = tmp_path / "not-needed.mp4"
     with pytest.raises(FinishedException):
         await matchers._deliver(
@@ -180,11 +123,11 @@ async def test_deliver_prefers_http_url(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_http_action_failed_falls_back_to_base64(monkeypatch, tmp_path):
-    """LLBot 无法抓取内部 URL 时，普通发送明确失败后自动改发 Base64。"""
+async def test_filehost_send_failure_falls_back_to_base64(monkeypatch, tmp_path):
+    """协议端明确拒绝 URL 普通发送后，保留小文件 Base64 兜底。"""
     from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
 
-    url = "http://bot-container:31000/awmc/chart-preview/media/token"
+    url = "http://bot-container:31000/filehost/test.mp4"
     video = tmp_path / "preview.mp4"
     payload = b"real-mp4-bytes"
     video.write_bytes(payload)
@@ -196,13 +139,16 @@ async def test_http_action_failed_falls_back_to_base64(monkeypatch, tmp_path):
         forwarded += 1
         return False
 
+    async def fake_filehost(_path):
+        return url
+
     async def fake_send(self, *args, **kwargs):
         segment = self[0]
         sent.append(segment)
         if getattr(segment, "url", None) == url:
             raise ActionFailed()
 
-    monkeypatch.setattr(matchers, "issue_media_url", lambda _path: url)
+    monkeypatch.setattr(matchers, "_filehost_url", fake_filehost)
     monkeypatch.setattr(matchers, "is_ob11", lambda _bot: True)
     monkeypatch.setattr(matchers, "try_send_forward", fake_forward)
     monkeypatch.setattr(matchers.UniMessage, "send", fake_send)
@@ -215,8 +161,43 @@ async def test_http_action_failed_falls_back_to_base64(monkeypatch, tmp_path):
             _preview_result(video),
         )
 
-    assert forwarded == 2  # HTTP 合并转发与 Base64 合并转发各尝试一次
+    assert forwarded == 2
     assert sent[0].url == url
     assert sent[1].raw == payload
     assert sent[1].path is None
     assert sent[2].type == "text"
+
+
+@pytest.mark.asyncio
+async def test_chu_static_delivery_prefers_filehost_url(monkeypatch, tmp_path):
+    """中二原分辨率 PNG 走 FileHost URL，节点组成与舞萌一致。"""
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
+
+    url = "http://bot-container:31000/filehost/chart.png"
+    captured = {}
+
+    async def fake_forward(bot, entries, *, group_id=None, user_id=None):
+        captured["entries"] = entries
+        return True
+
+    async def fake_filehost(_path):
+        return url
+
+    monkeypatch.setattr(matchers, "_filehost_url", fake_filehost)
+    monkeypatch.setattr(matchers, "is_ob11", lambda _bot: True)
+    monkeypatch.setattr(matchers, "try_send_forward", fake_forward)
+
+    image = tmp_path / "not-needed.png"
+    with pytest.raises(FinishedException):
+        await matchers._deliver_chu_static(
+            SimpleNamespace(self_id="1"),
+            SimpleNamespace(group_id=123, user_id=456),
+            _chu_item(image),
+        )
+
+    entries = captured["entries"]
+    assert len(entries) == 3
+    assert entries[0][0].url == url
+    assert entries[0][0].raw is None
+    assert "【歌曲信息】OUTRAGE" in entries[1]
+    assert "【使用提示】" in entries[2]

@@ -21,6 +21,8 @@ _BUILTIN_FOREIGN_HOSTS: tuple[str, ...] = (
     "github.io",
     "githubusercontent.com",
     "githubassets.com",
+    # sdvx.in 素材服：直连大图会极慢，必须代理优先。
+    "sdvx.in",
     # 日服官方站：封面（maimai-mobile/img/Music）等资源，国内直连基本不可达
     "maimaidx.jp",
 )

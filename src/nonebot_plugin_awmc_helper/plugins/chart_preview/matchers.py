@@ -3,6 +3,7 @@
 import re
 import asyncio
 from typing import NoReturn
+from pathlib import Path
 
 from nonebot import logger, on_command
 from nonebot.params import CommandArg
@@ -10,9 +11,9 @@ from nonebot.adapters import Bot, Event
 from nonebot.exception import ActionFailed as BaseActionFailed
 from nonebot.exception import FinishedException
 from nonebot_plugin_uninfo import Session, UniSession
+from nonebot_plugin_filehost import FileHost
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from .media import issue_media_url
 from .preview import (
     _INDEX_NAMES,
     PreviewResult,
@@ -64,6 +65,15 @@ _NOT_FOUND = (
 )
 
 _NO_UTAGE_TEXT = " 该曲目没有宴谱；宴谱请用「谱面预览 宴+<6 位 diff_id>」指定"
+
+
+async def _filehost_url(path: Path) -> str | None:
+    """把大媒体临时托管成协议端可访问的 URL；失败时返回 None 走普通发送。"""
+    try:
+        return await FileHost(path, suffix=path.suffix).to_url()
+    except Exception as exc:
+        logger.warning(f"谱面预览 FileHost 托管失败（{exc!r}），回退普通发送")
+        return None
 
 
 def _parse_args(
@@ -174,8 +184,8 @@ async def _deliver(
 
     两条发送路径均以 FinishedException 终止 matcher，故标注 NoReturn。
 
-    可选 HTTP 模式先把短期媒体 URL 交给 OneBot 协议端自行下载，避免大视频
-    进入 WebSocket 载荷；未配置、非 OneBot 或明确发送失败时回退到 Base64。
+    OneBot 先经官方 FileHost 托管为临时 URL 交给协议端自行下载，避免大视频
+    进入 WebSocket/Base64 载荷；托管或明确发送失败时保留 Base64 兼容回退。
     不能直接传 ``path``：NoneBot 与 LLBot 分容器部署时，后者看不到前者的
     localstore 缓存路径，合并转发和普通发送都会报「路径不存在」。
     """
@@ -183,7 +193,7 @@ async def _deliver(
     tips_text = _tips_text()
     info_text = f"{song_text}\n\n{tips_text}"
 
-    http_url = issue_media_url(result.path) if is_ob11(bot) else None
+    http_url = await _filehost_url(result.path) if is_ob11(bot) else None
     if http_url is not None:
         video = UniMessage.video(url=http_url, name=result.path.name)
         group_id = getattr(event, "group_id", None)
@@ -198,7 +208,7 @@ async def _deliver(
         try:
             await video.send()
         except BaseActionFailed as exc:
-            logger.warning(f"谱面预览内部 HTTP 视频发送失败（{exc!r}），降级为 Base64")
+            logger.warning(f"谱面预览 FileHost 视频发送失败（{exc!r}），降级为 Base64")
         else:
             await UniMessage.text(info_text).send()
             raise FinishedException
@@ -230,13 +240,35 @@ async def _deliver_chu_static(
 ) -> NoReturn:
     """发送中二静态图 + 歌曲信息 + 使用提示，组成与舞萌侧一致。
 
-    OneBot 优先合并转发；不支持或转发失败时降级为普通图片消息 + 文本消息。
-    注意与舞萌相同：成功发送不再额外 ``at_sender``，仅错误/选择提示保留
-    ``at_sender``。
+    OneBot 优先用官方 FileHost 临时 URL 下载原分辨率 PNG，再尝试合并转发；
+    协议端不支持或明确失败时降级为 Base64 图片 + 文本消息。成功发送不再额外
+    ``at_sender``，仅错误/选择提示保留 ``at_sender``。
     """
     song_text = format_chu_static_info(item)
     tips_text = chu_static_tips_text()
     info_text = f"{song_text}\n\n{tips_text}"
+    http_url = await _filehost_url(item.preview.path) if is_ob11(bot) else None
+    if http_url is not None:
+        image = UniMessage.image(url=http_url, name=item.preview.path.name)
+        group_id = getattr(event, "group_id", None)
+        user_id = None if group_id is not None else getattr(event, "user_id", None)
+        if await try_send_forward(
+            bot,
+            [image, song_text, tips_text],
+            group_id=group_id,
+            user_id=user_id,
+        ):
+            raise FinishedException
+        try:
+            await image.send()
+        except BaseActionFailed as exc:
+            logger.warning(
+                f"谱面预览 FileHost 静态图发送失败（{exc!r}），降级为 Base64"
+            )
+        else:
+            await UniMessage.text(info_text).send()
+            raise FinishedException
+
     image = UniMessage.image(
         raw=await asyncio.to_thread(item.preview.path.read_bytes),
         mimetype="image/png",

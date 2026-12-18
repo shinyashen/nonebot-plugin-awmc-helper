@@ -124,6 +124,7 @@ def test_build_transport_merges_foreign_hosts(monkeypatch, fresh_cache):
     assert isinstance(inner, SmartProxyTransport)
     assert "sub.example.org" in inner._foreign_hosts
     assert "github.com" in inner._foreign_hosts
+    assert "sdvx.in" in inner._foreign_hosts
 
 
 def test_build_transport_log_does_not_expose_proxy(monkeypatch, fresh_cache):
