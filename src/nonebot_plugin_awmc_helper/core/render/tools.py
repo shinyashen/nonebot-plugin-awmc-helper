@@ -37,6 +37,11 @@ def theme_text_color(theme: str) -> tuple[int, int, int, int]:
     return CIRCLE_PINK if theme == THEME_CIRCLE else TEXT_BLUE
 
 
+def theme_title_color(theme: str) -> tuple[int, int, int, int]:
+    """主题标题色单源：circle 粉，其余（prism_plus）标题蓝。"""
+    return CIRCLE_PINK if theme == THEME_CIRCLE else TITLE_BLUE
+
+
 # 行卡文字/曲目 id 按难度配色（Hoshino AssetsImage 同源，三处渲染共用）
 DIFF_TEXT_COLORS = [
     WHITE,

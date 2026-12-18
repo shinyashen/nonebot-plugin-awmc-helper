@@ -1,7 +1,7 @@
 """牌子完成表（NB core/image/plate_table.py::DrawPlateTable 的移植）。
 
-打开预渲染底图（``plate_table/{版本}{牌种}.png``，舞/霸为 ``舞-1/2.png``；
-日服口径带 ``-jp`` 后缀，与 CN 网格分图），
+打开预渲染底图（PRiSM 为历史裸名，CIRCLE 带主题后缀；舞/霸为双页，
+日服口径再带 ``-jp`` 后缀），
 叠加：总进度条与完成数、达成谱面章（者/将盖评级章，极/神盖连击章，
 舞舞盖 Sync 章 + t_0..t_4 分槽小标）、各难度分组计数与进度条。
 """
@@ -11,10 +11,16 @@ from maimai_py import Song, FCType, RateType, LevelIndex, SongDifficulty
 
 from . import table_template
 from .fonts import FONT_RODIN, font
-from .tools import WHITE, TEXT_BLUE, ID_TEXT_COLORS, scale_output, image_to_bytes
+from .tools import (
+    WHITE,
+    ID_TEXT_COLORS,
+    scale_output,
+    image_to_bytes,
+    theme_text_color,
+)
 from .assets import assets
 from ..plates import plate_score_ok
-from ...constants import SYNC_FILE, COMBO_FILE, THEME_PRISM_PLUS
+from ...constants import SYNC_FILE, COMBO_FILE, DEFAULT_THEME
 from .table_layout import (
     PLATE_COLS,
     PLATE_START_X,
@@ -30,11 +36,11 @@ from .table_layout import (
 from .plate_progress import paste_progress, progress_header
 
 
-def _plate_icon(kind: str, score):
+def _plate_icon(kind: str, score, theme: str):
     """达成章：者/将盖评级章（compute_rating onlyrate），其余盖连击/Sync 章。"""
     if kind in ("者", "将"):
         rate = RateType._from_achievement(score.achievements or 0)
-        return assets.rate_badge(rate, THEME_PRISM_PLUS, (80, 36)), (0, 22)
+        return assets.rate_badge(rate, theme, (80, 36)), (0, 22)
     if kind == "极":
         key = score.fc.name.lower() if score.fc else "fc"
         return assets.play_bonus(COMBO_FILE.get(key, "FC"), (60, 60)), (10, 12)
@@ -56,17 +62,19 @@ def draw_plate_table(
     *,
     page: int = 1,
     jp: bool = False,
+    theme: str = DEFAULT_THEME,
 ) -> bytes | None:
     """绘制牌子完成表。``entries`` 为牌子范围内全部谱面（与模板同源）。
 
     底图名分口径（``-jp`` 后缀，2026-10-05）：CN/JP 共用牌字（华/爽 等）
     两口径网格不同（区间/曲集都异），同名底图会让日服查询读到 CN 预渲染
-    网格、叠章错位——CN 维持裸名（存量部署缓存不用重渲），JP 一律带后缀。
+    网格、叠章错位——PRiSM CN 维持裸名（存量部署缓存不用重渲），JP 带
+    ``-jp`` 后缀；CIRCLE 另带主题后缀，按用户主题各用一套底图与盖章素材。
     """
     is_wu = version in ("舞", "霸")
     slot_num = 5 if is_wu else 4
     # 底图名/口径后缀单源 table_template（存图/读图/sidecar 共用，防手拼漂移）
-    path = table_template.plate_template_file(version, kind, page, jp=jp)
+    path = table_template.plate_template_file(version, kind, page, jp=jp, theme=theme)
     if not path.exists():
         return None
     im = Image.open(path).convert("RGBA")
@@ -210,7 +218,7 @@ def draw_plate_table(
             if best_index in qualified_slots:
                 best = slots[best_index]
                 if best is not None:
-                    icon, offset = _plate_icon(kind, best)
+                    icon, offset = _plate_icon(kind, best, theme)
                     if icon is not None:  # 评级章素材缺失时跳过盖章（不画半截底）
                         im.alpha_composite(assets.pic("complete_2.png"), (x + 1, y + 1))
                         im.alpha_composite(icon, (x + offset[0], y + offset[1]))
@@ -230,7 +238,7 @@ def draw_plate_table(
         )
 
     # 头部计数与进度条（与进度总览同源组件）
-    progress_header(im, dr, qualified_count, len(song_level))
+    progress_header(im, dr, qualified_count, len(song_level), theme=theme)
 
     # 各难度分组计数（模板按等级分组；此处按槽位统计，与 NB slot_counts 一致）。
     # 布局分两套（Hoshino DrawPlateTable.__init__）：非舞 320/253/条宽 230；
@@ -278,7 +286,7 @@ def draw_plate_table(
             (x + text_x, 343),
             f"{round(group_progress * 100, 2)}%",
             font=font(20, FONT_RODIN),
-            fill=TEXT_BLUE,
+            fill=theme_text_color(theme),
             anchor="rm",
             stroke_width=2,
             stroke_fill=WHITE,

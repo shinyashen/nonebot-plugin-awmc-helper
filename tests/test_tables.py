@@ -592,6 +592,7 @@ async def test_plate_completion_sheet_scope_split(app: App, db, songs, monkeypat
     （丸 将命中样例库 CiRCLE 段谱面）；国服绑定维持 CN 视图与 CN 区间。"""
     from types import SimpleNamespace
 
+    from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE, THEME_PRISM_PLUS
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import table_template
     from nonebot_plugin_awmc_helper.core.binding import binding_service
@@ -615,6 +616,7 @@ async def test_plate_completion_sheet_scope_split(app: App, db, songs, monkeypat
         version, kind, scores, entries, *, page, song_service, jp=False, **kwargs
     ):
         calls["draw"] = (version, kind, len(entries), jp)
+        calls["theme"] = kwargs.get("theme")
         raise _Sentinel
 
     async def fake_scores(b, notify_slow=None):
@@ -627,9 +629,11 @@ async def test_plate_completion_sheet_scope_split(app: App, db, songs, monkeypat
 
     jp_binding = await binding_service.ensure("OneBot V11", "12345678")
     await binding_service.bind_net(jp_binding, sega_id="sid", password="pw")
+    await binding_service.set_theme(jp_binding, THEME_PRISM_PLUS)
     with pytest.raises(_Sentinel):
         await sheet.plate_completion_sheet(None, None, jp_binding, "丸", "将", 1)
     assert calls["view"] == "jp"
+    assert calls["theme"] == THEME_PRISM_PLUS
     version, kind, n_entries, jp = calls["draw"]
     assert (version, kind, jp) == ("丸", "将", True)
     assert n_entries > 0  # 样例库 CiRCLE 段（version=26000）谱面进入丸范围
@@ -637,9 +641,11 @@ async def test_plate_completion_sheet_scope_split(app: App, db, songs, monkeypat
     calls.clear()
     cn_binding = await binding_service.ensure("OneBot V11", "12345679")
     await binding_service.bind_divingfish_username(cn_binding, "tester")
+    await binding_service.set_theme(cn_binding, THEME_CIRCLE)
     with pytest.raises(_Sentinel):
         await sheet.plate_completion_sheet(None, None, cn_binding, "超", "将", 1)
     assert calls["view"] == "cn"
+    assert calls["theme"] == THEME_CIRCLE
     assert calls["draw"] == ("超", "将", calls["draw"][2], False)
     assert calls["draw"][2] > 0  # 样例库 Splash 段（version=12000）谱面进入超范围
 

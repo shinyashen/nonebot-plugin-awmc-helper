@@ -59,6 +59,92 @@ def test_plate_progress_card_smoke():
 
 
 @requires_assets
+def test_plate_grid_circle_theme_adapts_variable_height():
+    """CIRCLE 完成表底图按内容行数自适应高度，并与 PRISM 使用不同底图。"""
+    from mocks import make_diff, make_song
+    from maimai_py import SongType, LevelIndex
+
+    from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE, THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.render import table_template
+
+    songs = [
+        make_song(
+            8100 + i,
+            f"（构造）完成表定高样曲 {i}",
+            diffs=[
+                make_diff(
+                    type=SongType.DX,
+                    level_index=LevelIndex.MASTER,
+                    version=26000,
+                )
+            ],
+        )
+        for i in range(14)
+    ]
+    entries = [(song, song.difficulties.dx[0]) for song in songs]
+
+    small = table_template._plate_grid(entries[:2], theme=THEME_CIRCLE)
+    large = table_template._plate_grid(entries, theme=THEME_CIRCLE)
+    prism = table_template._plate_grid(entries, theme=THEME_PRISM_PLUS)
+
+    assert small.width == large.width == prism.width == 1400
+    assert large.height > small.height
+    assert prism.size == large.size
+    assert large.getpixel((0, 0)) != prism.getpixel((0, 0))
+
+
+def test_plate_credit_follows_theme_with_circle_stroke(monkeypatch):
+    """CIRCLE 底部署名改主题粉并补白描边；PRiSM 历史无描边不变。"""
+    from PIL import Image
+
+    from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE, THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.render import table_template
+    from nonebot_plugin_awmc_helper.core.render.tools import TITLE_BLUE, CIRCLE_PINK
+
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        table_template,
+        "draw_credit",
+        lambda *args, **kwargs: calls.append(kwargs),
+    )
+    im = Image.new("RGBA", (1400, 1800))
+
+    table_template._credit(im, 1800, THEME_CIRCLE)
+    table_template._credit(im, 1800, THEME_PRISM_PLUS)
+
+    assert calls[0]["color"] == CIRCLE_PINK
+    assert calls[0]["stroke"] == 3
+    assert calls[1]["color"] == TITLE_BLUE
+    assert calls[1]["stroke"] == 0
+
+
+def test_plate_rate_badge_uses_theme(monkeypatch):
+    """「者/将」评级章按当前主题取对应素材。"""
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE
+    from nonebot_plugin_awmc_helper.core.render import plate_table_draw
+    from nonebot_plugin_awmc_helper.core.render.assets import assets
+
+    seen: list[tuple[str, tuple[int, int] | None]] = []
+
+    def fake_rate_badge(rate, theme, size=None):
+        seen.append((theme, size))
+        return Image.new("RGBA", (80, 36))
+
+    monkeypatch.setattr(assets, "rate_badge", fake_rate_badge)
+    icon, offset = plate_table_draw._plate_icon(
+        "将", SimpleNamespace(achievements=100.5), THEME_CIRCLE
+    )
+
+    assert icon is not None
+    assert offset == (0, 22)
+    assert seen == [(THEME_CIRCLE, (80, 36))]
+
+
+@requires_assets
 def test_cover_cell_dx_display_id_hits_root_cover():
     """DX 展示 id 封面回归（2026-10-24）：进度总览 items 传 chart_display_id
     （DX = 根 id + DX_ID_OFFSET，如 835 → 10835），draw_cover_cell 曾直接按
@@ -191,6 +277,7 @@ async def test_plate_template_name_split_by_view(songs, tmp_path, monkeypatch):
     """
     from mocks import make_diff, make_song, sample_songs, seed_service
 
+    from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE, THEME_PRISM_PLUS
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import table_template
     from nonebot_plugin_awmc_helper.core.render.plate_table_draw import (
@@ -215,9 +302,11 @@ async def test_plate_template_name_split_by_view(songs, tmp_path, monkeypatch):
     ]
     await seed_service(song_service, [*sample_songs(), *extra])
 
-    n_cn = await table_template.generate_plate_template("华", "将", song_service)
+    n_cn = await table_template.generate_plate_template(
+        "华", "将", song_service, theme=THEME_PRISM_PLUS
+    )
     n_jp = await table_template.generate_plate_template(
-        "华", "将", song_service, jp=True
+        "华", "将", song_service, jp=True, theme=THEME_PRISM_PLUS
     )
     assert n_cn == 2
     assert n_jp == 1
@@ -225,12 +314,47 @@ async def test_plate_template_name_split_by_view(songs, tmp_path, monkeypatch):
     assert (out / "华将-jp.png").exists()
     assert (out / "华将.png").read_bytes() != (out / "华将-jp.png").read_bytes()
 
+    n_circle_cn = await table_template.generate_plate_template(
+        "华", "将", song_service, theme=THEME_CIRCLE
+    )
+    n_circle_jp = await table_template.generate_plate_template(
+        "华", "将", song_service, jp=True, theme=THEME_CIRCLE
+    )
+    assert n_circle_cn == 2
+    assert n_circle_jp == 1
+    assert (out / "华将-circle.png").exists()
+    assert (out / "华将-circle-jp.png").exists()
+    assert (out / "华将-circle.png").read_bytes() != (out / "华将.png").read_bytes()
+
     # 读图同规：JP 底图缺失时 JP 查询视为缺失（None → fallback 现场生成），
     # CN 查询不受影响照读裸名
     (out / "华将-jp.png").unlink()
     base = {"version": "华", "kind": "将", "play_result": [], "entries": [], "page": 1}
-    assert draw_plate_table(jp=True, **base) is None
-    assert draw_plate_table(jp=False, **base) is not None
+    assert draw_plate_table(jp=True, theme=THEME_PRISM_PLUS, **base) is None
+    assert draw_plate_table(jp=False, theme=THEME_PRISM_PLUS, **base) is not None
+    assert draw_plate_table(jp=True, theme=THEME_CIRCLE, **base) is not None
+
+
+@pytest.mark.asyncio
+async def test_refresh_all_plate_tables_renders_both_themes(monkeypatch):
+    """手动更新完成表一次烘培全部可用主题，不能只留下默认一套。"""
+    from nonebot_plugin_awmc_helper.constants import THEMES, PLATE_CHARS
+    from nonebot_plugin_awmc_helper.core.render import table_template
+
+    calls: list[tuple[str, str, str]] = []
+
+    async def fake_generate(version, kind, song_service, **kwargs):
+        calls.append((kwargs["theme"], version, kind))
+        return 1
+
+    monkeypatch.setattr(table_template, "generate_plate_template", fake_generate)
+    total, failed = await table_template.refresh_all_plate_tables(None)
+
+    assert total == len(calls) == len(PLATE_CHARS) * len(THEMES)
+    assert failed == []
+    assert {theme for theme, _, _ in calls} == set(THEMES)
+    for theme in THEMES:
+        assert {version for t, version, _ in calls if t == theme} == set(PLATE_CHARS)
 
 
 @requires_assets
@@ -333,6 +457,7 @@ async def test_plate_template_filtered_by_yuzu_list(songs, tmp_path, monkeypatch
     from maimai_py import SongType, LevelIndex
 
     from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import table_template
 
@@ -372,10 +497,20 @@ async def test_plate_template_filtered_by_yuzu_list(songs, tmp_path, monkeypatch
 
     # 真（区间 10000-11999，非舞 4 槽口径）：8 一张、17 主+ReM 两张；
     # 44/70 真单排除、131 版本出区间 → 3
-    assert await table_template.generate_plate_template("真", "极", song_service) == 3
+    assert (
+        await table_template.generate_plate_template(
+            "真", "极", song_service, theme=THEME_PRISM_PLUS
+        )
+        == 3
+    )
     # 舞：8 一张、70 主+ReM 两张（名单内）、17 两张、131 仅主谱一张
     # （ReM 名单外收口；无收口时会多算一张）→ 6
-    assert await table_template.generate_plate_template("舞", "者", song_service) == 6
+    assert (
+        await table_template.generate_plate_template(
+            "舞", "者", song_service, theme=THEME_PRISM_PLUS
+        )
+        == 6
+    )
     assert (out / "真极.png").exists()
     assert (out / "舞-1.png").exists()
 
@@ -393,7 +528,13 @@ async def test_plate_template_filtered_by_yuzu_list(songs, tmp_path, monkeypatch
     snapshot = load_yuzu_plate()
     seed_plate_cache({**snapshot, "真": [x for x in snapshot["真"] if x != 8]})
     png = await table_template.draw_plate_table_with_fallback(
-        "真", "极", [], [], page=1, song_service=song_service
+        "真",
+        "极",
+        [],
+        [],
+        page=1,
+        song_service=song_service,
+        theme=THEME_PRISM_PLUS,
     )
     assert png is not None
     assert await store.kv_get("plate_fp:真极") != stale_fp
@@ -406,6 +547,7 @@ async def test_plate_template_legacy_no_fp_rerenders(songs, tmp_path, monkeypatc
     from mocks import load_yuzu_plate, seed_plate_cache
 
     from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import table_template
 
@@ -414,7 +556,12 @@ async def test_plate_template_legacy_no_fp_rerenders(songs, tmp_path, monkeypatc
     seed_plate_cache(load_yuzu_plate())
 
     # 先正常生成（底图 + 指纹），再删指纹 kv 模拟存量部署（底图在、无指纹）
-    assert await table_template.generate_plate_template("真", "极", song_service) > 0
+    assert (
+        await table_template.generate_plate_template(
+            "真", "极", song_service, theme=THEME_PRISM_PLUS
+        )
+        > 0
+    )
     from sqlmodel import delete
 
     async with store.session() as session:
@@ -426,7 +573,13 @@ async def test_plate_template_legacy_no_fp_rerenders(songs, tmp_path, monkeypatc
 
     # 首查判失效 → 重渲并补写指纹（一次性惰性自愈）
     png = await table_template.draw_plate_table_with_fallback(
-        "真", "极", [], [], page=1, song_service=song_service
+        "真",
+        "极",
+        [],
+        [],
+        page=1,
+        song_service=song_service,
+        theme=THEME_PRISM_PLUS,
     )
     assert png is not None
     assert await store.kv_get("plate_fp:真极") is not None

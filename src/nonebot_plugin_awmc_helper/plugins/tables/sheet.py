@@ -122,6 +122,7 @@ async def plate_completion_sheet(
     """
     from ...core.render import table_template
 
+    theme = binding.theme or DEFAULT_THEME
     # 数据源门禁先行（未开放牌子能力的源）：与牌子进度总览同语义，避免
     # 「范围内没有谱面」之类的次要文案盖过能力边界提示
     if not score_service.supports(binding.service, Capability.PLATES):
@@ -185,6 +186,7 @@ async def plate_completion_sheet(
             page=p,
             song_service=song_service,
             jp=jp,
+            theme=theme,
             bypass=bypass,
         )
         if png is not None:

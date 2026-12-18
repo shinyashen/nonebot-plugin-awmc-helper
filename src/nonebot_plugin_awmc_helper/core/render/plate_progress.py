@@ -19,12 +19,13 @@ from .tools import (
     credit_text,
     image_to_bytes,
     draw_cover_cell,
+    theme_text_color,
     generate_prism_bg,
     generate_frosted_card,
 )
 from .assets import assets
 from .theme_card import draw_credit
-from ...constants import DIFF_DISPLAY_NAMES
+from ...constants import DEFAULT_THEME, DIFF_DISPLAY_NAMES
 from .table_layout import grid_rows, iter_grid
 
 _START_X, _START_Y, _GAP = 84, 455, 96
@@ -68,17 +69,23 @@ def _progress_bar(im: Image.Image, y: int, progress: float) -> None:
 
 
 def progress_header(
-    im: Image.Image, draw: ImageDraw.ImageDraw, completed: int, total: int
+    im: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    completed: int,
+    total: int,
+    *,
+    theme: str = DEFAULT_THEME,
 ) -> None:
     """进度头部：进度条 + n/N + 百分比（进度总览与牌子完成表同源同坐标）。"""
     progress = completed / total if total else 0
     _progress_bar(im, 219, progress)
     text = "COMPLETED!!!" if completed == total else f"{completed}/{total}"
+    color = theme_text_color(theme)
     draw.text(
         (700, 240),
         text,
         font=font(30, FONT_RODIN),
-        fill=TEXT_BLUE,
+        fill=color,
         anchor="mm",
         stroke_width=3,
         stroke_fill=WHITE,
@@ -87,7 +94,7 @@ def progress_header(
         (1190, 240),
         f"{round(progress * 100, 2)}%",
         font=font(30, FONT_RODIN),
-        fill=TEXT_BLUE,
+        fill=color,
         anchor="rm",
         stroke_width=3,
         stroke_fill=WHITE,

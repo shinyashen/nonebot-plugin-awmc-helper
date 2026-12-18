@@ -6,7 +6,8 @@
   网格（``border_basic..remaster`` 难度框）；lv15 为三列大图（版本横幅 +
   UNKNOWN 占位）；
 - 牌子完成表底图：12 列网格（``border_table_base`` id 框），舞/霸按等级 13
-  分两页且 Re:MASTER 曲用紫 id（``border_table_remaster``）。
+  分两页且 Re:MASTER 曲用紫 id（``border_table_remaster``）；底图与内部
+  强调色按用户主题分套预渲染（PRiSM 程序渐变 / CIRCLE 主题底图自适应高度）。
 
 用户查询时打开底图：定数表叠「Level.」大字（``rating_table_level_text``）、
 完成表叠评级/FC/Sync 印章与统计（``rating_table`` 模块 / ``plate_table_draw``
@@ -37,12 +38,20 @@ from .tools import (
     image_to_bytes,
     draw_cover_cell,
     generate_prism_bg,
+    theme_title_color,
     generate_frosted_card,
 )
 from .assets import assets
 from .nb_chart import version_image
-from .theme_card import draw_credit
-from ...constants import LEVEL_INDEX_EN, chart_display_id
+from .theme_card import theme_bg, draw_credit
+from ...constants import (
+    THEMES,
+    THEME_CIRCLE,
+    DEFAULT_THEME,
+    LEVEL_INDEX_EN,
+    THEME_PRISM_PLUS,
+    chart_display_id,
+)
 from .table_layout import (
     LV15_COLS,
     PLATE_COLS,
@@ -89,10 +98,23 @@ def plate_table_dir() -> Path:
     return assets.static_path() / "mai" / "plate_table"
 
 
-def _credit(im: Image.Image, height: int) -> None:
+def _credit(im: Image.Image, height: int, theme: str = THEME_PRISM_PLUS) -> None:
     draw_credit(
-        ImageDraw.Draw(im), 700, height - 75, credit_text(), color=TITLE_BLUE, size=30
+        ImageDraw.Draw(im),
+        700,
+        height - 75,
+        credit_text(),
+        color=theme_title_color(theme),
+        size=30,
+        stroke=3 if theme == THEME_CIRCLE else 0,
     )
+
+
+def _plate_bg(theme: str, height: int) -> Image.Image:
+    """完成表底图：PRiSM 沿用程序拼装；CIRCLE 按同高度口径适配主题底图。"""
+    if theme == THEME_CIRCLE:
+        return theme_bg(theme, height, width=1400)
+    return generate_prism_bg(height, 400)
 
 
 def _rating_grid(
@@ -246,8 +268,9 @@ def _plate_grid(
     *,
     remaster_entries: Sequence[tuple[Song, SongDifficulty]] | None = None,
     pages: int | None = None,
+    theme: str = DEFAULT_THEME,
 ) -> Image.Image:
-    """NB _draw_plate 布局：牌子完成表底图（12 列，ReM 曲紫 id）。"""
+    """NB _draw_plate 布局：按主题绘制牌子完成表底图（12 列，ReM 曲紫 id）。"""
     # NB 语义：**一格一曲**（四槽完成小标与达成章由叠章层绘制在同一格），
     # 按 Master 槽等级分组（舞/霸的 ReM 曲用 ReM 槽等级），组内定数降序——
     # 分组/排序必须与 plate_table_draw.draw_plate_table 的叠章侧逐条一致
@@ -286,19 +309,17 @@ def _plate_grid(
     )
     height = current_y + 180
 
-    im = generate_frosted_card(
-        generate_prism_bg(height, 400), (50, 444, 1350, current_y)
-    )
+    im = generate_frosted_card(_plate_bg(theme, height), (50, 444, 1350, current_y))
     dr = ImageDraw.Draw(im)
     if pages is not None:
         dr.text(
             (700, height - 140),
             f"Pages {pages + 1}/2",
             font=font(40, FONT_RODIN),
-            fill=TITLE_BLUE,
+            fill=theme_title_color(theme),
             anchor="mm",
         )
-    _credit(im, height)
+    _credit(im, height, theme)
 
     start_y = PLATE_START_Y
     for level, charts in groups.items():
@@ -307,7 +328,7 @@ def _plate_grid(
             (72, start_y + 40),
             level,
             font=font(40, FONT_RODIN),
-            fill=TITLE_BLUE,
+            fill=theme_title_color(theme),
             anchor="lm",
             stroke_width=4,
             stroke_fill=WHITE,
@@ -389,31 +410,65 @@ _PLATE_FP_KV = "plate_fp:"
 不动，指纹需常驻。"""
 
 
-def plate_template_name(version: str, kind: str, page: int, *, jp: bool = False) -> str:
+def plate_template_name(
+    version: str,
+    kind: str,
+    page: int,
+    *,
+    jp: bool = False,
+    theme: str = DEFAULT_THEME,
+) -> str:
     """完成表底图文件名（去扩展名）单源：预渲染存图、查询读图、sidecar
-    留档共用，防三处手拼漂移。CN 裸名，JP 带 ``-jp`` 后缀（分口径）。"""
+    留档共用，防三处手拼漂移。PRiSM 延续历史裸名兼容存量底图；其余主题
+    追加主题后缀，JP 再带 ``-jp`` 后缀（分口径与主题）。"""
     name = (
         f"{version}-{page}"
         if version in _FULL_SET_PLATE_VERSIONS
         else f"{version}{kind}"
     )
+    if theme != THEME_PRISM_PLUS:
+        name = f"{name}-{theme}"
     return f"{name}-jp" if jp else name
 
 
 def plate_template_file(
-    version: str, kind: str, page: int, *, jp: bool = False
+    version: str,
+    kind: str,
+    page: int,
+    *,
+    jp: bool = False,
+    theme: str = DEFAULT_THEME,
 ) -> Path:
     """完成表底图 PNG 路径（:func:`plate_template_name` 加扩展名）。"""
-    return plate_table_dir() / f"{plate_template_name(version, kind, page, jp=jp)}.png"
+    return (
+        plate_table_dir()
+        / f"{plate_template_name(version, kind, page, jp=jp, theme=theme)}.png"
+    )
 
 
-def plate_sidecar_file(version: str, kind: str, page: int, *, jp: bool = False) -> Path:
+def plate_sidecar_file(
+    version: str,
+    kind: str,
+    page: int,
+    *,
+    jp: bool = False,
+    theme: str = DEFAULT_THEME,
+) -> Path:
     """完成表底图的封面缺失留档（JSON sidecar，与底图同名换扩展名）。"""
-    return plate_table_dir() / f"{plate_template_name(version, kind, page, jp=jp)}.json"
+    return (
+        plate_table_dir()
+        / f"{plate_template_name(version, kind, page, jp=jp, theme=theme)}.json"
+    )
 
 
 async def _save_plate_sidecar(
-    version: str, kind: str, page: int, *, jp: bool, missing: list[int]
+    version: str,
+    kind: str,
+    page: int,
+    *,
+    jp: bool,
+    theme: str = DEFAULT_THEME,
+    missing: list[int],
 ) -> None:
     """封面缺失留档：missing 非空写 ``{缺失集, 时间戳}``，空则删旧档。
 
@@ -421,7 +476,7 @@ async def _save_plate_sidecar(
     （官方站抖动）不烙死占位图，封面补齐后自动重渲；快照未提供文件名的
     曲不在 missing（无法在线补，收敛归曲库刷新的指纹失效管）。
     """
-    sidecar = plate_sidecar_file(version, kind, page, jp=jp)
+    sidecar = plate_sidecar_file(version, kind, page, jp=jp, theme=theme)
     if not missing:
         sidecar.unlink(missing_ok=True)
         return
@@ -432,7 +487,13 @@ async def _save_plate_sidecar(
 
 
 async def _plate_sidecar_heal(
-    version: str, kind: str, page: int, *, jp: bool, song_service
+    version: str,
+    kind: str,
+    page: int,
+    *,
+    jp: bool,
+    song_service,
+    theme: str = DEFAULT_THEME,
 ) -> bool:
     """底图存在但生成时有封面缺口：检查缺口状态，需重渲返回 True。
 
@@ -443,7 +504,7 @@ async def _plate_sidecar_heal(
     """
     from . import jp_cover
 
-    sidecar = plate_sidecar_file(version, kind, page, jp=jp)
+    sidecar = plate_sidecar_file(version, kind, page, jp=jp, theme=theme)
     if not sidecar.exists():
         return False
     try:
@@ -462,35 +523,53 @@ async def _plate_sidecar_heal(
     still = await jp_cover.ensure_many(missing)
     if len(still) < len(missing):
         return True
-    await _save_plate_sidecar(version, kind, page, jp=jp, missing=still)
+    await _save_plate_sidecar(version, kind, page, jp=jp, theme=theme, missing=still)
     return False
 
 
 async def _save_plate_fp(
-    version: str, kind: str, page: int, *, jp: bool, fp: str
+    version: str,
+    kind: str,
+    page: int,
+    *,
+    jp: bool,
+    theme: str = DEFAULT_THEME,
+    fp: str,
 ) -> None:
     """底图生成时的牌单指纹落 kv（:data:`_PLATE_FP_KV` + 底图名），查询侧
     据此检测柚子牌单变化。"""
     await store.kv_set(
-        f"{_PLATE_FP_KV}{plate_template_name(version, kind, page, jp=jp)}", fp
+        f"{_PLATE_FP_KV}{plate_template_name(version, kind, page, jp=jp, theme=theme)}",
+        fp,
     )
 
 
 async def _plate_fp_stale(
-    version: str, kind: str, page: int, *, jp: bool, fp: str
+    version: str,
+    kind: str,
+    page: int,
+    *,
+    jp: bool,
+    theme: str = DEFAULT_THEME,
+    fp: str,
 ) -> bool:
     """底图生成时的牌单指纹与当前不一致（柚子牌单变化）→ 重渲。
 
     无指纹记录同样判失效：存量部署升级前生成的底图网格未过筛（含 23 首
     排除曲与未收口 ReM），与过筛后的叠章 entries 必然错位——升级后首个
     查询触发该底图重渲（一次性惰性自愈），重渲即写指纹、此后按比对。"""
-    name = plate_template_name(version, kind, page, jp=jp)
+    name = plate_template_name(version, kind, page, jp=jp, theme=theme)
     saved = await store.kv_get(f"{_PLATE_FP_KV}{name}")
     return saved != fp
 
 
 async def generate_plate_template(
-    version: str, kind: str, song_service, *, jp: bool = False
+    version: str,
+    kind: str,
+    song_service,
+    *,
+    jp: bool = False,
+    theme: str = DEFAULT_THEME,
 ) -> int:
     """NB 布局生成牌子完成表底图；舞/霸生成两页。返回谱面数。
 
@@ -498,6 +577,8 @@ async def generate_plate_template(
     现场生成，预渲染枚举 ``refresh_all_plate_tables`` 仍只做国服牌单）。
     底图名带 ``-jp`` 后缀与 CN 分图：共用牌字（华/爽 等）两口径网格不同，
     同名会让日服查询读到 CN 预渲染网格、叠章错位（2026-10-05 修）。
+    ``theme`` 决定底图装饰与内部强调色；PRiSM 延续裸文件名，CIRCLE 写入
+    主题后缀文件，互不复用。
     CN 口径另过柚子在线牌单：逐牌白名单 + 舞/霸 ReM 槽名单收口，并把
     牌单指纹落 kv（查询侧比对失效即重渲）。
     """
@@ -541,25 +622,39 @@ async def generate_plate_template(
             # 捕获的 flat/pages 不会跨迭代失效
             img = await asyncio.to_thread(
                 lambda flat=flat, pages=pages: _plate_grid(
-                    flat, remaster_entries=remaster, pages=pages
+                    flat,
+                    remaster_entries=remaster,
+                    pages=pages,
+                    theme=theme,
                 )
+            )
+            page_name = plate_template_name(
+                version, kind, pages + 1, jp=jp, theme=theme
             )
             await asyncio.to_thread(
                 img.save,
-                out_dir / f"{plate_template_name(version, kind, pages + 1, jp=jp)}.png",
+                out_dir / f"{page_name}.png",
             )
             await _save_plate_sidecar(
-                version, kind, pages + 1, jp=jp, missing=still_missing
+                version,
+                kind,
+                pages + 1,
+                jp=jp,
+                theme=theme,
+                missing=still_missing,
             )
-            await _save_plate_fp(version, kind, pages + 1, jp=jp, fp=fp)
+            await _save_plate_fp(version, kind, pages + 1, jp=jp, theme=theme, fp=fp)
             total += sum(len(v) for v in group.values())
         return total
-    img = await asyncio.to_thread(_plate_grid, entries)
+    img = await asyncio.to_thread(_plate_grid, entries, theme=theme)
     await asyncio.to_thread(
-        img.save, out_dir / f"{plate_template_name(version, kind, 1, jp=jp)}.png"
+        img.save,
+        out_dir / f"{plate_template_name(version, kind, 1, jp=jp, theme=theme)}.png",
     )
-    await _save_plate_sidecar(version, kind, 1, jp=jp, missing=still_missing)
-    await _save_plate_fp(version, kind, 1, jp=jp, fp=fp)
+    await _save_plate_sidecar(
+        version, kind, 1, jp=jp, theme=theme, missing=still_missing
+    )
+    await _save_plate_fp(version, kind, 1, jp=jp, theme=theme, fp=fp)
     return len(entries)
 
 
@@ -591,27 +686,30 @@ async def refresh_all_rating_tables(song_service) -> tuple[int, list[str]]:
 async def refresh_all_plate_tables(song_service) -> tuple[int, list[str]]:
     """全部版本牌种完成表底图（舞代四牌、霸仅者，均旧作全集双页）。
 
-    返回 (谱面次, 失败项)。
+    按用户可用主题各生成一套，返回 (谱面次, 失败项)。
     """
     from ..plates import plate_kinds_of
     from ...constants import PLATE_CHARS
 
     async with _template_lock:
         total, failed = 0, []
-        for version in PLATE_CHARS:
-            # 舞/霸完成表按 {版本}-{页}.png 输出且 _plate_grid 与牌种无关：
-            # 多牌种只渲染一次，避免同一对 PNG 全量重算 N 遍
-            kinds = (
-                plate_kinds_of(version)[:1]
-                if version in _FULL_SET_PLATE_VERSIONS
-                else plate_kinds_of(version)
-            )
-            for kind in kinds:
-                try:
-                    total += await generate_plate_template(version, kind, song_service)
-                except Exception:
-                    logger.exception(f"完成表底图生成失败：{version}{kind}")
-                    failed.append(f"{version}{kind}")
+        for theme in THEMES:
+            for version in PLATE_CHARS:
+                # 舞/霸完成表按 {版本}-{页}.png 输出且 _plate_grid 与牌种无关：
+                # 多牌种只渲染一次，避免同一对 PNG 全量重算 N 遍
+                kinds = (
+                    plate_kinds_of(version)[:1]
+                    if version in _FULL_SET_PLATE_VERSIONS
+                    else plate_kinds_of(version)
+                )
+                for kind in kinds:
+                    try:
+                        total += await generate_plate_template(
+                            version, kind, song_service, theme=theme
+                        )
+                    except Exception:
+                        logger.exception(f"完成表底图生成失败：{theme}/{version}{kind}")
+                        failed.append(f"{theme}/{version}{kind}")
         return total, failed
 
 
@@ -663,6 +761,7 @@ async def draw_plate_table_with_fallback(
     page: int,
     song_service,
     jp: bool = False,
+    theme: str = DEFAULT_THEME,
     bypass: "tuple[int, ...] | None" = None,
 ) -> bytes | None:
     """牌子完成表渲染；底图缺失时现场生成一次后重试（仍失败返回 None）。
@@ -687,17 +786,26 @@ async def draw_plate_table_with_fallback(
         if jp
         else admission_fingerprint(await cn_plate_ids(version), bypass=bypass)
     )
-    png = draw_plate_table(version, kind, scores, entries, page=page, jp=jp)
+    png = draw_plate_table(
+        version, kind, scores, entries, page=page, jp=jp, theme=theme
+    )
     if png is not None and (
-        await _plate_fp_stale(version, kind, page, jp=jp, fp=fp)
+        await _plate_fp_stale(version, kind, page, jp=jp, theme=theme, fp=fp)
         or await _plate_sidecar_heal(
-            version, kind, page, jp=jp, song_service=song_service
+            version,
+            kind,
+            page,
+            jp=jp,
+            song_service=song_service,
+            theme=theme,
         )
     ):
         png = None  # 指纹失效或缺口已愈：走下方重渲分支
     if png is None:
-        await generate_plate_template(version, kind, song_service, jp=jp)
-        png = draw_plate_table(version, kind, scores, entries, page=page, jp=jp)
+        await generate_plate_template(version, kind, song_service, jp=jp, theme=theme)
+        png = draw_plate_table(
+            version, kind, scores, entries, page=page, jp=jp, theme=theme
+        )
     return png
 
 
