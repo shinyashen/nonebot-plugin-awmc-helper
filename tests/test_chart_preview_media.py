@@ -73,6 +73,44 @@ async def test_filehost_url_uses_official_plugin(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_filehost_real_websocket_host_context(tmp_path):
+    """真实 WebSocket scope 能传入 Host，供 FileHost 生成内网下载 URL。"""
+    from nonebot_plugin_filehost import FileHost, HostContextVarMiddleware
+
+    preview = tmp_path / "preview.mp4"
+    preview.write_bytes(b"video")
+    scope = {
+        "type": "websocket",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "scheme": "ws",
+        "server": ("172.18.0.3", 31000),
+        "client": ("172.18.0.4", 40448),
+        "root_path": "",
+        "path": "/onebot/v11/ws/",
+        "raw_path": b"/onebot/v11/ws/",
+        "query_string": b"",
+        "headers": [(b"host", b"10.77.50.2:31000")],
+        "subprotocols": [],
+        "state": {},
+        "extensions": {},
+    }
+    captured: dict[str, str] = {}
+
+    async def app(_scope, _receive, _send):
+        captured["url"] = await FileHost(preview, suffix=".mp4").to_url()
+
+    async def receive():
+        return {"type": "websocket.disconnect", "code": 1000}
+
+    async def send(_event):
+        pass
+
+    await HostContextVarMiddleware(app)(scope, receive, send)
+    assert captured["url"].startswith("http://10.77.50.2:31000/filehost/")
+
+
+@pytest.mark.asyncio
 async def test_filehost_failure_degrades_cleanly(monkeypatch, tmp_path):
     from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
 

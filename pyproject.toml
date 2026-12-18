@@ -57,6 +57,9 @@ build-backend = "uv_build"
 nonebug = { git = "https://github.com/nonebot/nonebug" }
 # 未发版窗口临时跟随上游 develop；lock 钉具体 commit，PyPI 发布后删除。
 maimai-py = { git = "https://github.com/TrueRou/maimai.py.git", branch = "develop" }
+# PyPI 1.1.1 的 Pydantic v2 scope 校验器与当前版本不兼容；
+# 上游修复 e8d5bd823a 尚未发版，发布后删除此项并恢复 PyPI 来源。
+nonebot-plugin-filehost = { git = "https://github.com/nonebot/plugin-filehost.git", rev = "e8d5bd823a4b82acad34497e5e60012599d26ba3" }
 
 [tool.bumpversion]
 current_version = "0.1.0"
