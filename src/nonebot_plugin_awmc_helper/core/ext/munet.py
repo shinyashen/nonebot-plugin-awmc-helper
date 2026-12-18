@@ -620,6 +620,8 @@ async def run_batch_supplement() -> dict:
             facts.setdefault(normalize_text(entry["title"]), fact)
     live_entries = await ext_otoge.fetch_music_ex()
     for item in live_entries:
+        if item.get("image_url") and item.get("title"):
+            images.setdefault(normalize_text(item["title"]), item["image_url"])
         if (fact := _otoge_fact(item)) and item.get("title"):
             facts.setdefault(normalize_text(item["title"]), fact)
     titles = [e["title"] for e in pr_entries if e["title"] not in canonical_titles]

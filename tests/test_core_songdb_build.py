@@ -956,6 +956,7 @@ async def test_external_source_creates_missing_song(db, tmp_path, monkeypatch):
     await songdb.rebuild(full_payloads())
     state = await songdb.State.load()
     assert 2020 in state.songs
+    assert state.songs[2020].image_url == "7562b43964819ada.png"
     assert state.groups[(2020, "dx")].version == 27000
     assert state.history_of(2020, "dx", 3) == [(27000, 13.5)]
 

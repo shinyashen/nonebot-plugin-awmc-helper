@@ -127,6 +127,24 @@ async def test_batch_supplement_creates_songs_and_aliases(db, monkeypatched_mune
     assert state.groups[(BATCH_ENTRY_ID, "dx")].date == 260917
 
 
+async def test_batch_uses_live_otoge_cover_when_pr_has_none(
+    db, monkeypatched_munet, monkeypatch
+):
+    """otoge main 已合并、PR 无封面时，MuNET 建曲仍继承现役 image_url。"""
+    from nonebot_plugin_awmc_helper.core import songdb
+    from nonebot_plugin_awmc_helper.core.ext import munet, otoge_pr
+
+    async def no_pr() -> list:
+        return []
+
+    monkeypatch.setattr(otoge_pr, "load_open_pr_entries", no_pr)
+    await songdb.rebuild(full_payloads())
+    result = await munet.run_batch_supplement()
+    assert result["entries"] == 1
+    state = await songdb.State.load()
+    assert state.songs[BATCH_ENTRY_ID].image_url == BATCH_COVER
+
+
 async def test_batch_supplement_is_idempotent(db, monkeypatched_munet):
     from nonebot_plugin_awmc_helper.core import songdb
     from nonebot_plugin_awmc_helper.core.ext import munet
