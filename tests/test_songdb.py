@@ -81,25 +81,33 @@ async def test_refresh_songs_success(app: App, monkeypatch):
         Adapter as OnebotV11Adapter,
     )
 
-    from nonebot_plugin_awmc_helper.core import songs as songs_mod
     from nonebot_plugin_awmc_helper.plugins import songdb as plugin
 
     monkeypatch.setattr(nonebot.get_driver().config, "superusers", {"12345678"})
 
-    async def fake_full_refresh() -> dict:
+    async def fake_refresh_all_games() -> dict:
         return {
-            "songs": 1699,
-            "groups": 1650,
-            "charts": 5000,
-            "level_points": 9000,
-            "removed": 0,
-            "warnings": ["otoge-db 未收录 3 首", "另一条"],
-            "cn_current_version": 260901,
-            "extra": {"changed": False},
-            "saltmeta_fill": {"matched_songs": 2},
+            "maimai": {
+                "songs": 1699,
+                "groups": 1650,
+                "charts": 5000,
+                "level_points": 9000,
+                "removed": 0,
+                "warnings": ["otoge-db 未收录 3 首", "另一条"],
+                "cn_current_version": 260901,
+                "extra": {"changed": False},
+                "saltmeta_fill": {"matched_songs": 2},
+            },
+            "chunithm": {
+                "status": "ok",
+                "songs": 1728,
+                "charts": 7096,
+                "we_charts": 65,
+                "jp_available": True,
+            },
         }
 
-    monkeypatch.setattr(songs_mod, "full_refresh", fake_full_refresh)
+    monkeypatch.setattr(plugin, "refresh_all_games", fake_refresh_all_games)
 
     event = fake_private_message_event_v11(message="刷新歌曲库", user_id=12345678)
     async with app.test_matcher(plugin.refresh_songs) as ctx:
@@ -107,7 +115,9 @@ async def test_refresh_songs_success(app: App, monkeypatch):
         ctx.receive_event(bot, event)
         ctx.should_call_send(
             event,
-            Message([MessageSegment.text("正在刷新歌曲库（四源重建，预计几分钟）……")]),
+            Message(
+                [MessageSegment.text("正在刷新歌曲库（舞萌+中二规范表，预计几分钟）……")]
+            ),
             result=None,
             bot=bot,
         )
@@ -116,9 +126,12 @@ async def test_refresh_songs_success(app: App, monkeypatch):
             Message(
                 [
                     MessageSegment.text(
-                        "歌曲库刷新完成：1699 曲 / 1650 谱面组 / 5000 谱面，"
-                        "删除 0 曲，国服当前版本 260901（告警 2 条，详见日志）"
-                        "，SaltMeta 回填 2 首"
+                        "歌曲库刷新完成：\n"
+                        "舞萌：1699 曲 / 1650 谱面组 / 5000 谱面，"
+                        "删除 0 曲，国服当前版本 260901"
+                        "（告警 2 条，详见日志），SaltMeta 回填 2 首\n"
+                        "中二：1728 曲 / 7096 谱面"
+                        "（WE 65 归原曲，JP 侧在场）"
                     )
                 ]
             ),
@@ -141,15 +154,17 @@ async def test_refresh_songs_failure(app: App, monkeypatch):
         Adapter as OnebotV11Adapter,
     )
 
-    from nonebot_plugin_awmc_helper.core import songs as songs_mod
     from nonebot_plugin_awmc_helper.plugins import songdb as plugin
 
     monkeypatch.setattr(nonebot.get_driver().config, "superusers", {"12345678"})
 
-    async def fake_full_refresh() -> dict:
-        return {}
+    async def fake_refresh_all_games() -> dict:
+        return {
+            "maimai": {},
+            "chunithm": {"status": "cn_unavailable"},
+        }
 
-    monkeypatch.setattr(songs_mod, "full_refresh", fake_full_refresh)
+    monkeypatch.setattr(plugin, "refresh_all_games", fake_refresh_all_games)
 
     event = fake_private_message_event_v11(message="刷新歌曲库", user_id=12345678)
     async with app.test_matcher(plugin.refresh_songs) as ctx:
@@ -157,7 +172,9 @@ async def test_refresh_songs_failure(app: App, monkeypatch):
         ctx.receive_event(bot, event)
         ctx.should_call_send(
             event,
-            Message([MessageSegment.text("正在刷新歌曲库（四源重建，预计几分钟）……")]),
+            Message(
+                [MessageSegment.text("正在刷新歌曲库（舞萌+中二规范表，预计几分钟）……")]
+            ),
             result=None,
             bot=bot,
         )

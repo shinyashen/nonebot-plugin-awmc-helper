@@ -3,8 +3,8 @@
 - `重载补充数据`：立即重读全部外部补充源并按模式合并
   （song-db-design.md §7.5-C）；
   MuNET 别名全量走查在此后台启动（force 跳过间隔检查，互斥锁防并发）。
-- `刷新歌曲库`：手动执行全量管线（四源重建 → MuNET 批次补充 → 底图 →
-  运行时刷新）。
+- `刷新歌曲库`：手动刷新舞萌与中二两套规范表；舞萌继续执行四源重建、
+  MuNET 批次补充、底图与运行时刷新，中二执行自己的 CN+JP 融合刷新。
 """
 
 import asyncio
@@ -13,9 +13,10 @@ from nonebot import logger, on_command
 from nonebot.plugin import PluginMetadata
 from nonebot.permission import SUPERUSER
 
-from ...core import songs, songdb
+from ...core import songdb
 from ...core.help import CommandSpec, help_registry
 from ...core.utils import handle_errors, run_with_progress
+from ...core.library_refresh import refresh_all_games
 
 __plugin_meta__ = PluginMetadata(
     name="awmc.songdb",
@@ -90,31 +91,57 @@ refresh_songs = on_command("刷新歌曲库", permission=SUPERUSER, block=True)
 @handle_errors("刷新歌曲库失败")
 async def _():
     async def heavy() -> str:
-        result = await songs.full_refresh()
-        if not result:
+        results = await refresh_all_games()
+        mai = results.get("maimai") or {}
+        chu = results.get("chunithm") or {}
+        if not mai and chu.get("status") != "ok":
             return " 刷新失败（详见服务端日志），曲库运行时未受影响。"
-        warn_n = len(result.get("warnings") or [])
-        warn_msg = f"（告警 {warn_n} 条，详见日志）" if warn_n else ""
-        mu = result.get("munet_batch") or {}
-        mu_msg = (
-            f"，MuNET 批次补充 {mu['entries']} 首"
-            if mu.get("status") == "batch"
-            else ""
-        )
-        salt = result.get("saltmeta_fill") or {}
-        salt_msg = (
-            f"，SaltMeta 回填 {salt['matched_songs']} 首"
-            if salt.get("matched_songs")
-            else ""
-        )
-        return (
-            f" 歌曲库刷新完成：{result['songs']} 曲 / {result['groups']} 谱面组 / "
-            f"{result['charts']} 谱面，删除 {result.get('removed', 0)} 曲，"
-            f"国服当前版本 {result.get('cn_current_version', '?')}"
-            f"{warn_msg}{mu_msg}{salt_msg}"
-        )
 
-    await run_with_progress(" 正在刷新歌曲库（四源重建，预计几分钟）……", heavy)
+        if mai:
+            warn_n = len(mai.get("warnings") or [])
+            warn_msg = f"（告警 {warn_n} 条，详见日志）" if warn_n else ""
+            mu = mai.get("munet_batch") or {}
+            mu_msg = (
+                f"，MuNET 批次补充 {mu['entries']} 首"
+                if mu.get("status") == "batch"
+                else ""
+            )
+            salt = mai.get("saltmeta_fill") or {}
+            salt_msg = (
+                f"，SaltMeta 回填 {salt['matched_songs']} 首"
+                if salt.get("matched_songs")
+                else ""
+            )
+            mai_text = (
+                f"舞萌：{mai['songs']} 曲 / {mai['groups']} 谱面组 / "
+                f"{mai['charts']} 谱面，删除 {mai.get('removed', 0)} 曲，"
+                f"国服当前版本 {mai.get('cn_current_version', '?')}"
+                f"{warn_msg}{mu_msg}{salt_msg}"
+            )
+        else:
+            mai_text = "舞萌：刷新失败（详见服务端日志）"
+
+        if chu.get("status") == "ok":
+            jp = "在场" if chu.get("jp_available") else "缺档（保留旧值）"
+            chu_text = (
+                f"中二：{chu['songs']} 曲 / {chu['charts']} 谱面"
+                f"（WE {chu['we_charts']} 归原曲，JP 侧{jp}）"
+            )
+        else:
+            reason = {
+                "cn_unavailable": "落雪 CN 源不可用",
+                "empty": "融合产物为空",
+            }.get(chu.get("status"), "刷新失败")
+            chu_text = f"中二：{reason}"
+
+        title = (
+            "歌曲库刷新完成"
+            if mai and chu.get("status") == "ok"
+            else "歌曲库刷新部分完成"
+        )
+        return f" {title}：\n{mai_text}\n{chu_text}"
+
+    await run_with_progress(" 正在刷新歌曲库（舞萌+中二规范表，预计几分钟）……", heavy)
 
 
 # ---------------------------------------------------------------- 帮助声明
@@ -138,8 +165,10 @@ help_registry.declare(
             hidden=True,
             brief="手动执行曲库全量重建管线",
             detail=(
-                "手动执行曲库全量重建管线；日常无需手动：每日 4:05 自动全量，"
-                "国服更新按 AWMC_CN_POLL_MINUTES 轮询自动触发。"
+                "手动刷新舞萌与中二两套规范表；舞萌四源/中二 CN+JP 管线各按"
+                "自身容错执行，一侧失败不影响另一侧。日常无需手动：舞萌每日 "
+                "4:05 自动全量，中二每日 4:35 自动刷新，国服更新按 "
+                "AWMC_CN_POLL_MINUTES 轮询自动触发。"
             ),
         ),
     ],

@@ -11,6 +11,8 @@
   ``songdb.CURRENT_FINGERPRINT``），供运行时视图失效判定；
 - **调度**：每日 4:35 独立任务（错开舞萌 4:05 全量管线；中二源挂不阻塞
   舞萌管线——独立 scheduler job + 全链 try，D14 独立容错）；
+- **旧库自愈**：规范表非空但所有谱面 ``chart_link`` 为空时，视为升级前库
+  尚未回填图片链接，启动后后台执行一次 `refresh`；
 - **收藏品列表**（trophy/character/plate/icon）：客户端能力就绪
   （:meth:`ChunithmLxnsClient.trophy_list` 等），运行时入库与消费归 C5
   称号族，C0 不落库。
@@ -470,6 +472,14 @@ async def is_empty() -> bool:
     return not song_rows
 
 
+async def _needs_chart_link_backfill() -> bool:
+    """旧库升级自愈判据：有谱面，但整份 ``chart_link`` 列仍为空。"""
+    song_rows, chart_rows = await store.load_chu_catalog()
+    return bool(song_rows and chart_rows) and all(
+        row.chart_link is None for row in chart_rows
+    )
+
+
 async def chu_songs() -> list[ChuSong]:
     """CN 运行时视图（C1 查歌族消费）：库读物化落雪口径 ``ChuSong`` 列表。"""
     song_rows, chart_rows = await store.load_chu_catalog()
@@ -505,9 +515,12 @@ async def _startup() -> None:
     if not plugin_config.awmc_startup_tasks:
         logger.debug("awmc_startup_tasks=false，跳过 chunithm 冷启动（测试环境）")
         return
+    global _load_task
     if await is_empty():
-        global _load_task
         logger.info("chunithm 规范表为空，执行冷启动全量刷新（后台）……")
+        _load_task = asyncio.get_running_loop().create_task(_cold_start())
+    elif await _needs_chart_link_backfill():
+        logger.info("chunithm 规范表缺少 chart_link，执行旧库回填刷新（后台）……")
         _load_task = asyncio.get_running_loop().create_task(_cold_start())
 
 

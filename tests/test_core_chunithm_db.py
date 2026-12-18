@@ -112,6 +112,31 @@ async def test_refresh_full_pipeline(db):
     assert locked_row.locked  # 落雪 locked 透传
 
 
+@pytest.mark.asyncio
+async def test_chart_link_backfill_detection(db):
+    """升级后的旧库只要整列 chart_link 为空，就触发后台回填。"""
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core import store, chunithm_db
+
+    song_rows, chart_rows = chunithm_db._catalog_to_rows(
+        chu_fixtures.make_chu_catalog()
+    )
+    for row in chart_rows:
+        row.chart_link = None
+    await store.replace_chu_catalog(song_rows, chart_rows)
+    assert await chunithm_db._needs_chart_link_backfill()
+
+    song_rows, chart_rows = chunithm_db._catalog_to_rows(
+        chu_fixtures.make_chu_catalog()
+    )
+    for row in chart_rows:
+        row.chart_link = None
+    chart_rows[0].chart_link = "01/01046mst"
+    await store.replace_chu_catalog(song_rows, chart_rows)
+    assert not await chunithm_db._needs_chart_link_backfill()
+
+
 @respx.mock
 @pytest.mark.asyncio
 async def test_refresh_lxns_failure_keeps_snapshot(db):
