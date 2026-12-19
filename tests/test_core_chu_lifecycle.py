@@ -42,13 +42,14 @@ def test_lifecycle_head_tail_and_hud_snapshots():
     lifecycle = _lifecycle(
         "bpm 0 120",
         "tap 384 0-3",
-        "hold 768..960 4-7",
+        "hold 768..1344 4-7",
         "  air up",
     )
     assert len(lifecycle.timed) == 2
     assert lifecycle.timed[0].head_ms == pytest.approx(2000)
     assert lifecycle.timed[1].head_ms == pytest.approx(4000)
     assert len(lifecycle.judgments) >= 3
+    assert any(item.phase == 1 for item in lifecycle.judgments)
     before = lifecycle.snapshot(0)
     at_tap = lifecycle.snapshot(240)
     assert before.hud.judged == 0

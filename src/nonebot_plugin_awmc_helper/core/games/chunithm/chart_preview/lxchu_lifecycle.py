@@ -12,6 +12,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 
 from .lxchu_events import (
+    RESOLUTION,
     LxchuAir,
     LxchuNote,
     LxchuScore,
@@ -198,13 +199,21 @@ class LxchuLifecycle:
                             1 if segment_index < len(note.segments) - 1 else 2,
                         )
                     )
-                if not note.segments:
-                    result.append(
-                        self._judgment(
-                            self.score.timeline.ms_at_tick(note.end_tick),
+                    result.extend(
+                        self._tick_judgments(
+                            segment.start_tick,
+                            segment.end_tick,
                             timed.index,
                             LxchuJudgeComponent.NOTE,
-                            2,
+                        )
+                    )
+                if not note.segments:
+                    result.extend(
+                        self._tick_judgments(
+                            note.start_tick,
+                            note.end_tick,
+                            timed.index,
+                            LxchuJudgeComponent.NOTE,
                         )
                     )
             for attachment in note.attachments:
@@ -227,21 +236,57 @@ class LxchuLifecycle:
             ]
         if isinstance(attachment, LxchuAirHold):
             return [
+                *self._tick_judgments(
+                    attachment.start_tick,
+                    attachment.end_tick,
+                    timed.index,
+                    LxchuJudgeComponent.AIR_HOLD,
+                ),
                 self._judgment(
                     self.score.timeline.ms_at_tick(attachment.end_tick),
                     timed.index,
                     LxchuJudgeComponent.AIR_HOLD,
                     2,
-                )
+                ),
             ]
+        result: list[LxchuJudgment] = []
+        for index, segment in enumerate(attachment.segments):
+            result.extend(
+                self._tick_judgments(
+                    segment.start_tick,
+                    segment.end_tick,
+                    timed.index,
+                    LxchuJudgeComponent.AIR_SLIDE,
+                )
+            )
+            result.append(
+                self._judgment(
+                    self.score.timeline.ms_at_tick(segment.end_tick),
+                    timed.index,
+                    LxchuJudgeComponent.AIR_SLIDE,
+                    2 if index == len(attachment.segments) - 1 else 1,
+                )
+            )
+        return result
+
+    def _tick_judgments(
+        self,
+        start_tick: int,
+        end_tick: int,
+        note_index: int,
+        component: LxchuJudgeComponent,
+    ) -> list[LxchuJudgment]:
+        """生成长条在 384-tick 间隔上的中间判定。"""
+        if end_tick <= start_tick:
+            return []
         return [
             self._judgment(
-                self.score.timeline.ms_at_tick(segment.end_tick),
-                timed.index,
-                LxchuJudgeComponent.AIR_SLIDE,
-                2 if index == len(attachment.segments) - 1 else 1,
+                self.score.timeline.ms_at_tick(tick),
+                note_index,
+                component,
+                1,
             )
-            for index, segment in enumerate(attachment.segments)
+            for tick in range(start_tick + RESOLUTION, end_tick, RESOLUTION)
         ]
 
     def _judgment_step(self, time_ms: float, component: LxchuJudgeComponent) -> int:
