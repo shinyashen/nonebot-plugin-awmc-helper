@@ -48,6 +48,102 @@ def test_parse_static_chart_query():
         parse_static_chart_query("紫+  ")
 
 
+def test_parse_lxchu_header_and_body():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        parse_lxchu,
+        parse_lxchu_header,
+    )
+
+    text = """\
+&format=lxchu/1.13
+&id=2862
+&title=スパイダーダンス
+&artist=Toby Fox「UNDERTALE」
+&stage=11
+&lv_0=2
+&chart_0=
+bpm 0 115
+&lv_3=15
+&base_3=15.0
+&chart_3=
+bpm 0 115
+beat 0 4/4
+tap 384 8-15 ex up
+hold 768..960 0-7
+  air up
+"""
+    header = parse_lxchu_header(text)
+    assert header.format_version == "1.13"
+    assert header.song_id == 2862
+    assert header.title == "スパイダーダンス"
+    assert header.stage == 11
+    assert [chart.difficulty for chart in header.charts] == [
+        ChuDifficulty.BASIC,
+        ChuDifficulty.MASTER,
+    ]
+    assert header.charts[1].display_name == "MASTER 15"
+
+    document = parse_lxchu(text, ChuDifficulty.MASTER)
+    assert document.difficulty is ChuDifficulty.MASTER
+    assert [line.name for line in document.lines] == [
+        "bpm",
+        "beat",
+        "tap",
+        "hold",
+        "air",
+    ]
+    assert document.lines[-1].indent == 2
+
+
+def test_parse_lxchu_accepts_we_header_without_level():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuChartInfo,
+        parse_lxchu_header,
+    )
+
+    header = parse_lxchu_header(
+        """\
+&format=lxchu/1
+&id=8000
+&we_origin=1086
+&we_kanji=止
+&we_star=3
+&chart_5=
+bpm 0 150
+"""
+    )
+    assert header.value("we_origin") == "1086"
+    assert header.value("we_star") == "3"
+    assert header.charts == (
+        LxchuChartInfo(
+            difficulty=ChuDifficulty.WORLDS_END,
+            level="止",
+            display_name="WORLD'S END 止",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("", "为空"),
+        ("&format=lxchu/2\n", "首行"),
+        ("&format=lxchu/1\n&chart_3=x\n", "下一行"),
+        ("&format=lxchu/1\n&chart_3=\n&chart_3=\n", "重复"),
+    ],
+)
+def test_parse_lxchu_rejects_invalid_headers(text, message):
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuFormatError,
+        parse_lxchu_header,
+    )
+
+    with pytest.raises(LxchuFormatError, match=message):
+        parse_lxchu_header(text)
+
+
 @pytest.mark.asyncio
 async def test_preview_candidates_and_we_lookup(tmp_path):
     from nonebot_plugin_awmc_helper.core import store
