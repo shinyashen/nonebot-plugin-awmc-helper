@@ -84,7 +84,7 @@ class LxchuLine:
     @property
     def name(self) -> str:
         """首个 token。"""
-        return self.words[0]
+        return self.words[0] if self.words else ""
 
 
 @dataclass(frozen=True, slots=True)
