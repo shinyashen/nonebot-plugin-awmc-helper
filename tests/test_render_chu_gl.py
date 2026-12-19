@@ -39,6 +39,61 @@ def test_play_camera_and_note_projection_math_are_stable():
     assert depth_at(2086.9565, 2000.0) == pytest.approx(-115.087, abs=0.01)
 
 
+def test_ex_note_variants_distinguish_first_and_repeated_position():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
+        _note_model_flags,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_events import (  # noqa: E501
+        LxchuNote,
+        LxchuObjectKind,
+    )
+
+    notes = (
+        LxchuNote(LxchuObjectKind.TAP, 384, 384, 4, 2, ex_effect="up"),
+        LxchuNote(LxchuObjectKind.TAP, 384, 384, 4, 2, ex_effect="down"),
+        LxchuNote(LxchuObjectKind.TAP, 768, 768, 4, 2),
+    )
+    variant, alternate = _note_model_flags(notes)
+    assert variant == (True, True, False)
+    assert alternate == (False, True, False)
+
+
+def test_hud_bitmap_font_uses_sorted_codepoint_lookup():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud import (
+        _HudFont,
+    )
+
+    empty = np.zeros(1, dtype="i2")
+    font = _HudFont(
+        pixel_size=24,
+        ascent=21,
+        descent=3,
+        pages=((2048, 2048),),
+        codepoints=np.array([0x20, 0x30, 0x30FF], dtype="u4"),
+        origin_x=empty,
+        origin_y=empty,
+        advance=empty,
+        source_x=empty,
+        source_y=empty,
+        source_w=empty,
+        source_h=empty,
+        page=np.zeros(3, dtype="u1"),
+    )
+    assert font.glyph_index(0x30) == 1
+    assert font.glyph_index(0x30FF) == 2
+    assert font.glyph_index(0x31) == -1
+
+
+def test_field_default_palette_matches_no_stage_page():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
+        _NO_STAGE_BARLINE_COLOR,
+        _NO_STAGE_DIVIDER_COLOR,
+    )
+
+    assert _NO_STAGE_DIVIDER_COLOR == 5
+    assert _NO_STAGE_BARLINE_COLOR == 0
+
+
 def test_compact_note_mesh_infers_rgba8_colour_and_u16_indices():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
         read_pack,

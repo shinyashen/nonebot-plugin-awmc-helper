@@ -41,6 +41,31 @@ class _Material:
     blend: int
 
 
+@dataclass(frozen=True, slots=True)
+class _HudFont:
+    """HUD pack 的位图字体列；每 glyph 固定占 19 字节。"""
+
+    pixel_size: int
+    ascent: int
+    descent: int
+    pages: tuple[tuple[int, int], ...]
+    codepoints: np.ndarray
+    origin_x: np.ndarray
+    origin_y: np.ndarray
+    advance: np.ndarray
+    source_x: np.ndarray
+    source_y: np.ndarray
+    source_w: np.ndarray
+    source_h: np.ndarray
+    page: np.ndarray
+
+    def glyph_index(self, codepoint: int) -> int:
+        index = int(np.searchsorted(self.codepoints, codepoint))
+        if index < len(self.codepoints) and int(self.codepoints[index]) == codepoint:
+            return index
+        return -1
+
+
 def _primitive_columns(count: int) -> Mapping[str, tuple[int, int]]:
     positions = (0, count * 18 * 4)
     uvs = (positions[1], positions[1] + count * 12 * 4)
@@ -117,6 +142,7 @@ class HudOverlay:
         self._textures = self._decode_textures(jacket)
         self._materials = self._decode_materials()
         self._primitive = self._decode_primitives()
+        self._fonts = self._decode_fonts()
         self._font_path = font_path
         self._base = self._build_base()
 
@@ -190,6 +216,76 @@ class HudOverlay:
                 raise ValueError(f"HUD {name} 列大小不合法")
             arrays[name] = np.frombuffer(data[start:end], dtype=dtype).reshape(shape)
         return arrays
+
+    def _decode_fonts(self) -> tuple[_HudFont, ...]:
+        raw = self._meta.get("fonts")
+        if not isinstance(raw, list):
+            return ()
+        fonts: list[_HudFont] = []
+        for item in raw:
+            if not isinstance(item, Mapping):
+                continue
+            count = item.get("count")
+            offset = item.get("offset")
+            pixel_size = item.get("pixelSize")
+            ascent = item.get("ascent")
+            descent = item.get("descent")
+            pages = item.get("pages")
+            if (
+                type(count) is not int
+                or type(offset) is not int
+                or type(pixel_size) is not int
+                or type(ascent) is not int
+                or type(descent) is not int
+                or not isinstance(pages, list)
+            ):
+                continue
+            columns: list[np.ndarray] = []
+            column_sizes = (4, 2, 2, 2, 2, 2, 2, 2, 1)
+            cursor = offset
+            for size in column_sizes:
+                end = cursor + size * count
+                if end > len(self._scene):
+                    raise ValueError("HUD 字体列越界")
+                dtype = {
+                    4: "<u4",
+                    2: "<i2",
+                    1: "u1",
+                }[size]
+                columns.append(np.frombuffer(self._scene[cursor:end], dtype=dtype))
+                cursor = end
+            source_columns = columns[4:]
+            # sx/sy/sw/sh 是无符号 16 位；origin/advance 是有符号 16 位。
+            columns[4] = source_columns[0].view("<u2")
+            columns[5] = source_columns[1].view("<u2")
+            columns[6] = source_columns[2].view("<u2")
+            columns[7] = source_columns[3].view("<u2")
+            page_sizes: list[tuple[int, int]] = []
+            for page in pages:
+                if not isinstance(page, Mapping):
+                    continue
+                width = page.get("width")
+                height = page.get("height")
+                if type(width) is int and type(height) is int:
+                    page_sizes.append((width, height))
+            fonts.append(
+                _HudFont(
+                    pixel_size=pixel_size,
+                    ascent=ascent,
+                    descent=descent,
+                    pages=tuple(page_sizes),
+                    codepoints=columns[0],
+                    origin_x=columns[1],
+                    origin_y=columns[2],
+                    advance=columns[3],
+                    source_x=columns[4],
+                    source_y=columns[5],
+                    source_w=columns[6],
+                    source_h=columns[7],
+                    page=columns[8],
+                )
+            )
+        return tuple(fonts)
 
     def _selected_primitives(self) -> list[int]:
         slots = self._meta.get("slots")
@@ -293,8 +389,6 @@ class HudOverlay:
         result = self._base.copy()
         layer = Image.new("RGBA", result.size)
         draw = ImageDraw.Draw(layer)
-        title_font = self._font(24)
-        artist_font = self._font(14)
         slots = self._meta.get("slots")
         if isinstance(slots, list):
             counts = counts or (0, 0, 0, 0)
@@ -308,23 +402,26 @@ class HudOverlay:
                 "miss": counts[3],
             }
             for slot in slots:
-                if not isinstance(slot, Mapping) or slot.get("type") != "number":
+                if not isinstance(slot, Mapping):
                     continue
-                name = slot.get("value")
-                if isinstance(name, str) and name in values:
-                    self._draw_number(result, slot, values[name])
-        draw.text(
-            (1502, 125),
-            self.chart.title,
-            font=title_font,
-            fill=(40, 50, 50, 255),
-        )
-        draw.text(
-            (1502, 153),
-            self.chart.artist,
-            font=artist_font,
-            fill=(70, 72, 68, 255),
-        )
+                kind = slot.get("type")
+                if kind == "number":
+                    name = slot.get("value")
+                    if isinstance(name, str) and name in values:
+                        self._draw_number(result, slot, values[name])
+                elif kind == "text":
+                    name = slot.get("value")
+                    text = (
+                        {
+                            "title": self.chart.title,
+                            "artist": self.chart.artist,
+                            "worldsEndTag": "",
+                        }.get(name)
+                        if isinstance(name, str)
+                        else None
+                    )
+                    if text is not None:
+                        self._draw_text(result, slot, text)
         # 页面未绑定玩家时使用固定游客卡；盖住 HUD pack 中不可解析的头像占位。
         draw.rounded_rectangle((226, 70, 458, 146), radius=3, fill=(250, 250, 250, 255))
         draw.text(
@@ -353,6 +450,187 @@ class HudOverlay:
                 Image.Resampling.LANCZOS,
             )
         return result
+
+    def _draw_text(
+        self,
+        target: Image.Image,
+        slot: Mapping[str, Any],
+        text: str,
+    ) -> None:
+        """按 HUD pack 的位图字体和 registered cast 规则排版一行文字。"""
+        font_index = slot.get("font")
+        profile = slot.get("profile")
+        matrix = slot.get("matrix")
+        materials = slot.get("materials")
+        if (
+            type(font_index) is not int
+            or font_index < 0
+            or font_index >= len(self._fonts)
+            or not isinstance(profile, Mapping)
+            or not isinstance(matrix, list)
+            or len(matrix) != 12
+            or not isinstance(materials, list)
+        ):
+            return
+        font = self._fonts[font_index]
+        source: list[int] = []
+        for char in text:
+            codepoint = ord(char)
+            glyph = font.glyph_index(codepoint) if codepoint <= 0xFFFF else -1
+            if glyph < 0:
+                self._draw_unregistered_text(target, slot, text)
+                return
+            source.append(glyph)
+        scale_x = np.float32(float(profile.get("scaleX", 1.0)))
+        scale_y = np.float32(float(profile.get("scaleY", 1.0)))
+        width = float(profile.get("width", 0.0))
+        height_limit = float(profile.get("height", 0.0))
+        flags = int(profile.get("flags", 0))
+        no_page = 0xFF
+
+        def edge(index: int) -> int:
+            if int(font.page[index]) == no_page:
+                return 0
+            return int(font.origin_x[index]) + int(font.source_w[index])
+
+        advance = np.float32(0.0)
+        measured = np.float32(0.0)
+        for index in source:
+            measured = np.float32(advance + np.float32(edge(index) * scale_x))
+            advance = np.float32(advance + np.float32(font.advance[index] * scale_x))
+        registered = bool(slot.get("registered"))
+        if measured > width and not registered:
+            if flags & 1:
+                self._draw_unregistered_text(target, slot, text)
+                return
+            scale_x = np.float32(
+                np.float32(scale_x * np.float32(width)) / measured * np.float32(0.999)
+            )
+        height = np.float32(font.pixel_size * scale_y)
+        if height > height_limit:
+            self._draw_unregistered_text(target, slot, text)
+            return
+        horizontal = (flags & 12) >> 2
+        right = np.float32(0.0)
+        advance = np.float32(0.0)
+        for index in source:
+            right = np.float32(advance + np.float32(edge(index) * scale_x))
+            advance = np.float32(advance + np.float32(font.advance[index] * scale_x))
+        x = np.float32(0.0)
+        if horizontal == 1:
+            x = np.float32(int(np.float32((width - right) * 0.5)))
+        elif horizontal == 2:
+            x = np.float32(width - right)
+        vertical = (flags & 48) >> 4
+        baseline = np.float32(0.0)
+        if vertical == 1:
+            baseline = np.float32(int(np.float32((height_limit - height) * 0.5)))
+        elif vertical == 2:
+            baseline = np.float32(height_limit - height)
+        pivot_x = np.float32(float(profile.get("pivotX", 0.0)))
+        pivot_y = np.float32(float(profile.get("pivotY", 0.0)))
+        colors = (
+            slot.get("multiply", [[255, 255, 255, 255]] * HUD_VERTICES),
+            slot.get("add", [[0, 0, 0, 255]] * HUD_VERTICES),
+        )
+        if not registered and isinstance(slot.get("fallback"), Mapping):
+            fallback = slot["fallback"]
+            colors = (
+                fallback.get("multiply", colors[0]),
+                fallback.get("add", colors[1]),
+            )
+        multiply = np.asarray(colors[0], dtype="f4")
+        add = np.asarray(colors[1], dtype="f4")
+
+        for index in source:
+            page = int(font.page[index])
+            if page != no_page and page < len(font.pages):
+                atlas_width, atlas_height = font.pages[page]
+                origin_x = np.float32(float(font.origin_x[index]))
+                origin_y = np.float32(float(font.origin_y[index]))
+                source_x = np.float32(float(font.source_x[index]))
+                source_y = np.float32(float(font.source_y[index]))
+                source_w = np.float32(float(font.source_w[index]))
+                source_h = np.float32(float(font.source_h[index]))
+                left = np.float32(x + np.float32((origin_x - 1) * scale_x) - pivot_x)
+                glyph_top = np.float32(
+                    height
+                    + np.float32((-origin_y - np.float32(font.descent) + 2) * scale_y)
+                )
+                top = np.float32(glyph_top + np.float32(baseline - pivot_y))
+                right_edge = np.float32(
+                    np.float32((source_w + 2) * scale_x)
+                    + np.float32(x + np.float32((origin_x - 1) * scale_x))
+                    - pivot_x
+                )
+                bottom = np.float32(
+                    np.float32((source_h + 2) * scale_y)
+                    + glyph_top
+                    + np.float32(baseline - pivot_y)
+                )
+                inv_w = np.float32(1.0 / atlas_width)
+                inv_h = np.float32(1.0 / atlas_height)
+                uv_bias = np.float32(0.00001)
+                u0 = np.float32(np.float32((source_x - 1) * inv_w) + uv_bias)
+                v0 = np.float32(np.float32((source_y - 1) * inv_h) + uv_bias)
+                u1 = np.float32(np.float32((source_x + source_w + 1) * inv_w) + uv_bias)
+                v1 = np.float32(np.float32((source_y + source_h + 1) * inv_h) + uv_bias)
+                local = np.array(
+                    [
+                        [right_edge, top, 0.0],
+                        [left, top, 0.0],
+                        [left, bottom, 0.0],
+                        [right_edge, bottom, 0.0],
+                    ],
+                    dtype="f4",
+                )
+                transformed = _transform_hud_vertices(matrix, local)
+                quad_uvs = np.array(
+                    [[u1, v0], [u0, v0], [u0, v1], [u1, v1]],
+                    dtype="f4",
+                )
+                quad = np.asarray(_QUAD)
+                positions = transformed[quad]
+                quad_uvs = quad_uvs[quad]
+                triangle_colors = multiply[quad]
+                triangle_adds = add[quad]
+                material = materials[page]
+                if type(material) is int:
+                    for first in (0, 3):
+                        _draw_hud_triangle(
+                            target,
+                            positions[first : first + 3, :2],
+                            quad_uvs[first : first + 3],
+                            triangle_colors[first : first + 3],
+                            triangle_adds[first : first + 3],
+                            material,
+                            self._materials,
+                            self._textures,
+                        )
+            x = np.float32(x + np.float32(font.advance[index] * scale_x))
+
+    def _draw_unregistered_text(
+        self,
+        target: Image.Image,
+        slot: Mapping[str, Any],
+        text: str,
+    ) -> None:
+        """字体缺字或布局越界时保留可读回退，不影响其他 HUD 图元。"""
+        matrix = slot.get("matrix")
+        profile = slot.get("profile")
+        if (
+            not isinstance(matrix, list)
+            or len(matrix) != 12
+            or not isinstance(profile, Mapping)
+        ):
+            return
+        draw = ImageDraw.Draw(target)
+        draw.text(
+            (float(matrix[3]), float(matrix[7]) - float(profile.get("pivotY", 0))),
+            text,
+            font=self._cjk_font(max(8, round(float(profile.get("scaleY", 1)) * 16))),
+            fill=(40, 50, 50, 255),
+        )
 
     def _draw_number(
         self,
@@ -476,6 +754,28 @@ class HudOverlay:
                     self._textures,
                 )
             x += width + spacing
+
+
+def _transform_hud_vertices(
+    matrix: list[Any],
+    local: np.ndarray,
+) -> np.ndarray:
+    """Apply a pack 3×4 cast matrix with float32 rounding at each reference operand."""
+    transformed = np.empty_like(local, dtype="f4")
+    for vertex, (x, y, z) in enumerate(local):
+        for row in range(3):
+            offset = row * 4
+            transformed[vertex, row] = np.float32(
+                np.float32(
+                    np.float32(
+                        np.float32(y * np.float32(matrix[offset + 1]))
+                        + np.float32(x * np.float32(matrix[offset]))
+                    )
+                    + np.float32(z * np.float32(matrix[offset + 2]))
+                )
+                + np.float32(matrix[offset + 3])
+            )
+    return transformed
 
 
 def _draw_hud_triangle(

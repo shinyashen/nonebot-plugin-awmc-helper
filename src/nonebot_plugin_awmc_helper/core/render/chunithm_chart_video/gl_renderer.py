@@ -25,6 +25,7 @@ from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuNote,
     LxchuScore,
     LxchuAirHold,
+    LxchuSegment,
     LxchuAirSlide,
     LxchuObjectKind,
 )
@@ -57,6 +58,42 @@ NOTE_CAMERA_SQUARE = np.array(
 )
 
 _TAP_MODELS = (81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66)
+_TAP_ALT0_MODELS = (
+    97,
+    96,
+    95,
+    94,
+    93,
+    92,
+    91,
+    90,
+    89,
+    88,
+    87,
+    86,
+    85,
+    84,
+    83,
+    82,
+)
+_TAP_ALT1_MODELS = (
+    113,
+    112,
+    111,
+    110,
+    109,
+    108,
+    107,
+    106,
+    105,
+    104,
+    103,
+    102,
+    101,
+    100,
+    99,
+    98,
+)
 _FLICK_MODELS = (
     129,
     128,
@@ -129,6 +166,24 @@ _HOLD_TAIL_MODELS = (
     51,
     50,
 )
+_HOLD_TAIL_AIR_MODELS = (
+    289,
+    288,
+    287,
+    286,
+    285,
+    284,
+    283,
+    282,
+    281,
+    280,
+    279,
+    278,
+    277,
+    276,
+    275,
+    274,
+)
 _SLIDE_HEAD_MODELS = (
     17,
     16,
@@ -182,6 +237,42 @@ _CRUSH_HEAD_MODELS = (
     292,
     291,
     290,
+)
+_CRUSH_FIRST_MODELS = (
+    407,
+    406,
+    405,
+    404,
+    403,
+    402,
+    401,
+    400,
+    399,
+    398,
+    397,
+    396,
+    395,
+    394,
+    393,
+    392,
+)
+_CRUSH_REST_MODELS = (
+    389,
+    388,
+    387,
+    386,
+    385,
+    384,
+    383,
+    382,
+    381,
+    380,
+    379,
+    378,
+    377,
+    376,
+    375,
+    374,
 )
 _AIR_MODELS = (
     161,
@@ -289,8 +380,11 @@ _AIR_DIRECTION = {
     "downright": 4,
     "downleft": 5,
 }
-# 关闭 Stage 时页面仍沿用主题的蓝色分隔线；与 barline 调色板第 1 项一致。
-_NO_STAGE_LINE_COLOR = 1
+# 落雪关闭 Stage 后仍保留 field 自己的调色：divider 第 5 项为紫红色，barline
+# 第 0 项为金黄色。Stage 只负责覆盖这一默认 theme，不参与我们的离线资源集。
+_NO_STAGE_DIVIDER_COLOR = 5
+_NO_STAGE_BARLINE_COLOR = 0
+_WALL_DEFAULT_RAW_ID = 0
 
 _BAND_VERTEX = """
 #version 300 es
@@ -354,19 +448,63 @@ def _width_index(width: int) -> int:
     return max(0, min(15, width - 1))
 
 
-def _model_for_note(note: LxchuNote, *, tail: bool = False) -> int:
+def _model_for_note(
+    note: LxchuNote,
+    *,
+    variant: bool = False,
+    alternate: bool = False,
+    tail: bool = False,
+) -> int:
     index = _width_index(note.width)
+    tap_models = (
+        _TAP_ALT1_MODELS
+        if alternate and variant
+        else _TAP_ALT0_MODELS
+        if variant
+        else _TAP_MODELS
+    )
     if note.kind is LxchuObjectKind.TAP:
-        return _TAP_MODELS[index]
+        return tap_models[index]
     if note.kind is LxchuObjectKind.FLICK:
         return _FLICK_MODELS[index]
     if note.kind is LxchuObjectKind.MINE:
         return _MINE_MODELS[index]
     if note.kind is LxchuObjectKind.HOLD:
-        return (_HOLD_TAIL_MODELS if tail else _HOLD_HEAD_MODELS)[index]
+        if variant:
+            return tap_models[index]
+        if tail:
+            return (_HOLD_TAIL_AIR_MODELS if note.attachments else _HOLD_TAIL_MODELS)[
+                index
+            ]
+        return _HOLD_HEAD_MODELS[index]
     if note.kind is LxchuObjectKind.CRUSH:
         return _CRUSH_HEAD_MODELS[index]
+    if variant:
+        return tap_models[index]
     return _SLIDE_HEAD_MODELS[index]
+
+
+def _note_model_flags(notes: Iterable[LxchuNote]) -> tuple[tuple[bool, ...], ...]:
+    """复刻 EX tap/hold/slide 的模型变体与同位置 alternate 选择。"""
+    variant: list[bool] = []
+    alternate: list[bool] = []
+    seen: set[tuple[int, int, int]] = set()
+    for note in notes:
+        marked = (
+            note.kind
+            in {
+                LxchuObjectKind.TAP,
+                LxchuObjectKind.HOLD,
+                LxchuObjectKind.SLIDE,
+            }
+            and note.ex_effect is not None
+        )
+        key = (note.start_tick, note.lane, note.width)
+        variant.append(marked)
+        alternate.append(marked and key in seen)
+        if marked:
+            seen.add(key)
+    return tuple(variant), tuple(alternate)
 
 
 def _air_model(direction: str, width: int) -> int:
@@ -493,6 +631,7 @@ class ChunithmGlRenderer:
             self._effect_font_path = font_path
             self._lifecycle = LxchuLifecycle(score)
             self._judgments = self._lifecycle.judgments
+            self._note_variant, self._note_alternate = _note_model_flags(score.notes)
         except Exception:
             self.close()
             raise
@@ -599,7 +738,6 @@ class ChunithmGlRenderer:
                 and mesh.layout is not None
                 and "color" in mesh.layout
                 and mesh.stride is not None
-                and mesh.stride == 24
             ):
                 color = np.ndarray(
                     shape=(mesh.vertex_count, 4),
@@ -719,6 +857,70 @@ class ChunithmGlRenderer:
             world=world if world is not None else np.eye(4, dtype="f4"),
         )
 
+    def _wall_drawable(self) -> _Drawable:
+        """按 wall template 构造 12 个顶点的动态 ground wall。"""
+        meta = _meta(self.assets.main, "field/wall/meta")
+        stride = int(meta["stride"])
+        count = int(meta["count"])
+        template = self.assets.main.read("field/wall/template")
+        z_bytes = self.assets.main.read("field/wall/z")
+        z_values = np.frombuffer(z_bytes, dtype="<u4")
+        raw_id = _WALL_DEFAULT_RAW_ID
+        if not 0 <= raw_id < len(z_values):
+            raise ValueError("field wall raw id 越界")
+        z = float(
+            np.frombuffer(z_values[raw_id : raw_id + 1].tobytes(), dtype="<f4")[0]
+        )
+        positions = np.empty((count, 3), dtype="f4")
+        colors = np.empty((count, 4), dtype="f4")
+        uvs = np.empty((count, 2), dtype="f4")
+        for vertex in range(count):
+            offset = vertex * stride
+            positions[vertex] = np.frombuffer(
+                template[offset : offset + 12], dtype="<f4"
+            )
+            positions[vertex, 2] = z
+            # 模板按 b,g,r,a 存色；引擎上传为线性 float。
+            colors[vertex] = np.frombuffer(
+                template[offset + 12 : offset + 16],
+                dtype="u1",
+            )[::-1] / np.float32(255.0)
+            uvs[vertex] = np.frombuffer(
+                template[offset + 16 : offset + 24],
+                dtype="<f4",
+            )
+        indices = np.asarray(meta["indices"], dtype="<u2")
+        program = self._program("wall")
+        buffers = [
+            self.ctx.buffer(np.ascontiguousarray(positions).tobytes()),
+            self.ctx.buffer(np.ascontiguousarray(colors).tobytes()),
+            self.ctx.buffer(np.ascontiguousarray(uvs).tobytes()),
+            self.ctx.buffer(np.ascontiguousarray(indices).tobytes()),
+        ]
+        vao = self.ctx.vertex_array(
+            program,
+            [
+                (buffers[0], "3f", "aPosition"),
+                (buffers[1], "4f", "aColor"),
+                (buffers[2], "2f", "aUv0"),
+            ],
+            index_buffer=buffers[3],
+            index_element_size=2,
+        )
+        self._owned.extend([vao, *buffers])
+        return _Drawable(
+            program=program,
+            mesh=_UploadedMesh(
+                vao=vao,
+                buffers=tuple(buffers),
+                index_count=len(indices),
+                index_type="u16",
+            ),
+            texture=self._texture(str(meta["textureId"])),
+            uniforms={},
+            world=np.eye(4, dtype="f4"),
+        )
+
     def _render_field(self) -> None:
         main = self.assets.main
         static = _field_static_drawables(self, main)
@@ -732,7 +934,7 @@ class ChunithmGlRenderer:
                 ),
                 texture_name=str(
                     _meta(main, f"field/divider/{default_row}")["byColor"][
-                        _NO_STAGE_LINE_COLOR
+                        _NO_STAGE_DIVIDER_COLOR
                     ]
                 ),
                 uniforms=_meta(main, f"field/divider/{default_row}").get(
@@ -754,7 +956,7 @@ class ChunithmGlRenderer:
         max_tick = max(note.end_tick for note in self.score.notes)
         color_index = min(
             len(bar_meta["byColor"]) - 1,
-            _NO_STAGE_LINE_COLOR,
+            _NO_STAGE_BARLINE_COLOR,
         )
         program = self._program(str(bar_meta["program"]))
         mesh = self._mesh(str(bar_meta["mesh"]), program)
@@ -783,7 +985,13 @@ class ChunithmGlRenderer:
                 depth_write=False,
             )
 
-    def _render_note(self, model_id: int, matrix: np.ndarray) -> None:
+    def _render_note(
+        self,
+        model_id: int,
+        matrix: np.ndarray,
+        *,
+        allowed_passes: set[int] | None = None,
+    ) -> None:
         entry = self.assets.main.entries.get(f"note/model/{model_id}")
         if entry is None:
             return
@@ -806,6 +1014,13 @@ class ChunithmGlRenderer:
                 ),
                 {},
             )
+            material_pass = material.get("pass")
+            if (
+                allowed_passes is not None
+                and type(material_pass) is int
+                and material_pass not in allowed_passes
+            ):
+                continue
             texture_names = material.get("textureNames", ())
             texture = None
             if isinstance(texture_names, list) and texture_names:
@@ -835,11 +1050,17 @@ class ChunithmGlRenderer:
                 depth_write=False,
             )
 
-    def _render_flat_note(self, note: LxchuNote, note_ms: float) -> None:
+    def _render_flat_note(self, index: int, note: LxchuNote, note_ms: float) -> None:
+        if note.kind is LxchuObjectKind.CRUSH:
+            return
         z = depth_at(note_ms, self._frame_ms)
         if not -550.0 <= z <= 40.0:
             return
-        model_id = _model_for_note(note)
+        model_id = _model_for_note(
+            note,
+            variant=self._note_variant[index],
+            alternate=self._note_alternate[index],
+        )
         x = lane_position(note.lane, note.width)
         sx = np.float32(note.width) / np.float32(
             _model_units(self.assets.main, model_id)
@@ -848,6 +1069,22 @@ class ChunithmGlRenderer:
         self._render_note(model_id, matrix)
 
     def _render_long_band(self, note: LxchuNote) -> None:
+        if (
+            note.kind in {LxchuObjectKind.SLIDE, LxchuObjectKind.CRUSH}
+            and note.segments
+        ):
+            previous_lane = note.lane
+            previous_width = note.width
+            for segment in note.segments:
+                self._render_segment_band(
+                    note,
+                    segment,
+                    start_lane=previous_lane,
+                    start_width=previous_width,
+                )
+                previous_lane = segment.lane
+                previous_width = segment.width
+            return
         head_ms = self.score.timeline.ms_at_tick(note.start_tick)
         end_ms = self.score.timeline.ms_at_tick(note.end_tick)
         head_z = depth_at(head_ms, self._frame_ms)
@@ -859,15 +1096,82 @@ class ChunithmGlRenderer:
         if clamped_head - clamped_tail > 0.25:
             self._render_band(note, clamped_tail, clamped_head)
 
-    def _render_long_markers(self, note: LxchuNote) -> None:
+    def _render_segment_band(
+        self,
+        note: LxchuNote,
+        segment: LxchuSegment,
+        *,
+        start_lane: int,
+        start_width: int,
+    ) -> None:
+        """按两个关节的中心和宽度裁出可见 band，而不是把整条谱面压到单 lane。"""
+        start_ms = self.score.timeline.ms_at_tick(segment.start_tick)
+        end_ms = self.score.timeline.ms_at_tick(segment.end_tick)
+        start_z = depth_at(start_ms, self._frame_ms)
+        end_z = depth_at(end_ms, self._frame_ms)
+        if max(start_z, end_z) < -550.0 or min(start_z, end_z) > 40.0:
+            return
+        start_x = lane_position(start_lane, start_width)
+
+        def clipped(axis: float, z: float) -> tuple[float, float]:
+            if -550.0 <= z <= 40.0:
+                return axis, z
+            other_z = end_z if z == start_z else start_z
+            other_axis = end_x if z == start_z else start_x
+            bound = -550.0 if z < -550.0 else 40.0
+            span = z - other_z
+            if abs(span) < 1e-8:
+                return axis, bound
+            ratio = (bound - z) / span
+            return axis + (other_axis - axis) * ratio, bound
+
+        end_x = lane_position(segment.lane, segment.width)
+        start_x, start_z = clipped(start_x, start_z)
+        end_x, end_z = clipped(end_x, end_z)
+        near_x, far_x, near_z, far_z = (
+            (start_x, end_x, start_z, end_z)
+            if start_z >= end_z
+            else (end_x, start_x, end_z, start_z)
+        )
+        start_half = np.float32(start_width) * np.float32(2.0)
+        end_half = np.float32(segment.width) * np.float32(2.0)
+        near_half, far_half = (
+            (start_half, end_half) if start_z >= end_z else (end_half, start_half)
+        )
+        if note.kind is LxchuObjectKind.CRUSH:
+            near = (0.94, 0.24, 0.92, 0.36)
+            far = (0.10, 0.82, 0.98, 0.24)
+            texture_name = "ntt_airlad_line"
+        else:
+            near = (0.08, 0.36, 0.98, 0.82)
+            far = (0.10, 0.86, 0.92, 0.82)
+            texture_name = "chu_notes_slide_line_v10"
+        self._draw_band_quad(
+            near_x=near_x,
+            far_x=far_x,
+            near_z=near_z,
+            far_z=far_z,
+            near_half=float(near_half),
+            far_half=float(far_half),
+            texture_name=texture_name,
+            near=near,
+            far=far,
+        )
+
+    def _render_long_markers(self, index: int, note: LxchuNote) -> None:
         head_ms = self.score.timeline.ms_at_tick(note.start_tick)
         end_ms = self.score.timeline.ms_at_tick(note.end_tick)
         head_z = depth_at(head_ms, self._frame_ms)
         tail_z = depth_at(end_ms, self._frame_ms)
         if head_z <= 40.0 and head_z >= -550.0:
-            self._render_flat_note(note, head_ms)
+            self._render_flat_note(index, note, head_ms)
         if tail_z <= 40.0 and tail_z >= -550.0:
-            model_id = _model_for_note(note, tail=True)
+            model_id = _model_for_note(
+                note,
+                variant=self._note_variant[index],
+                alternate=self._note_alternate[index],
+                tail=True,
+            )
             x = lane_position(note.lane, note.width)
             sx = np.float32(note.width) / np.float32(
                 _model_units(self.assets.main, model_id)
@@ -875,6 +1179,89 @@ class ChunithmGlRenderer:
             self._render_note(
                 model_id,
                 _world_matrix(x, 0.0, tail_z, float(sx), 1.0, 1.0),
+            )
+        if note.kind is LxchuObjectKind.SLIDE:
+            self._render_slide_joints(index, note)
+
+    def _render_slide_joints(self, index: int, note: LxchuNote) -> None:
+        """在闭合关节处绘制滑块标记；仅链尾关节受挂接 AIR 的模型变体影响。"""
+        for segment_index, segment in enumerate(note.segments):
+            last = segment_index == len(note.segments) - 1
+            if not segment.shown and not last:
+                continue
+            end_ms = self.score.timeline.ms_at_tick(segment.end_tick)
+            z = depth_at(end_ms, self._frame_ms)
+            if not -550.0 <= z <= 40.0:
+                continue
+            if last and note.attachments:
+                model_id = _HOLD_TAIL_AIR_MODELS[_width_index(segment.width)]
+            else:
+                model_id = _SLIDE_JOINT_MODELS[_width_index(segment.width)]
+            x = lane_position(segment.lane, segment.width)
+            sx = np.float32(segment.width) / np.float32(
+                _model_units(self.assets.main, model_id)
+            )
+            self._render_note(
+                model_id,
+                _world_matrix(x, 0.0, z, float(sx), 1.0, 1.0),
+            )
+
+    def _render_crush(self, note: LxchuNote) -> None:
+        """Crush 是 AIR ladder 式分段轨迹；每个采样点使用独立的第一/后续模型。"""
+        previous_lane = note.lane
+        previous_width = note.width
+        for segment in note.segments:
+            self._render_segment_band(
+                note,
+                segment,
+                start_lane=previous_lane,
+                start_width=previous_width,
+            )
+            previous_lane = segment.lane
+            previous_width = segment.width
+        points: list[tuple[int, int, int, float]] = [
+            (
+                note.start_tick,
+                note.lane,
+                note.width,
+                float(note.crush_height_tenths or 10) * 0.1,
+            )
+        ]
+        points.extend(
+            (
+                segment.end_tick,
+                segment.lane,
+                segment.width,
+                float(segment.height_tenths) * 0.1,
+            )
+            for segment in note.segments
+        )
+        for point_index, (tick, lane, width, height) in enumerate(points):
+            note_ms = self.score.timeline.ms_at_tick(tick)
+            z = depth_at(note_ms, self._frame_ms)
+            if not -550.0 <= z <= 40.0:
+                continue
+            index = _width_index(width)
+            model_id = (
+                _CRUSH_FIRST_MODELS[index]
+                if point_index == 0
+                else _CRUSH_REST_MODELS[index]
+            )
+            x = lane_position(lane, width)
+            y = np.float32(
+                np.float32(
+                    np.float32(np.float32(height) - np.float32(1.0))
+                    * np.float32(3.8934998512268066)
+                )
+                + np.float32(0.14999961853027344)
+            )
+            sx = np.float32(width) / np.float32(
+                _model_units(self.assets.main, model_id)
+            )
+            self._render_note(
+                model_id,
+                _world_matrix(x, float(y), z, float(sx), 1.0, 1.0),
+                allowed_passes={0},
             )
 
     def _render_band(self, note: LxchuNote, far_z: float, near_z: float) -> None:
@@ -889,35 +1276,64 @@ class ChunithmGlRenderer:
         else:
             near = (0.08, 0.36, 0.98, 0.82)
             far = (0.10, 0.86, 0.92, 0.82)
-        texture = self._texture("chu_notes_slide_line")
+        self._draw_band_quad(
+            near_x=x,
+            far_x=x,
+            near_z=near_z,
+            far_z=far_z,
+            near_half=half_width,
+            far_half=half_width,
+            texture_name=(
+                "chu_notes_holdjoint_v10"
+                if note.kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLA}
+                else "chu_notes_slide_line_v10"
+            ),
+            near=near,
+            far=far,
+        )
+
+    def _draw_band_quad(
+        self,
+        *,
+        near_x: float,
+        far_x: float,
+        near_z: float,
+        far_z: float,
+        near_half: float,
+        far_half: float,
+        texture_name: str,
+        near: tuple[float, float, float, float],
+        far: tuple[float, float, float, float],
+    ) -> None:
+        texture = self._texture(texture_name)
         vertices = np.array(
             [
-                x - half_width,
+                near_x - near_half,
                 0.0,
                 near_z,
                 0.0,
                 0.0,
-                x + half_width,
+                near_x + near_half,
                 0.0,
                 near_z,
                 1.0,
                 0.0,
-                x - half_width,
+                far_x - far_half,
                 0.0,
                 far_z,
                 0.0,
                 1.0,
-                x + half_width,
+                near_x + near_half,
                 0.0,
                 near_z,
                 1.0,
                 0.0,
-                x + half_width,
+                far_x + far_half,
                 0.0,
                 far_z,
                 1.0,
                 1.0,
-                x - half_width,
+                far_x - far_half,
                 0.0,
                 far_z,
                 0.0,
@@ -968,28 +1384,37 @@ class ChunithmGlRenderer:
         sx = np.float32(note.width) / np.float32(
             _model_units(self.assets.main, model_id)
         )
+        if direction in {"upleft", "downright"}:
+            sx = -sx
         self._render_note(
             model_id,
             _world_matrix(x, 0.0, z, float(sx), 1.0, 1.2999999523162842),
         )
 
     def _render_notes(self) -> None:
-        visible: list[tuple[float, LxchuNote, float]] = []
-        for note in self.score.notes:
+        visible: list[tuple[float, int, LxchuNote, float]] = []
+        for index, note in enumerate(self.score.notes):
             note_ms = self.score.timeline.ms_at_tick(note.start_tick)
             z = depth_at(note_ms, self._frame_ms)
-            if -550.0 <= z <= 40.0:
-                visible.append((z, note, note_ms))
+            end_ms = self.score.timeline.ms_at_tick(note.end_tick)
+            end_z = depth_at(end_ms, self._frame_ms)
+            if (-550.0 <= z <= 40.0) or (-550.0 <= end_z <= 40.0):
+                visible.append((z, index, note, note_ms))
         visible.sort(key=lambda item: item[0])
         # 所有 band 先画，再由音符头/尾/AIR 覆盖；否则同刻长条会吞掉 TAP。
-        for _z, note, _note_ms in visible:
+        for _z, _index, note, _note_ms in visible:
+            if note.kind is LxchuObjectKind.CRUSH:
+                continue
             if note.end_tick > note.start_tick:
                 self._render_long_band(note)
-        for _z, note, note_ms in visible:
+        for _z, index, note, note_ms in visible:
+            if note.kind is LxchuObjectKind.CRUSH:
+                self._render_crush(note)
+                continue
             if note.end_tick > note.start_tick:
-                self._render_long_markers(note)
+                self._render_long_markers(index, note)
             else:
-                self._render_flat_note(note, note_ms)
+                self._render_flat_note(index, note, note_ms)
             for attachment in note.attachments:
                 self._render_air(note, attachment)
 
@@ -1181,7 +1606,8 @@ class ChunithmGlRenderer:
         self._hud_combo = snapshot.hud.combo
         self.fbo.use()
         self.ctx.viewport = (0, 0, self.width, self.height)
-        self.ctx.clear(20 / 255, 20 / 255, 20 / 255, 1.0, depth=1.0)
+        # 关闭背景并隐藏 Stage 后，画布基准仍是纯黑；轨道/墙体自己提供所有层次。
+        self.ctx.clear(0.0, 0.0, 0.0, 1.0, depth=1.0)
         self._render_field()
         self._render_notes()
         self._render_effects()
