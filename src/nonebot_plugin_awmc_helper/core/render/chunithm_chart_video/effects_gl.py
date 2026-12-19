@@ -154,6 +154,7 @@ class _PrimitiveProgramKey:
     blend0: int
     blend1: int
     separate_uv: bool
+    soft_edge: bool
 
 
 @dataclass(slots=True)
@@ -442,6 +443,7 @@ layout(location = 2) in vec2 aTexCoord;
 {secondary_declaration}
 uniform mat4 uWorld;
 uniform mat4 uViewProjection;
+uniform vec4 uScreenParam;
 uniform vec4 uVertexParam0;
 uniform vec4 uVertexParam1;
 out vec4 vColor;
@@ -456,7 +458,11 @@ void main() {{
   vUv1 = {secondary_source} + uVertexParam1.xy;
   vUv2 = {secondary_source} + uVertexParam1.zw;
   gl_Position = vec4(p.xy, 2.0 * p.z - p.w, p.w);
-  vScreen = vec4(p.xy * vec2(0.5, -0.5) + 0.5 * p.w, p.zw);
+  vScreen = vec4(
+    p.xy * vec2(0.5, -0.5) + 0.5 * p.w
+      + 0.25 / uScreenParam.xy * p.w,
+    p.zw
+  );
 }}
 """
     blend0 = key.blend0 if key.textures > 1 and key.blend0 else 0
@@ -467,19 +473,40 @@ in vec4 vColor;
 in vec2 vUv;
 in vec2 vUv1;
 in vec2 vUv2;
+in vec4 vScreen;
 uniform sampler2D uTexture0;
 uniform sampler2D uTexture1;
 uniform sampler2D uTexture2;
+uniform sampler2D uSceneDepth;
+uniform vec4 uSystemParam;
 uniform vec4 uFixedParam0;
+uniform int uDepthFlipY;
+uniform vec4 uDepthUvTransform;
 uniform float uDepthBias;
 out vec4 outColor;
 {_MULTI_TEX_BLEND}
+vec4 effectSoftEdge(
+  vec4 color,
+  float targetDepth,
+  float fragmentDistance,
+  vec4 systemParam,
+  vec4 fixedParam0
+) {{
+  float distance = systemParam.w / (targetDepth + systemParam.z);
+  color.a *= clamp(
+    (distance - fragmentDistance) / fixedParam0.x,
+    0.0,
+    1.0
+  );
+  return color;
+}}
 void main() {{
   vec4 color = {"texture(uTexture0, vUv)" if key.textures else "vec4(1.0)"};
   {f"color = multiTexBlend(texture(uTexture1, vUv1), color, {blend0});" if blend0 else ""}
   {f"color = multiTexBlend(texture(uTexture2, vUv2), color, {blend1});" if blend1 else ""}
   color *= vColor;
   color.rgb *= uFixedParam0.z;
+  {"vec2 depthUv = vScreen.xy / vScreen.w; if (uDepthFlipY != 0) depthUv.y = 1.0 - depthUv.y; depthUv = depthUv * uDepthUvTransform.xy + uDepthUvTransform.zw; color = effectSoftEdge(color, texture(uSceneDepth, depthUv).r, vScreen.w, uSystemParam, uFixedParam0);" if key.soft_edge else ""}
   if (any(greaterThan(color, vec4(999.9)))) color = vec4(0.0);
   outColor = color;
   gl_FragDepth = gl_FragCoord.z + uDepthBias;
@@ -926,6 +953,8 @@ class EffectGlRenderer:
         self._texture_level_counts: dict[TextureKey, int] = {}
         self._samplers: dict[tuple[int, int, int, int, int], Any] = {}
         self._rings = particle_tangent_rings(maximum_particles)
+        self._scene_depth: Any | None = None
+        self._requires_depth_snapshot = False
         self._stamp = 0
         for (resource_id, resource_index), levels in (texture_pngs or {}).items():
             self.texture_png(resource_id, resource_index, levels)
@@ -1011,6 +1040,15 @@ class EffectGlRenderer:
         """批量上传纯加载层结果；每个 resource slot 只上传一次。"""
         return upload_effect_texture_pngs(self, textures)
 
+    def set_scene_depth(self, texture: Any | None) -> None:
+        """设置 pass 16 前捕获的场景深度纹理。"""
+        self._scene_depth = texture
+
+    @property
+    def requires_depth_snapshot(self) -> bool:
+        """上一帧 prepare 是否包含 soft-edge primitive。"""
+        return self._requires_depth_snapshot
+
     def _sampler(self, binding: Any, level_count: int) -> Any:
         sampler = binding.sampler
         if sampler.mip_filter != 0 or sampler.aniso_number != 1:
@@ -1091,6 +1129,7 @@ class EffectGlRenderer:
         self._set_uniform(program, "uTexture0", 0)
         self._set_uniform(program, "uTexture1", 1)
         self._set_uniform(program, "uTexture2", 2)
+        self._set_uniform(program, "uSceneDepth", 3)
         self._programs[key] = program
         return program
 
@@ -1152,9 +1191,9 @@ class EffectGlRenderer:
     def _material_state(packet: PrimitivePacket | ParticlePacket) -> tuple[bool, int]:
         if isinstance(packet, PrimitivePacket):
             material = packet.draw.material
-            if material.environment_index != 0:
+            if material.environment_index not in {0, 1}:
                 raise UnsupportedEffectProgram(
-                    "effect soft-edge/refraction 需要场景快照，尚未实现"
+                    "effect refraction 需要场景颜色快照，尚未实现"
                 )
             key = (material.source_flags, material.feature_word96)
             state = _PRIMITIVE_STATES.get(key)
@@ -1221,8 +1260,10 @@ class EffectGlRenderer:
             blend0=blend0,
             blend1=blend1,
             separate_uv=draw.layout == 5,
+            soft_edge=draw.material.environment_index == 1,
         )
         program = self._primitive_program(key)
+        scene_depth = self._scene_depth if key.soft_edge else None
         positions, colors, uvs, secondary = _primitive_vertices(packet)
         buffers: list[Any] = []
         vao = None
@@ -1267,6 +1308,43 @@ class EffectGlRenderer:
             self._write_uniform(program, "uViewProjection", self._frame_matrix)
             self._write_uniform(
                 program,
+                "uScreenParam",
+                np.asarray(
+                    (
+                        self._frame.viewport[0] * 0.5,
+                        self._frame.viewport[1] * 0.5,
+                        0.0,
+                        0.0,
+                    ),
+                    dtype="f4",
+                ),
+            )
+            if key.soft_edge:
+                if scene_depth is None:
+                    raise UnsupportedEffectProgram(
+                        "soft-edge effect 缺少 pass 16 场景深度快照"
+                    )
+                self._write_uniform(
+                    program,
+                    "uSystemParam",
+                    np.asarray(
+                        (
+                            0.0,
+                            0.0,
+                            self._frame.camera.row_major_projection[10],
+                            self._frame.camera.row_major_projection[11],
+                        ),
+                        dtype="f4",
+                    ),
+                )
+                self._set_uniform(program, "uDepthFlipY", 1)
+                self._write_uniform(
+                    program,
+                    "uDepthUvTransform",
+                    np.asarray((1.0, 1.0, 0.0, 0.0), dtype="f4"),
+                )
+            self._write_uniform(
+                program,
                 "uVertexParam0",
                 np.asarray(
                     (0.0, 0.0, packet.texture_offsets[0], packet.texture_offsets[1]),
@@ -1292,6 +1370,8 @@ class EffectGlRenderer:
                 packet.resource_id,
                 packet.bindings,
             )
+            if scene_depth is not None:
+                scene_depth.use(3)
             self._apply_state(additive)
             if index_buffer is None:
                 vao.render(self.ctx.TRIANGLES, vertices=draw.vertex_count)
@@ -1303,6 +1383,8 @@ class EffectGlRenderer:
             for buffer in buffers:
                 buffer.release()
             self.ctx.clear_samplers(0, max(1, len(packet.bindings)))
+            if key.soft_edge:
+                self.ctx.clear_samplers(3, 1)
 
     def _particle_instances(self, packet: ParticlePacket) -> np.ndarray:
         if len(packet.parameters) != PARTICLE_PARAMETER_COUNT:
@@ -1411,6 +1493,7 @@ class EffectGlRenderer:
         self._stamp += 1
         self._frame = frame
         self._frame_matrix = self._matrix(frame.row_major_view_projection)
+        self._requires_depth_snapshot = False
         entries: list[EffectGlDraw] = []
         for packet in packets:
             if packet.pass_index not in _PASS_SORT_MODES:
@@ -1424,6 +1507,8 @@ class EffectGlRenderer:
                 raise ValueError("effect order key 必须是 u16")
             self._material_state(packet)
             if isinstance(packet, PrimitivePacket):
+                if packet.draw.material.environment_index == 1:
+                    self._requires_depth_snapshot = True
                 if len(packet.world_matrix) != 16:
                     raise ValueError("effect world matrix 必须包含 16 项")
                 depth = frame.depth.primitive(

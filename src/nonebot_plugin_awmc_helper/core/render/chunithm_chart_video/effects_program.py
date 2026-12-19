@@ -23,6 +23,11 @@ def _f32(value: float) -> float:
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
+def _i32(value: int) -> int:
+    """把 AFB 参数 word 按上游 JavaScript ToInt32 语义解释。"""
+    return value - 0x1_0000_0000 if value & 0x8000_0000 else value
+
+
 @dataclass(frozen=True, slots=True)
 class MatrixRecord:
     mode: int
@@ -3152,9 +3157,9 @@ def _apply_simple_material(
     context = bytearray(material.context)
     mode = settings[0]
     flags24 = settings[6]
-    blend32 = settings[8]
+    blend32 = _i32(settings[8])
     shadow40 = settings[10]
-    selector44 = settings[11]
+    selector44 = _i32(settings[11])
     features = int.from_bytes(context[96:100], "little")
     if 1 <= mode <= 3:
         context[44:48] = mode.to_bytes(4, "little")

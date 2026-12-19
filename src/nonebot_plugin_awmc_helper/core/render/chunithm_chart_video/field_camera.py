@@ -112,6 +112,11 @@ class FieldCameraFrame:
         """上游 `evaluatePlayCamera` 返回的扁平行主序 viewProjection。"""
         return self.view_projection
 
+    @property
+    def row_major_projection(self) -> tuple[float, ...]:
+        """上游 effect frame 用来计算视图距离的投影矩阵。"""
+        return self.camera_b
+
     def sort_depth_camera(self) -> SortDepthCamera:
         return create_sort_depth_camera(
             self.camera_a,

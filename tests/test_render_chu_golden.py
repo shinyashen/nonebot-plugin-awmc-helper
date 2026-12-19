@@ -495,6 +495,13 @@ def test_chu_2862_master_eight_frame_parity():
                     "layers": layer_metrics,
                 }
             )
+        # 八帧采样之外的首个 soft-edge material：必须走 pass 16 深度快照路径，
+        # 不能再次因顺序播放才出现的材质状态而中止。
+        soft_edge_frame = np.frombuffer(
+            renderer.render(2128 / 120),
+            dtype="u1",
+        )
+        assert int(soft_edge_frame.max()) > 16
     finally:
         renderer.close()
 

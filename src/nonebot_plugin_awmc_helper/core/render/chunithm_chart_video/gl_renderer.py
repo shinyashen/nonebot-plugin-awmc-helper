@@ -714,10 +714,27 @@ class ChunithmGlRenderer:
             self.ctx.enable(moderngl.BLEND | moderngl.DEPTH_TEST)
             self.ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
             self.ctx.depth_func = "<="
-            self.fbo = self.ctx.simple_framebuffer(
-                (width, height), components=4, samples=0
+            self._fbo_color = self.ctx.texture((width, height), components=4)
+            self._fbo_depth = self.ctx.depth_texture((width, height))
+            self._owned.extend((self._fbo_color, self._fbo_depth))
+            self.fbo = self.ctx.framebuffer(
+                color_attachments=[self._fbo_color],
+                depth_attachment=self._fbo_depth,
             )
             self._owned.append(self.fbo)
+            self._effect_snapshot_color = self.ctx.texture(
+                (width, height),
+                components=4,
+            )
+            self._effect_depth_snapshot = self.ctx.depth_texture((width, height))
+            self._owned.extend(
+                (self._effect_snapshot_color, self._effect_depth_snapshot)
+            )
+            self._effect_snapshot_fbo = self.ctx.framebuffer(
+                color_attachments=[self._effect_snapshot_color],
+                depth_attachment=self._effect_depth_snapshot,
+            )
+            self._owned.append(self._effect_snapshot_fbo)
             self._programs: dict[str, Any] = {}
             self._textures: dict[str, Any] = {}
             self._samplers: dict[tuple[int, ...], Any] = {}
@@ -790,6 +807,7 @@ class ChunithmGlRenderer:
                     self.ctx,
                     framebuffer=self.fbo,
                 )
+                self._effect_gl.set_scene_depth(self._effect_depth_snapshot)
                 if effect_textures is not None:
                     upload_effect_texture_pngs(self._effect_gl, effect_textures)
             elif effect_textures is not None:
@@ -2356,7 +2374,17 @@ class ChunithmGlRenderer:
             *self._note_draws(),
             *self._effect_draws(),
         ]
-        for draw in order_draws(entries):
+        ordered = order_draws(entries)
+        depth_snapshot_ready = False
+        for draw in ordered:
+            if (
+                self._effect_gl is not None
+                and self._effect_gl.requires_depth_snapshot
+                and not depth_snapshot_ready
+                and draw.pass_index >= 16
+            ):
+                self._capture_effect_depth_snapshot()
+                depth_snapshot_ready = True
             draw.draw()
         if self._approximate_effects:
             self._render_effects()
@@ -2382,6 +2410,12 @@ class ChunithmGlRenderer:
             image.alpha_composite(hud)
             frame = np.asarray(image.convert("RGB"))
         return np.ascontiguousarray(frame).tobytes()
+
+    def _capture_effect_depth_snapshot(self) -> None:
+        """按上游 FrameHost 规则在首个 pass 16 draw 前冻结场景深度。"""
+        self._effect_snapshot_fbo.use()
+        self.ctx.copy_framebuffer(self._effect_snapshot_fbo, self.fbo)
+        self.fbo.use()
 
     def set_hud(self, *, score: int, combo: int) -> None:
         """设置下一帧 HUD 的分数与连击。"""
