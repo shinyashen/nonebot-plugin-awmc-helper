@@ -118,6 +118,8 @@ class Config(BaseModel):
     awmc_chart_preview_supersample: float = 1.5
     # 谱面预览输出帧率（30=站内一致；24/20 更省渲染时间，静态画质不变）
     awmc_chart_preview_fps: int = 30
+    # 中二动态谱面输出帧率；页面实时语义为 60，性能档可设 30
+    awmc_chunithm_chart_preview_fps: int = 60
     # 谱面预览打击音效（站内 AnswerSound 采样混音，接近实机打击感）
     awmc_chart_preview_hit_sounds: bool = True
     # 谱面预览打击音效偏移（ms）：负值提前触发，站内默认 -50（音效偏移滑块 0）

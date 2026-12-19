@@ -1,0 +1,467 @@
+"""中二动态谱面视频的 CP1 单线程编排。
+
+流程固定为：下载并校验资源 → 解析 lxchu → 120 Hz 生命周期 → 逐帧
+headless GL → rawvideo 单 ffmpeg；音乐与自动播放音效先离线混音。
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import hashlib
+import tempfile
+from typing import Protocol
+from pathlib import Path
+from dataclasses import replace, dataclass
+from collections.abc import Callable
+
+from .hud import HudChartInfo
+from .sfx import SfxLibrary, autoplay_sfx
+from .audio import (
+    DEFAULT_SFX_GAIN,
+    DEFAULT_MUSIC_GAIN,
+    mix_audio_bytes,
+    decode_audio_to_wav,
+)
+from .encoder import encode_rawvideo
+from .resources import (
+    EngineAssets,
+    ChartResourceStore,
+    build_video_source_revision,
+)
+from .effects_gl import EffectTexturePngSet, load_effect_texture_pngs
+from .gl_renderer import ChunithmGlRenderer
+from .effect_scene import EffectScene, build_effect_scene_plan
+from .stage_metadata import StageFieldMetadata, StageMetadataStore
+from ...games.chunithm.enums import ChuDifficulty
+from ...games.chunithm.chart_preview import (
+    LxchuScore,
+    LxchuLifecycle,
+    JudgeTimingConfig,
+    LxchuRenderSettings,
+    parse_lxchu,
+    step_for_ms,
+    parse_lxchu_score,
+)
+
+
+class DifficultyLike(Protocol):
+    """中二难度枚举的最小接口。"""
+
+    @property
+    def value(self) -> int: ...
+
+    def __int__(self) -> int: ...
+
+
+class ProgressCallback(Protocol):
+    def __call__(self, done: int, total: int) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ChartVideoOptions:
+    """中二视频输出参数。"""
+
+    width: int = 1280
+    height: int = 720
+    fps: int = 60
+    music_gain: float = DEFAULT_MUSIC_GAIN
+    sfx_gain: float = DEFAULT_SFX_GAIN
+    crf: int = 20
+    preset: str = "ultrafast"
+    limit_seconds: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ChartVideoResult:
+    """完整视频与用于缓存/排错的确定性元数据。"""
+
+    path: Path
+    duration_seconds: float
+    frames: int
+    fingerprint: str
+    object_count: int
+    judgment_count: int
+    source_revision: str = ""
+
+
+def _base_video_duration_ms(
+    music_duration_ms: float | None,
+    chart_end_ms: float,
+) -> float:
+    """有音乐取 music 时长；无音乐只使用显式产品 tail。"""
+    if music_duration_ms is not None:
+        return music_duration_ms
+    return chart_end_ms + 1000.0
+
+
+def _aligned_video_timing(duration_ms: float, fps: int) -> tuple[int, float]:
+    """把精确 duration 对齐到整数帧，并让编码/混音共享同一最终值。"""
+    frames = max(1, round(duration_ms / 1000.0 * fps))
+    return frames, frames / fps * 1000.0
+
+
+def _difficulty_number(difficulty: DifficultyLike | int) -> int:
+    if isinstance(difficulty, int):
+        return difficulty
+    return int(difficulty)
+
+
+def _difficulty_label(difficulty: int) -> str:
+    return ("BASIC", "ADVANCED", "EXPERT", "MASTER", "ULTIMA", "WORLD'S END")[
+        max(0, min(5, difficulty))
+    ]
+
+
+def _hud_info(
+    score: LxchuScore,
+    difficulty: int,
+) -> HudChartInfo:
+    header = score.document.header
+    level_key = "we_kanji" if difficulty == 5 else f"lv_{difficulty}"
+    level = header.value(level_key) or ""
+    raw_level = 0
+    level_decimal = 0
+    ex_type = 0
+    star_dif_type: int | None = None
+    worlds_end_tag: str | None = None
+    if difficulty == 5:
+        ex_type = 2
+        worlds_end_tag = header.value("we_kanji")
+        stars_text = header.value("we_star")
+        stars = int(stars_text) if stars_text and stars_text.isdigit() else None
+        if stars is not None and stars >= 1:
+            star_dif_type = stars * 2 - 1
+    else:
+        level_match = re.fullmatch(r"(\d+)(\+?)", level)
+        if level_match:
+            raw_level = int(level_match.group(1))
+            level_decimal = 50 if level_match.group(2) else 0
+    return HudChartInfo(
+        title=header.title or "",
+        artist=header.artist or "",
+        difficulty=_difficulty_label(difficulty),
+        level=level,
+        raw_level=raw_level,
+        level_decimal=level_decimal,
+        ex_type=ex_type,
+        star_dif_type=star_dif_type,
+        worlds_end_tag=worlds_end_tag,
+    )
+
+
+def _score_cache_key(
+    score: LxchuScore,
+    assets: EngineAssets,
+    options: ChartVideoOptions,
+    *,
+    stage: StageFieldMetadata | None,
+) -> str:
+    digest = hashlib.sha256()
+    digest.update(assets.fingerprint.encode())
+    digest.update(score.document.difficulty.value.to_bytes(1, "little"))
+    digest.update((score.document.header.title or "").encode())
+    digest.update(
+        repr(
+            (
+                stage.stage_id if stage is not None else None,
+                stage.line_color_id if stage is not None else None,
+                stage.core_url if stage is not None else None,
+            )
+        ).encode()
+    )
+    digest.update(
+        "\n".join(" ".join(line.words) for line in score.document.lines).encode()
+    )
+    digest.update(
+        repr(
+            (
+                options.width,
+                options.height,
+                options.fps,
+                options.music_gain,
+                options.sfx_gain,
+                options.crf,
+                options.preset,
+                options.limit_seconds,
+            )
+        ).encode()
+    )
+    return digest.hexdigest()[:16]
+
+
+def _source_revision(
+    *,
+    engine_release: str,
+    chart_text: str,
+    effects_manifest_sha256: str | None,
+    stage: StageFieldMetadata | None,
+) -> str:
+    """由已加载输入构造渲染与缓存验证共用的 revision。"""
+    return build_video_source_revision(
+        engine_release=engine_release,
+        chart_sha256=hashlib.sha256(chart_text.encode()).hexdigest(),
+        effects_manifest_sha256=effects_manifest_sha256,
+        stage_id=stage.stage_id if stage is not None else None,
+        line_color_id=stage.line_color_id if stage is not None else None,
+    )
+
+
+def _load_stage_metadata(
+    cache_dir: Path,
+    stage_url: str,
+    stage_id: int | None,
+) -> StageFieldMetadata | None:
+    if stage_id is None:
+        return None
+    with StageMetadataStore(cache_dir) as stage_store:
+        return stage_store.field_metadata(stage_url + "stages.json", stage_id)
+
+
+def current_source_revision(
+    music_id: int,
+    difficulty: int,
+    cache_dir: Path,
+) -> str:
+    """轻量复核远端输入；不下载 packs 或 effects bundle。"""
+    with ChartResourceStore(cache_dir) as store:
+        return store.source_revision(music_id, difficulty)
+
+
+def prepare_mixed_audio(
+    score: LxchuScore,
+    lifecycle: LxchuLifecycle,
+    assets: EngineAssets,
+    music_wav: bytes | None,
+    *,
+    duration_ms: float,
+    ffmpeg: str | None,
+    options: ChartVideoOptions,
+) -> bytes:
+    """音乐与全部自动播放音效的离线 PCM16 混音。"""
+    if music_wav is None:
+        music_source = _silence_wav(duration_ms)
+        music_gain = 0.0
+    else:
+        music_source = music_wav
+        music_gain = options.music_gain
+    library = SfxLibrary(assets.sfx, ffmpeg=ffmpeg or "ffmpeg")
+    sfx = autoplay_sfx(score, lifecycle.judgments, library)
+    return mix_audio_bytes(
+        music_source,
+        tuple((event.time_ms, event.wav, event.gain) for event in sfx),
+        duration_ms=duration_ms,
+        music_gain=music_gain,
+        sfx_gain=options.sfx_gain,
+    )
+
+
+def render_chunithm_chart_video(
+    *,
+    music_id: int,
+    difficulty: int,
+    cache_dir: Path,
+    out_path: Path,
+    options: ChartVideoOptions | None = None,
+    font_path: Path | None = None,
+    ffmpeg: str | None = None,
+    progress: ProgressCallback | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+) -> ChartVideoResult:
+    """完整渲染一首中二谱面。"""
+    options = options or ChartVideoOptions()
+    if options.width <= 0 or options.height <= 0 or options.fps <= 0:
+        raise ValueError("视频尺寸与 FPS 必须为正")
+    if shutil.which(ffmpeg or "ffmpeg") is None:
+        raise RuntimeError("找不到 ffmpeg")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with ChartResourceStore(cache_dir) as store:
+        # 先只加载生命周期必需 pack；effects bundle 等 possibleResources
+        # 得出后再按需下载。
+        assets = store.engine(effect_ids=())
+        chart_text = store.chart(music_id)
+        document = parse_lxchu(chart_text, _difficulty_enum(difficulty))
+        origin_text = document.header.value("we_origin")
+        we_origin = (
+            int(origin_text)
+            if origin_text is not None and origin_text.isdigit()
+            else None
+        )
+        chart_assets = store.chart_assets(
+            music_id,
+            we_origin=we_origin,
+            chart_text=chart_text,
+        )
+        stage = _load_stage_metadata(
+            cache_dir,
+            assets.manifest.stage_url,
+            document.header.stage,
+        )
+        score = parse_lxchu_score(document)
+        judge = JudgeTimingConfig.from_bytes(assets.judge_timing)
+        lifecycle = LxchuLifecycle(
+            score,
+            LxchuRenderSettings(
+                judge_config=judge,
+                judge_lead_ms=judge.autoplay_threshold_ms,
+            ),
+        )
+        score = lifecycle.score
+        effect_plan = build_effect_scene_plan(score, lifecycle)
+        if effect_plan.requests.unsupported:
+            raise RuntimeError(
+                "中二 effect 请求存在未覆盖语义："
+                + "；".join(effect_plan.requests.unsupported)
+            )
+        effects_manifest_sha256 = (
+            assets.effects.manifest_sha256 if assets.effects is not None else None
+        )
+        source_revision = _source_revision(
+            engine_release=assets.manifest.release,
+            chart_text=chart_text,
+            effects_manifest_sha256=effects_manifest_sha256,
+            stage=stage,
+        )
+        effect_scene: EffectScene | None = None
+        effect_textures: EffectTexturePngSet | None = None
+        possible_resources = effect_plan.requests.possible_resources
+        if possible_resources:
+            effect_set = store.effect_bundles(assets, possible_resources)
+            assets = replace(assets, effects=effect_set)
+            effect_resources = {
+                resource_id: effect_set.effect(resource_id)
+                for resource_id in possible_resources
+            }
+            effect_scene = EffectScene(effect_plan, effect_resources)
+            effect_textures = load_effect_texture_pngs(
+                effect_set,
+                possible_resources,
+                fetch=store.fetch,
+            )
+    chart_end_ms = max(
+        (item.end_ms for item in lifecycle.timed),
+        default=1000.0,
+    )
+    fingerprint = _score_cache_key(score, assets, options, stage=stage)
+
+    with tempfile.TemporaryDirectory(prefix="awmc-chu-video-") as raw_workspace:
+        workspace = Path(raw_workspace)
+        music_wav: bytes | None = None
+        music_duration_ms: float | None = None
+        if chart_assets.audio is not None:
+            music_input = workspace / "music.input"
+            music_input.write_bytes(chart_assets.audio)
+            music_path = decode_audio_to_wav(
+                music_input,
+                workspace / "music.wav",
+                ffmpeg=ffmpeg,
+            )
+            music_wav = music_path.read_bytes()
+            music_duration_ms = _wav_duration_ms(music_wav)
+        # 页面 transport 的 chart 0 就是音乐 0；AudioBuffer 两侧 padding 是内部
+        # seek 余量，不进入最终视频时间轴。无音乐是显式产品降级，另留 1s tail。
+        duration_ms = _base_video_duration_ms(music_duration_ms, chart_end_ms)
+        if options.limit_seconds is not None:
+            duration_ms = min(duration_ms, options.limit_seconds * 1000.0)
+        total_frames, duration_ms = _aligned_video_timing(duration_ms, options.fps)
+        mixed = prepare_mixed_audio(
+            score,
+            lifecycle,
+            assets,
+            music_wav,
+            duration_ms=duration_ms,
+            ffmpeg=ffmpeg,
+            options=options,
+        )
+        audio_path = workspace / "mix.wav"
+        audio_path.write_bytes(mixed)
+        renderer = ChunithmGlRenderer(
+            assets,
+            score,
+            width=options.width,
+            height=options.height,
+            hud_chart=_hud_info(score, difficulty),
+            jacket=chart_assets.jacket,
+            font_path=font_path,
+            line_color_id=stage.line_color_id if stage is not None else None,
+            field_mask_shown=stage.field_mask_shown if stage is not None else True,
+            effect_scene=effect_scene,
+            effect_textures=effect_textures,
+            lifecycle=lifecycle,
+        )
+
+        def frames():
+            try:
+                for index in range(total_frames):
+                    if should_cancel is not None and should_cancel():
+                        raise RuntimeError("中二谱面视频渲染已取消")
+                    seconds = index / options.fps
+                    step = step_for_ms(seconds * 1000.0)
+                    snapshot = lifecycle.snapshot(step)
+                    renderer.set_hud(
+                        score=snapshot.hud.score,
+                        combo=snapshot.hud.combo,
+                    )
+                    yield renderer.render(seconds)
+                    if progress is not None and (
+                        index % max(1, options.fps // 2) == 0
+                        or index + 1 == total_frames
+                    ):
+                        progress(index + 1, total_frames)
+            finally:
+                renderer.close()
+
+        encode_rawvideo(
+            frames(),
+            out_path,
+            width=options.width,
+            height=options.height,
+            fps=options.fps,
+            audio=audio_path,
+            ffmpeg=ffmpeg,
+            crf=options.crf,
+            preset=options.preset,
+        )
+    return ChartVideoResult(
+        path=out_path,
+        duration_seconds=duration_ms / 1000.0,
+        frames=total_frames,
+        fingerprint=fingerprint,
+        object_count=len(score.notes),
+        judgment_count=len(lifecycle.hud_judgments),
+        source_revision=source_revision,
+    )
+
+
+def _difficulty_enum(difficulty: int) -> ChuDifficulty:
+    return ChuDifficulty(difficulty)
+
+
+def _silence_wav(duration_ms: float) -> bytes:
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as target:
+        target.setnchannels(1)
+        target.setsampwidth(2)
+        target.setframerate(48_000)
+        target.writeframes(b"\0\0" * round(duration_ms / 1000 * 48_000))
+    return buffer.getvalue()
+
+
+def _wav_duration_ms(data: bytes) -> float:
+    import io
+    import wave
+
+    with wave.open(io.BytesIO(data), "rb") as source:
+        return source.getnframes() / source.getframerate() * 1000.0
+
+
+__all__ = [
+    "ChartVideoOptions",
+    "ChartVideoResult",
+    "current_source_revision",
+    "prepare_mixed_audio",
+    "render_chunithm_chart_video",
+]

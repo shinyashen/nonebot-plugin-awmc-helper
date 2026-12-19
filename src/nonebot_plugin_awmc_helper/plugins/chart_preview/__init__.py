@@ -14,7 +14,7 @@ from nonebot.plugin import PluginMetadata
 
 __plugin_meta__ = PluginMetadata(
     name="awmc.chart_preview",
-    description="按当前游戏输出舞萌动态谱面预览视频或中二静态谱面图",
+    description="按当前游戏输出舞萌或中二动态谱面预览视频",
     usage=(
         "谱面预览 <难度色>+<歌名/别名/id>\n"
         "按当前游戏视图自动切换：舞萌输出动态谱面视频；"

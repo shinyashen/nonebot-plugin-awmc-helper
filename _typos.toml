@@ -3,3 +3,7 @@
 # 内容不可改动；哈希名片段与短别名（ba/aci 等）会被误报为拼写错误，整目录排除。
 [files]
 extend-exclude = ["tests/data/snapshots"]
+
+[default.extend-words]
+LOD = "LOD" # shader 纹理细节层级
+lod = "lod" # max_lod / sampler LOD 参数

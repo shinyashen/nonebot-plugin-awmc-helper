@@ -1,7 +1,7 @@
 """中二节奏谱面预览领域模型。
 
-当前 CP0 只含 sdvx 静态图参数/选谱纯函数；CP1 起在此扩展 ``lxchu/1``
-解析与自动播放时间轴，不让子插件承担数据逻辑。
+当前包含 sdvx 静态图参数/选谱纯函数，以及 CP1 ``lxchu/1`` 文档级解析；
+时间轴与自动播放事件继续在此域内扩展，不让子插件承担数据逻辑。
 """
 
 from .sdvx import (
@@ -10,10 +10,106 @@ from .sdvx import (
     select_static_chart,
     parse_static_chart_query,
 )
+from .lxchu import (
+    LxchuLine,
+    LxchuHeader,
+    LxchuDocument,
+    LxchuChartInfo,
+    LxchuFormatError,
+    parse_lxchu,
+    parse_lxchu_header,
+)
+from .judge_timing import (
+    FRAMES_PER_SECOND,
+    JUDGE_TIMING_SIZE,
+    AUTOPLAY_THRESHOLD_OFFSET,
+    JudgeTimingConfig,
+    JudgeTimingFormatError,
+)
+from .lxchu_events import (
+    RESOLUTION,
+    LxchuAir,
+    LxchuNote,
+    LxchuScore,
+    LxchuAirHold,
+    LxchuSegment,
+    LxchuAirSlide,
+    LxchuBpmEvent,
+    LxchuTimeline,
+    LxchuBandEvent,
+    LxchuAttachment,
+    LxchuMeterEvent,
+    LxchuObjectKind,
+    LxchuSlideEvent,
+    LxchuSpeedEvent,
+    LxchuScrollEvent,
+    LxchuAirBandEvent,
+    LxchuAirModelEvent,
+    LxchuTimelineEvent,
+    parse_lxchu_score,
+)
+from .lxchu_lifecycle import (
+    STEPS_PER_SECOND,
+    MUSIC_PADDING_SECONDS,
+    LxchuHudState,
+    LxchuJudgment,
+    LxchuSnapshot,
+    LxchuLifecycle,
+    LxchuTimedNote,
+    LxchuVisibleNote,
+    LxchuJudgeComponent,
+    LxchuRenderSettings,
+    ms_for_step,
+    step_for_ms,
+)
 
 __all__ = [
+    "AUTOPLAY_THRESHOLD_OFFSET",
     "CHART_PREVIEW_DIFFICULTY_LABELS",
+    "FRAMES_PER_SECOND",
+    "JUDGE_TIMING_SIZE",
+    "MUSIC_PADDING_SECONDS",
+    "RESOLUTION",
+    "STEPS_PER_SECOND",
+    "JudgeTimingConfig",
+    "JudgeTimingFormatError",
+    "LxchuAir",
+    "LxchuAirBandEvent",
+    "LxchuAirHold",
+    "LxchuAirModelEvent",
+    "LxchuAirSlide",
+    "LxchuAttachment",
+    "LxchuBandEvent",
+    "LxchuBpmEvent",
+    "LxchuChartInfo",
+    "LxchuDocument",
+    "LxchuFormatError",
+    "LxchuHeader",
+    "LxchuHudState",
+    "LxchuJudgeComponent",
+    "LxchuJudgment",
+    "LxchuLifecycle",
+    "LxchuLine",
+    "LxchuMeterEvent",
+    "LxchuNote",
+    "LxchuObjectKind",
+    "LxchuRenderSettings",
+    "LxchuScore",
+    "LxchuScrollEvent",
+    "LxchuSegment",
+    "LxchuSlideEvent",
+    "LxchuSnapshot",
+    "LxchuSpeedEvent",
+    "LxchuTimedNote",
+    "LxchuTimeline",
+    "LxchuTimelineEvent",
+    "LxchuVisibleNote",
+    "ms_for_step",
+    "parse_lxchu",
+    "parse_lxchu_header",
+    "parse_lxchu_score",
     "parse_static_chart_query",
     "select_static_chart",
+    "step_for_ms",
     "we_charts_of",
 ]

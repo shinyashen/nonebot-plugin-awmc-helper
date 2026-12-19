@@ -383,3 +383,95 @@ def test_render_buddy_two_panels(cv, site, tmp_path: Path):
     width = xs.max() - xs.min()
     assert height > 400, f"圆环被压扁: bbox={width}x{height}"
     assert abs(width - height) < 120, f"圆环非圆形: bbox={width}x{height}"
+
+
+def test_chu_chart_assets_we_origin_and_existing_chart_text(tmp_path: Path):
+    """WE 的音频/曲绘取 `we_origin`，调用方已下载的谱面文本不重复请求。"""
+    import httpx
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        ChartResourceStore,
+    )
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path.endswith("/music/1086.mp3"):
+            return httpx.Response(200, content=b"music")
+        if request.url.path.endswith("/jacket/1086.png"):
+            return httpx.Response(200, content=b"jacket")
+        raise AssertionError(f"unexpected URL {request.url}")
+
+    with ChartResourceStore(
+        tmp_path,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    ) as store:
+        assets = store.chart_assets(
+            8244,
+            we_origin=1086,
+            chart_text="&format=lxchu/1\n&we_origin=1086\n",
+        )
+    assert assets.chart_text.startswith("&format=lxchu/1")
+    assert assets.audio == b"music"
+    assert assets.jacket == b"jacket"
+    assert not any("/chart/8244.txt" in url for url in seen)
+    assert all("1086" in url for url in seen)
+
+
+def test_chu_source_revision_combines_release_and_conditional_chart(tmp_path: Path):
+    import json
+    import hashlib
+
+    import httpx
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        ENGINE_MANIFEST_URL,
+        ChartResourceStore,
+        effect_manifest_sha256,
+        build_video_source_revision,
+    )
+
+    chart = b"&format=lxchu/1\n&title=x\n"
+    effects = {
+        "schema": "web-autoplay-page-resources-v1",
+        "effects": [],
+        "bundles": {},
+    }
+    calls: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((str(request.url), request.headers.get("If-None-Match")))
+        if str(request.url) == ENGINE_MANIFEST_URL:
+            return httpx.Response(
+                200,
+                content=json.dumps(
+                    {
+                        "base": "https://assets.test/releases/r1/",
+                        "stages": "https://assets.test/stages/",
+                    }
+                ).encode(),
+            )
+        if request.url.path.endswith("/chart/2862.txt"):
+            if request.headers.get("If-None-Match") == '"chart-v1"':
+                return httpx.Response(304)
+            return httpx.Response(200, content=chart, headers={"etag": '"chart-v1"'})
+        if request.url.path.endswith("/effects/resources.json"):
+            return httpx.Response(200, json=effects)
+        raise AssertionError(request.url)
+
+    with ChartResourceStore(
+        tmp_path,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    ) as store:
+        first = store.source_revision(2862)
+        second = store.source_revision(2862)
+
+    expected = build_video_source_revision(
+        engine_release="r1",
+        chart_sha256=hashlib.sha256(chart).hexdigest(),
+        effects_manifest_sha256=effect_manifest_sha256(effects),
+    )
+    assert first == second == expected
+    chart_calls = [item for item in calls if "/chart/2862.txt" in item[0]]
+    assert [item[1] for item in chart_calls] == [None, '"chart-v1"']

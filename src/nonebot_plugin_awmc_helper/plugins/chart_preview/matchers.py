@@ -22,6 +22,13 @@ from .preview import (
     render_prepared,
 )
 from ...config import plugin_config
+from .chu_video import (
+    ChuVideoPreview,
+    chu_video_tips_text,
+    format_chu_video_info,
+    render_chu_video_target,
+    resolve_chu_video_target,
+)
 from ...core.ext import ExtError
 from .chu_static import (
     CHU_STATIC_USAGE,
@@ -29,7 +36,6 @@ from .chu_static import (
     ChuStaticPreview,
     chu_static_tips_text,
     format_chu_static_info,
-    prepare_chu_static_preview,
 )
 from ...constants import root_song_id
 from ...core.help import CommandSpec, help_registry
@@ -46,6 +52,8 @@ from ...core.render.chart_stats import (
     format_note_distribution,
 )
 from ...core.render.chart_video import DEFAULT_HI_SPEED, normalize_hi_speed
+from ...core.render.chunithm_chart_video.encoder import ChartVideoEncodingError
+from ...core.render.chunithm_chart_video.resources import ChartVideoResourceError
 
 # 共享入口：handler 按会话当前游戏视图分派，舞萌出动态视频、中二出静态叠图。
 chart_preview = on_command("谱面预览", block=True)
@@ -289,6 +297,54 @@ async def _deliver_chu_static(
     raise FinishedException
 
 
+async def _deliver_chu_video(
+    bot: Bot,
+    event: Event,
+    item: ChuVideoPreview,
+) -> NoReturn:
+    """发送中二视频 + 歌曲信息 + 使用提示，与舞萌视频消息同构。"""
+    song_text = format_chu_video_info(item)
+    tips_text = chu_video_tips_text()
+    info_text = f"{song_text}\n\n{tips_text}"
+    http_url = await _filehost_url(item.result.path) if is_ob11(bot) else None
+    if http_url is not None:
+        video = UniMessage.video(url=http_url, name=item.result.path.name)
+        group_id = getattr(event, "group_id", None)
+        user_id = None if group_id is not None else getattr(event, "user_id", None)
+        if await try_send_forward(
+            bot,
+            [video, song_text, tips_text],
+            group_id=group_id,
+            user_id=user_id,
+        ):
+            raise FinishedException
+        try:
+            await video.send()
+        except BaseActionFailed as exc:
+            logger.warning(f"中二视频 FileHost 发送失败（{exc!r}），降级 Base64")
+        else:
+            await UniMessage.text(info_text).send()
+            raise FinishedException
+    video = UniMessage.video(
+        raw=await asyncio.to_thread(item.result.path.read_bytes),
+        mimetype="video/mp4",
+        name=item.result.path.name,
+    )
+    if is_ob11(bot):
+        group_id = getattr(event, "group_id", None)
+        user_id = None if group_id is not None else getattr(event, "user_id", None)
+        if await try_send_forward(
+            bot,
+            [video, song_text, tips_text],
+            group_id=group_id,
+            user_id=user_id,
+        ):
+            raise FinishedException
+    await video.send()
+    await UniMessage.text(info_text).send()
+    raise FinishedException
+
+
 async def _resolve_normal_entry(name: str):
     """普通谱面定位：数字 id 直查，否则别名/标题链（多命中列 id）。"""
     entry = None
@@ -371,7 +427,14 @@ async def _list_utage(uts, song) -> None:
 
 
 @chart_preview.handle()
-@handle_errors(except_with_message=(ValueError, ExtError))
+@handle_errors(
+    except_with_message=(
+        ValueError,
+        ExtError,
+        ChartVideoEncodingError,
+        ChartVideoResourceError,
+    )
+)
 async def _(
     bot: Bot,
     event: Event,
@@ -385,10 +448,15 @@ async def _(
         if not text:
             await UniMessage.text(CHU_STATIC_USAGE).finish(at_sender=True)
         try:
-            item = await prepare_chu_static_preview(text)
+            target = await resolve_chu_video_target(text)
+            if target.cached is None:
+                await UniMessage.text(" 中二动态谱面渲染中；完成后自动发送。").send(
+                    at_sender=True
+                )
+            item = await render_chu_video_target(target)
         except ChuStaticNotice as notice:
             await UniMessage.text(notice.text).finish(at_sender=True)
-        await _deliver_chu_static(bot, event, item)
+        await _deliver_chu_video(bot, event, item)
         return
 
     if not text:
@@ -449,11 +517,10 @@ help_registry.declare(
             games=_MULTI_GAMES,
             matcher=chart_preview,
             name="谱面预览",
-            brief="按当前游戏视图分派：舞萌动态视频，中二 sdvx 静态叠图",
+            brief="按当前游戏视图分派：舞萌/中二动态谱面视频",
             detail=(
                 "格式：谱面预览 <难度色>+<歌名/别名/id>\n"
-                "按当前游戏视图自动切换：舞萌输出动态谱面视频，中二直接叠合"
-                "图片源提供的三层静态谱面图。\n"
+                "按当前游戏视图自动切换：舞萌与中二均输出动态谱面视频。\n"
                 "舞萌难度色：绿/黄/红/紫/白（宴谱用 宴+<id>），缺省紫=MASTER；"
                 "可选 [谱面流速] [时间范围]。\n"
                 "谱面流速：3–9.75、步长 0.25，默认 7.0；非法值回退默认。\n"
@@ -464,14 +531,11 @@ help_registry.declare(
                 "buddy 宴谱输出 1200×600：左侧 1P、右侧 2P，歌曲信息分别给 "
                 "1P/2P 物量。\n"
                 "国服先行曲等暂无谱面数据的曲目无法预览。\n"
-                "中二难度色：绿/黄/红/紫/黑/WE（缺省紫=MASTER）；当前源"
-                "未覆盖的难度会提示暂无静态图片，后续补充图片源无需改指令。\n"
-                "中二静态图直接叠合图片源已经按小节切分好的 bg/obj/bar 三层"
-                "原图，保留自然分辨率，不重新排版。\n"
+                "中二难度色：绿/黄/红/紫/黑/WE（缺省紫=MASTER），输出关闭"
+                "谱面背景与游玩模式的 720p 动态视频。\n"
                 "同曲有多张 WORLD'S END 时，按返回列表使用"
                 "「谱面预览 WE+<we_id>」指定。\n"
-                "结果均为合并转发（舞萌：视频 + 歌曲信息 + 调整提示；"
-                "中二：静态谱面图 + 歌曲信息 + 使用提示）；协议端不支持"
+                "结果均为合并转发（视频 + 歌曲信息 + 使用提示）；协议端不支持"
                 "时自动降级为普通消息。"
             ),
         ),
