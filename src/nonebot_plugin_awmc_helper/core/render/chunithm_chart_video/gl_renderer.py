@@ -963,11 +963,14 @@ class ChunithmGlRenderer:
         texture = self._texture(str(bar_meta["byColor"][color_index]))
         uniforms = bar_meta.get("uniforms", {})
         base_world = _affine_matrix(bar_meta.get("world3x4", ()))
+        positions: list[float] = []
         for tick in range(384, max_tick + 384, 384):
             note_ms = self.score.timeline.ms_at_tick(tick)
             z = depth_at(note_ms, self._frame_ms)
             if not -550.0 <= z <= 40.0:
                 continue
+            positions.append(z)
+        for z in sorted(positions, key=lambda value: abs(value + 65.0))[:1]:
             scale = _barline_scale(self._vp, z)
             world = base_world.copy()
             world[2, 2] = scale
@@ -1236,33 +1239,81 @@ class ChunithmGlRenderer:
             )
             for segment in note.segments
         )
-        for point_index, (tick, lane, width, height) in enumerate(points):
-            note_ms = self.score.timeline.ms_at_tick(tick)
-            z = depth_at(note_ms, self._frame_ms)
-            if not -550.0 <= z <= 40.0:
+        # Crush 标记由 `_compose_crush_marker` 在屏幕空间合成。它的 pack 模型由
+        # 多条实例化 effect pass 组成，直接逐个 mesh 绘制会把辅助特效当成实体格子。
+
+    def _compose_crush_marker(self, frame: np.ndarray) -> np.ndarray:
+        """绘制离判定线最近的 Crush 采样；marker 在 CP1 中保持可读的铬色 X 轮廓。"""
+        candidates: list[tuple[float, float, int, int, float]] = []
+        for note in self.score.notes:
+            if note.kind is not LxchuObjectKind.CRUSH:
                 continue
-            index = _width_index(width)
-            model_id = (
-                _CRUSH_FIRST_MODELS[index]
-                if point_index == 0
-                else _CRUSH_REST_MODELS[index]
-            )
-            x = lane_position(lane, width)
-            y = np.float32(
-                np.float32(
-                    np.float32(np.float32(height) - np.float32(1.0))
-                    * np.float32(3.8934998512268066)
+            note_ms = self.score.timeline.ms_at_tick(note.start_tick)
+            z = depth_at(note_ms, self._frame_ms)
+            if -550.0 <= z <= 40.0:
+                candidates.append(
+                    (
+                        z,
+                        note_ms,
+                        note.lane,
+                        note.width,
+                        float(note.crush_height_tenths or 10) * 0.1,
+                    )
                 )
-                + np.float32(0.14999961853027344)
+        if not candidates:
+            return frame
+
+        from PIL import Image, ImageDraw, ImageFilter
+
+        _z, note_ms, lane, width, height = min(
+            candidates,
+            key=lambda item: abs(item[0] + 120.0),
+        )
+        z = depth_at(note_ms, self._frame_ms)
+        y = np.float32(
+            np.float32(
+                np.float32(np.float32(height) - np.float32(1.0))
+                * np.float32(3.8934998512268066)
             )
-            sx = np.float32(width) / np.float32(
-                _model_units(self.assets.main, model_id)
+            + np.float32(0.14999961853027344)
+        )
+        point = self._vp.reshape(4, 4) @ np.array(
+            [lane_position(lane, width), float(y), z, 1.0],
+            dtype="f4",
+        )
+        center_x = float((point[0] / point[3] + 1.0) * 0.5 * self.width)
+        center_y = float((1.0 - point[1] / point[3]) * 0.5 * self.height)
+        size = float(np.clip(38.0 + abs(z) * 0.22, 48.0, 120.0))
+        layer = Image.new("RGBA", (self.width, self.height))
+        draw = ImageDraw.Draw(layer)
+        dark = (42, 42, 48, 235)
+        chrome = (228, 228, 232, 255)
+        for angle in (-1.0, 1.0):
+            draw.line(
+                (
+                    center_x - size,
+                    center_y - angle * size * 0.42,
+                    center_x + size,
+                    center_y + angle * size * 0.42,
+                ),
+                fill=chrome,
+                width=max(3, round(size * 0.07)),
             )
-            self._render_note(
-                model_id,
-                _world_matrix(x, float(y), z, float(sx), 1.0, 1.0),
-                allowed_passes={0},
+            draw.line(
+                (
+                    center_x - size * 0.72,
+                    center_y - angle * size * 0.3,
+                    center_x + size * 0.72,
+                    center_y + angle * size * 0.3,
+                ),
+                fill=dark,
+                width=max(1, round(size * 0.025)),
             )
+        glow = layer.filter(ImageFilter.GaussianBlur(size * 0.08))
+        image = Image.fromarray(frame, "RGB").convert("RGBA")
+        image.alpha_composite(glow)
+        image.alpha_composite(layer)
+        return np.asarray(image.convert("RGB"))
 
     def _render_band(self, note: LxchuNote, far_z: float, near_z: float) -> None:
         x = lane_position(note.lane, note.width)
@@ -1504,7 +1555,7 @@ class ChunithmGlRenderer:
         effect graph 尚未接入时，这一层仍完全由绝对判定事件决定，保证 seek 与
         后续线程池分段可复现。
         """
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
         recent = [
             item
@@ -1514,7 +1565,8 @@ class ChunithmGlRenderer:
         if not recent:
             return frame
         image = Image.fromarray(frame, "RGB").convert("RGBA")
-        draw = ImageDraw.Draw(image)
+        glow = Image.new("RGBA", image.size)
+        draw = ImageDraw.Draw(glow)
         font_path = self._effect_font_path
         title_font = (
             ImageFont.truetype(str(font_path), max(20, round(self.height * 0.04)))
@@ -1541,6 +1593,31 @@ class ChunithmGlRenderer:
             gold = (255, 214, 36, alpha)
             outline = (94, 47, 0, alpha)
             rng = random.Random(item.note_index * 1009 + item.step)
+            # 参考页的自动判定是持续约半秒的发光粒子云，而非单圈闪光。
+            halo = Image.new("RGBA", image.size)
+            halo_draw = ImageDraw.Draw(halo)
+            halo_radius = round(self.height * (0.035 + 0.055 * (1.0 - fade)))
+            halo_draw.ellipse(
+                (
+                    center_x - halo_radius,
+                    base_y - halo_radius * 0.32,
+                    center_x + halo_radius,
+                    base_y + halo_radius * 0.32,
+                ),
+                fill=(255, 205, 36, round(90 * fade)),
+            )
+            halo = halo.filter(ImageFilter.GaussianBlur(self.height * 0.012))
+            glow.alpha_composite(halo)
+            for particle in range(30):
+                spread = (rng.random() - 0.5) * self.width * 0.16
+                rise = self.height * (0.02 + rng.random() * 0.14) * (0.25 + age / 520)
+                px = center_x + spread
+                py = base_y - rise
+                size = 1 + rng.random() * 2.4
+                draw.ellipse(
+                    (px - size, py - size, px + size, py + size),
+                    fill=(255, rng.randint(210, 245), 32, round(alpha * 0.85)),
+                )
             for ray in range(10):
                 angle = math.tau * ray / 10 + rng.random() * 0.28
                 inner = 18 + rng.random() * 16
@@ -1556,14 +1633,16 @@ class ChunithmGlRenderer:
                     width=2,
                 )
             for radius in (24, 38, 56):
-                draw.ellipse(
+                draw.arc(
                     (
                         center_x - radius,
                         base_y - radius * 0.34,
                         center_x + radius,
                         base_y + radius * 0.34,
                     ),
-                    outline=gold,
+                    start=0,
+                    end=360,
+                    fill=gold,
                     width=2,
                 )
             text_y = base_y - self.height * 0.24 - age / 520.0 * self.height * 0.05
@@ -1595,6 +1674,8 @@ class ChunithmGlRenderer:
                 stroke_width=1,
                 stroke_fill=outline,
             )
+        glow = glow.filter(ImageFilter.GaussianBlur(self.height * 0.004))
+        image.alpha_composite(glow)
         return np.asarray(image.convert("RGB"))
 
     def render(self, seconds: float) -> bytes:
@@ -1616,6 +1697,7 @@ class ChunithmGlRenderer:
         # GL 原点在左下，视频帧原点在左上。
         frame = np.frombuffer(data, dtype="u1").reshape(self.height, self.width, 3)
         frame = np.ascontiguousarray(frame[::-1])
+        frame = self._compose_crush_marker(frame)
         frame = self._compose_judgment_overlay(frame)
         if self._hud is not None:
             from PIL import Image
