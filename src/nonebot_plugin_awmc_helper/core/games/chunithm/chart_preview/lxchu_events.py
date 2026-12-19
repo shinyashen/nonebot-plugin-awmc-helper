@@ -295,6 +295,106 @@ class LxchuScore:
     slide_events: tuple[LxchuSlideEvent, ...] = ()
 
 
+def region_key_at(
+    notes: tuple[LxchuNote, ...],
+    tick: float,
+    lane: int,
+    width: int,
+) -> int:
+    """返回覆盖给定位置与 lane span 的最高 SLA region key。
+
+    对应 ``bandFrame.ts::regionKeyAt``。``lxchu/1`` 的 region 就是 SLA 对象，
+    其 ``sla_count`` 同时是占用区域 key。上游在 beat 坐标上加半个 tick 的容差，
+    让恰好落在 region 起点的音符仍被包含。
+    """
+    if not (float("-inf") < tick < float("inf")):
+        raise ValueError("region 查询 tick 必须是有限数")
+    if not 0 <= lane <= 16 or not 1 <= width <= 16:
+        raise ValueError("region 查询 lane/width 越界")
+
+    position = tick + 0.5
+    key = 0
+    for note in notes:
+        if note.kind is not LxchuObjectKind.SLA:
+            continue
+        candidate = note.sla_count or 0
+        if key >= candidate:
+            continue
+        if position < note.start_tick or position >= note.end_tick:
+            continue
+        if lane < note.lane:
+            continue
+        if lane + width <= note.lane + note.width:
+            key = candidate
+    return key
+
+
+def timeline_integral_ms(
+    timeline: LxchuTimeline,
+    key: int,
+    from_ms: float,
+    to_ms: float,
+) -> float:
+    """复刻 ``timing.ts::timelineIntegral`` 的 binary32 累加顺序。
+
+    key 0 使用全局 scroll 行，其它 key 使用同 layer 的 speed 行。没有对应时间行、
+    或反向查询时，上游返回舍入后的 ``to``。
+    """
+    if type(key) is not int or key < 0:
+        raise ValueError("timeline key 必须是非负整数")
+    start_bound = _f32(from_ms)
+    end_bound = _f32(to_ms)
+    if not (
+        float("-inf") < start_bound < float("inf")
+        and float("-inf") < end_bound < float("inf")
+    ):
+        raise ValueError("timeline integral 边界必须是有限数")
+    if start_bound > end_bound:
+        return end_bound
+
+    rows = (
+        timeline.scrolls
+        if key == 0
+        else tuple(event for event in timeline.speeds if event.layer == key)
+    )
+    if not rows:
+        return end_bound
+
+    accumulated = end_bound
+    for event in rows:
+        event_start = _f32(timeline.ms_at_tick(event.start_tick))
+        if event_start >= end_bound:
+            break
+        event_end = _f32(timeline.ms_at_tick(event.end_tick))
+        if start_bound >= event_end:
+            continue
+        overlap_start = max(event_start, start_bound)
+        overlap_end = min(event_end, end_bound)
+        if overlap_start > overlap_end:
+            continue
+        accumulated = _f32(
+            _f32(_f32(overlap_end - overlap_start) * _f32(event.value - 1.0))
+            + accumulated
+        )
+    return accumulated
+
+
+def effective_time_ms(
+    timeline: LxchuTimeline,
+    key: int,
+    note_ms: float,
+    now_ms: float,
+) -> float:
+    """把未来音符时间按 key 对应的速度/scroll 行重新积分。"""
+    return timeline_integral_ms(timeline, key, now_ms, note_ms)
+
+
+def timeline_frames_at(timeline: LxchuTimeline, now_ms: float) -> float:
+    """返回 key 0 的绝对 60 Hz 动画时钟，包含上游 216000 origin。"""
+    position = timeline_integral_ms(timeline, 0, 0.0, now_ms)
+    return _f32(_f32(position * _f32(0.06)) + 216_000.0)
+
+
 class _Cursor:
     def __init__(self, line: LxchuLine):
         self.line = line
@@ -751,5 +851,9 @@ __all__ = [
     "LxchuSpeedEvent",
     "LxchuTimeline",
     "LxchuTimelineEvent",
+    "effective_time_ms",
     "parse_lxchu_score",
+    "region_key_at",
+    "timeline_frames_at",
+    "timeline_integral_ms",
 ]

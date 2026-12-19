@@ -11,6 +11,7 @@ import struct
 from enum import Enum
 from math import ceil
 from bisect import bisect_right
+from itertools import pairwise
 from dataclasses import replace, dataclass
 
 from .judge_timing import JudgeTimingConfig
@@ -41,16 +42,65 @@ DEFAULT_COMBO_BPM = 240.0
 DEFAULT_JUDGE_LEAD_MS = -1000.0 / STEPS_PER_SECOND
 # 页面 AudioBuffer 两侧的内部余量；只用于 buffer/media 映射，绝不加到 chart step。
 MUSIC_PADDING_SECONDS = 2.0
+JUDGE_TIMING_OFFSETS = (
+    -2.0,
+    -1.9,
+    -1.8,
+    -1.7,
+    -1.6,
+    -1.5,
+    -1.4,
+    -1.3,
+    -1.2,
+    -1.1,
+    -1.0,
+    -0.9,
+    -0.8,
+    -0.7,
+    -0.6,
+    -0.5,
+    -0.4,
+    -0.3,
+    -0.2,
+    -0.1,
+    0.0,
+    0.1,
+    0.2,
+    0.3,
+    0.4,
+    0.5,
+    0.6,
+    0.7,
+    0.8,
+    0.9,
+    1.0,
+    1.1,
+    1.2,
+    1.3,
+    1.4,
+    1.5,
+    1.6,
+    1.7,
+    1.8,
+    1.9,
+    2.0,
+)
 
 # depth=-550 的窗口下界：-550 = -65 - (frames × 1.5 × speed)。
 _DEFAULT_APPROACH_MS = (550.0 - 65.0) / (1.5 * DEFAULT_SPEED) / 0.06
 
-AIR_HOLD_BODY_PART = 0xFFFE
+AIR_HOLD_HEAD_PART = 0xFFFE
+AIR_HOLD_BODY_PART = 0xFFFD
 AIR_HOLD_PLAIN_PART = 0xFFFB
-AIR_HOLD_BAR_PART = 0xFFFD
-AIR_HOLD_CAP_PART = 0xFFFC
+AIR_HOLD_TAIL_PART = 0xFFFC
+# 旧名称对应上游 lifecycle family 的句柄名，保留给调用方迁移。
+AIR_HOLD_BAR_PART = AIR_HOLD_BODY_PART
+AIR_HOLD_CAP_PART = AIR_HOLD_TAIL_PART
 AIR_SLIDE_HEAD_PART = 0xFFFF
 PLAIN_AIR_PART = 0xFFFA
+GROUND_MAIN_PART = 0xFFF8
+GROUND_TAIL_PART = 0xFFF7
+SLIDE_JOINT_PART_BASE = 0xE000
 BAND_ENDED = 3
 
 _CONFIG_GROUND_WINDOWS = 0x588
@@ -195,6 +245,51 @@ class _BakeRows:
         self.air_bands.append((step, note, mode, self._sequence))
 
 
+def air_hold_element_ticks(holds: tuple[LxchuAirHold, ...]) -> tuple[int, ...]:
+    """复刻 lxchu AIR-HOLD 链生成的 element joints。
+
+    前一段以 ``->`` shown 结束时，后续对象在当前链起点生成一个 joint；最后一段
+    自身 shown 时，再在最终 tail 生成 terminal element。
+    """
+    if not holds:
+        return ()
+    ticks = [
+        current.start_tick for previous, current in pairwise(holds) if previous.shown
+    ]
+    if holds[-1].shown:
+        ticks.append(holds[-1].end_tick)
+    return tuple(ticks)
+
+
+def air_hold_tint_mode(
+    *,
+    held_frames: float,
+    hold_start: float,
+    head_early: float,
+    centre: float,
+    hold_end: float,
+    thresholds: tuple[float, ...],
+) -> int:
+    """按上游 ``holdCheck`` 计算 AIR-HOLD/AIR-SLIDE band tint。"""
+    if _f32(hold_start + head_early) > held_frames:
+        return 0
+    if hold_start > held_frames:
+        return 0
+    at = min(hold_end, _f32(held_frames - hold_start))
+    gap = _f32(at - max(at, centre))
+    for index, threshold in enumerate(thresholds):
+        if _f32(threshold) >= gap:
+            return 1 if index == 0 else 2
+    return 2
+
+
+def slide_joint_part(index: int) -> int:
+    """上游 ``slideJointPart``：ground SLIDE 闭合 joint 的 observed part。"""
+    if type(index) is not int or not 0 <= index < 0x1000:
+        raise ValueError(f"SLIDE joint 索引越界：{index}")
+    return SLIDE_JOINT_PART_BASE + index
+
+
 def step_for_ms(time_ms: float) -> int:
     """毫秒对应的 120 Hz step，复刻参考实现的边界修正。"""
     seconds = time_ms / 1000.0
@@ -331,6 +426,12 @@ class LxchuLifecycle:
             return 0.0
         return struct.unpack_from("<f", config.data, offset)[0]
 
+    def _judge_timing_offset(self) -> float:
+        row = self.settings.judge_timing_row
+        if 0 <= row < len(JUDGE_TIMING_OFFSETS):
+            return _f32(JUDGE_TIMING_OFFSETS[row])
+        return 0.0
+
     def _autoplay_threshold(self) -> float:
         config = self.settings.judge_config
         if config is None:
@@ -378,14 +479,29 @@ class LxchuLifecycle:
         )
         return base + int(direction > 2)
 
-    def _air_centre(self, row: int) -> float:
+    def _air_shift(self, row: int) -> float:
         if self.settings.judge_config is None:
             return 0.0
-        shift = _f32(
+        return _f32(
             _f32(self._config_float(_CONFIG_AIR_SHIFT))
             + _f32(self._config_float(_CONFIG_AIR_ROWS + _CONFIG_AIR_ROW_BYTES * row))
         )
-        return _f32(_f32(0.0 + shift))
+
+    def _air_centre(self, row: int) -> float:
+        return _f32(_f32(0.0 + self._judge_timing_offset()) + self._air_shift(row))
+
+    def _air_early(self, row: int) -> float:
+        if self.settings.judge_config is None:
+            return 0.0
+        return _f32(
+            _f32(
+                self._config_float(
+                    _CONFIG_AIR_ROWS + 0x14 + _CONFIG_AIR_ROW_BYTES * row
+                )
+                + self._judge_timing_offset()
+            )
+            + self._air_shift(row)
+        )
 
     def _air_step(self, time_ms: float, row: int) -> int:
         frames = _f32(_f32(time_ms) * _f32(0.06))
@@ -425,6 +541,28 @@ class LxchuLifecycle:
         return max(
             0,
             math.floor(self.score.timeline.ms_at_tick(tick) * STEPS_PER_SECOND / 1000),
+        )
+
+    def _air_hold_mode(
+        self,
+        *,
+        held_frames: float,
+        hold_start: float,
+        head_early: float,
+        centre: float,
+        hold_end: float,
+    ) -> int:
+        """上游 AIR-HOLD holdCheck 的自动播放 tint mode。"""
+        thresholds = tuple(
+            _f32(self._config_float(offset)) for offset in _CONFIG_HOLD_THRESHOLDS
+        )
+        return air_hold_tint_mode(
+            held_frames=held_frames,
+            hold_start=hold_start,
+            head_early=head_early,
+            centre=centre,
+            hold_end=hold_end,
+            thresholds=thresholds,
         )
 
     def _bpm_at_tick(self, tick: int) -> float:
@@ -598,14 +736,62 @@ class LxchuLifecycle:
                 else None
             )
             if kind not in {LxchuObjectKind.SLA, LxchuObjectKind.CRUSH}:
+                head_step = self._primary_head_step(note)
                 rows.judgments.append(
                     self._judge_at(
-                        step=self._primary_head_step(note),
+                        step=head_step,
                         note_index=index,
                         component=LxchuJudgeComponent.NOTE,
                         phase=0,
                     )
                 )
+                if kind is LxchuObjectKind.HOLD:
+                    self._model_visibility(
+                        rows,
+                        note=index,
+                        part=GROUND_MAIN_PART,
+                        spawn=spawn,
+                        active=active,
+                        hide=head_step,
+                    )
+                    self._model_visibility(
+                        rows,
+                        note=index,
+                        part=GROUND_TAIL_PART,
+                        spawn=spawn,
+                        active=active,
+                        hide=self._tick_step(self._body_end_tick(note)),
+                    )
+                elif kind is LxchuObjectKind.SLIDE:
+                    self._model_visibility(
+                        rows,
+                        note=index,
+                        part=GROUND_MAIN_PART,
+                        spawn=spawn,
+                        active=active,
+                        hide=head_step,
+                    )
+                    for segment_index, segment in enumerate(note.segments):
+                        last = segment_index == len(note.segments) - 1
+                        if not last and not segment.shown:
+                            continue
+                        self._model_visibility(
+                            rows,
+                            note=index,
+                            part=slide_joint_part(segment_index),
+                            spawn=spawn,
+                            active=active,
+                            hide=self._tick_step(segment.end_tick),
+                        )
+                else:
+                    self._model_visibility(
+                        rows,
+                        note=index,
+                        part=GROUND_MAIN_PART,
+                        spawn=spawn,
+                        active=active,
+                        hide=head_step,
+                    )
             if kind is LxchuObjectKind.HOLD:
                 head_step = self._primary_head_step(note)
                 band_end = head_step
@@ -782,11 +968,34 @@ class LxchuLifecycle:
                     [head, timed.end_step + 1, *element_steps],
                     default=head,
                 )
+                row = self._air_row(note)
+                head_frames = _f32(_f32(parent_ms) * _f32(0.06))
+                tail_frames = _f32(
+                    _f32(
+                        self.score.timeline.ms_at_tick(air_slide.segments[-1].end_tick)
+                    )
+                    * _f32(0.06)
+                )
+                centre = self._air_centre(row)
+                head_early = self._air_early(row)
+                hold_end = _f32(_f32(tail_frames - head_frames) + centre)
                 rows.air_band(max(active, head - 1), index, 1)
+                for step in range(max(active, head), end):
+                    mode = self._air_hold_mode(
+                        held_frames=_f32(_f32(step * 0.5) - centre),
+                        hold_start=head_frames,
+                        head_early=head_early,
+                        centre=centre,
+                        hold_end=hold_end,
+                    )
+                    rows.air_band(step, index, mode)
                 rows.air_band(end, index, BAND_ENDED)
             if air_holds:
                 parent_ms = self.score.timeline.ms_at_tick(self._parent_air_tick(note))
                 head = self._air_step(parent_ms, self._air_row(note))
+                hold_elements = air_hold_element_ticks(tuple(air_holds))
+                final_ms = self.score.timeline.ms_at_tick(air_holds[-1].end_tick)
+                final_step = self._air_step(final_ms, 6)
                 rows.judgments.append(
                     self._judge_at(
                         step=head,
@@ -796,20 +1005,26 @@ class LxchuLifecycle:
                         part=LxchuJudgePart.SECONDARY,
                     )
                 )
-                parts = (
-                    AIR_HOLD_BODY_PART,
-                    AIR_HOLD_PLAIN_PART,
-                    AIR_HOLD_BAR_PART,
-                    AIR_HOLD_CAP_PART,
+                self._model_visibility(
+                    rows,
+                    note=index,
+                    part=AIR_HOLD_HEAD_PART,
+                    spawn=spawn,
+                    active=active,
+                    hide=head,
                 )
-                for part in parts:
+                for part in (
+                    AIR_HOLD_PLAIN_PART,
+                    AIR_HOLD_BODY_PART,
+                    AIR_HOLD_TAIL_PART,
+                ):
                     self._model_visibility(
                         rows,
                         note=index,
                         part=part,
                         spawn=spawn,
                         active=active,
-                        hide=timed.end_step + 1,
+                        hide=final_step,
                     )
                 for tick, _flag in self._air_hold_ticks(note.attachments):
                     rows.judgments.append(
@@ -821,19 +1036,12 @@ class LxchuLifecycle:
                             part=LxchuJudgePart.SECONDARY,
                         )
                     )
-                hold_element_steps: list[tuple[int, bool]] = []
-                for attach_index, hold in enumerate(air_holds):
-                    if attach_index and hold.shown:
-                        continue
-                    if attach_index:
-                        hold_element_steps.append((hold.end_tick, False))
-                if air_holds[-1].shown:
-                    hold_element_steps.append((air_holds[-1].end_tick, True))
-                for element_index, (tick, final) in enumerate(hold_element_steps):
+                for element_index, tick in enumerate(hold_elements):
                     step = self._air_step(
                         self.score.timeline.ms_at_tick(tick),
                         6,
                     )
+                    final = element_index == len(hold_elements) - 1
                     rows.judgments.append(
                         self._judge_at(
                             step=step,
@@ -859,15 +1067,23 @@ class LxchuLifecycle:
                 rows.air_band(spawn, index, 0)
                 rows.air_band(spawn + 1, index, BAND_ENDED)
                 rows.air_band(active, index, 0)
-                if hold_element_steps:
-                    rows.air_band(
-                        self._air_step(
-                            self.score.timeline.ms_at_tick(hold_element_steps[-1][0]),
-                            6,
-                        ),
-                        index,
-                        BAND_ENDED,
+                row = self._air_row(note)
+                head_frames = _f32(_f32(parent_ms) * _f32(0.06))
+                tail_frames = _f32(_f32(final_ms) * _f32(0.06))
+                centre = self._air_centre(row)
+                hold_start = _f32(head_frames + self._judge_timing_offset())
+                hold_end = _f32(_f32(tail_frames - head_frames) + centre)
+                head_early = self._air_early(row)
+                for step in range(active, final_step):
+                    mode = self._air_hold_mode(
+                        held_frames=_f32(_f32(step * 0.5) - centre),
+                        hold_start=hold_start,
+                        head_early=head_early,
+                        centre=centre,
+                        hold_end=hold_end,
                     )
+                    rows.air_band(step, index, mode)
+                rows.air_band(final_step, index, BAND_ENDED)
 
         return rows
 
@@ -1141,6 +1357,14 @@ class LxchuLifecycle:
 
 
 __all__ = [
+    "AIR_HOLD_BAR_PART",
+    "AIR_HOLD_BODY_PART",
+    "AIR_HOLD_CAP_PART",
+    "AIR_HOLD_HEAD_PART",
+    "AIR_HOLD_PLAIN_PART",
+    "AIR_HOLD_TAIL_PART",
+    "AIR_SLIDE_HEAD_PART",
+    "BAND_ENDED",
     "DEFAULT_JUDGE_LEAD_MS",
     "DEFAULT_JUDGE_TIMING_ROW",
     "DEFAULT_MUSIC_GAIN",
@@ -1149,6 +1373,7 @@ __all__ = [
     "DEFAULT_SPEED",
     "DEFAULT_SPEED_ROW",
     "MUSIC_PADDING_SECONDS",
+    "PLAIN_AIR_PART",
     "STEPS_PER_SECOND",
     "LxchuHudState",
     "LxchuJudgeComponent",
@@ -1159,6 +1384,9 @@ __all__ = [
     "LxchuSnapshot",
     "LxchuTimedNote",
     "LxchuVisibleNote",
+    "air_hold_element_ticks",
+    "air_hold_tint_mode",
     "ms_for_step",
+    "slide_joint_part",
     "step_for_ms",
 ]

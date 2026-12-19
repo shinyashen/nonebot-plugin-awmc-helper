@@ -157,6 +157,150 @@ def test_air_attachment_events_have_secondary_part_and_elements():
     assert any(item.phase == 1 and not item.control for item in secondary)
 
 
+def test_air_hold_chain_elements_head_hide_and_tick_tint():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_lifecycle import (  # noqa: E501
+        BAND_ENDED,
+        AIR_HOLD_HEAD_PART,
+        air_hold_element_ticks,
+    )
+
+    lifecycle = _lifecycle(
+        "bpm 0 120",
+        "hold 384..768 0-3",
+        "  airhold -> 1152",
+        "  airhold ~> 1536",
+    )
+    holds = lifecycle.score.notes[0].attachments
+    assert air_hold_element_ticks(holds) == (1152,)
+
+    own_models = [
+        (round(item.time_seconds * 120), item.part, item.shown)
+        for item in lifecycle.score.air_model_events
+        if item.note == 0
+    ]
+    head_events = [item for item in own_models if item[1] == AIR_HOLD_HEAD_PART]
+    assert head_events[-1][2] is False
+    assert any(item[1] == 0 and item[2] for item in own_models)
+    assert any(item[1] == 1 and item[2] for item in own_models)
+
+    modes = [
+        (round(item.time_seconds * 120), item.mode)
+        for item in lifecycle.score.air_band_events
+        if item.note == 0
+    ]
+    assert any(mode == 1 for _step, mode in modes)
+    assert modes[-1][1] == BAND_ENDED
+
+
+def test_air_hold_element_chain_uses_previous_shown_flag():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_lifecycle import (  # noqa: E501
+        air_hold_element_ticks,
+    )
+
+    shown_shown = _lifecycle(
+        "bpm 0 120",
+        "hold 384..768 0-3",
+        "  airhold -> 1152",
+        "  airhold -> 1536",
+    )
+    assert air_hold_element_ticks(shown_shown.score.notes[0].attachments) == (
+        1152,
+        1536,
+    )
+
+    shown_curve = _lifecycle(
+        "bpm 0 120",
+        "hold 384..768 0-3",
+        "  airhold -> 1152",
+        "  airhold ~> 1536",
+    )
+    assert air_hold_element_ticks(shown_curve.score.notes[0].attachments) == (1152,)
+
+    curve_shown = _lifecycle(
+        "bpm 0 120",
+        "hold 384..768 0-3",
+        "  airhold ~> 1152",
+        "  airhold -> 1536",
+    )
+    assert air_hold_element_ticks(curve_shown.score.notes[0].attachments) == (1536,)
+
+
+def test_air_hold_tint_mode_ports_none_partial_and_full_paths():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_lifecycle import (  # noqa: E501
+        air_hold_tint_mode,
+    )
+
+    assert (
+        air_hold_tint_mode(
+            held_frames=-1,
+            hold_start=0,
+            head_early=-10,
+            centre=-0.5,
+            hold_end=20,
+            thresholds=(12, 12, 24, 36),
+        )
+        == 0
+    )
+    assert (
+        air_hold_tint_mode(
+            held_frames=0,
+            hold_start=0,
+            head_early=-10,
+            centre=-0.5,
+            hold_end=20,
+            thresholds=(12, 12, 24, 36),
+        )
+        == 1
+    )
+    assert (
+        air_hold_tint_mode(
+            held_frames=0,
+            hold_start=0,
+            head_early=-10,
+            centre=-0.5,
+            hold_end=20,
+            thresholds=(-1, 12, 24, 36),
+        )
+        == 2
+    )
+
+
+def test_sla_region_key_and_effective_time_match_reference_rounding():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_events import (  # noqa: E501
+        region_key_at,
+        effective_time_ms,
+        timeline_frames_at,
+        timeline_integral_ms,
+    )
+
+    text = """
+&format=lxchu/1
+&title=REGION
+&artist=TEST
+&lv_3=1
+&chart_3=
+bpm 0 120
+speed:7 0..384 2
+scroll 0..384 2
+sla 0..768 0-15 7
+tap 0 0-3
+""".lstrip()
+    score = parse_lxchu_score(parse_lxchu(text, ChuDifficulty.MASTER))
+    assert region_key_at(score.notes, 0, 0, 4) == 7
+    assert region_key_at(score.notes, 767, 0, 4) == 7
+    assert region_key_at(score.notes, 768, 0, 4) == 0
+    assert region_key_at(score.notes, 0, 13, 4) == 0
+    assert timeline_integral_ms(score.timeline, 7, 0, 1000) == 2000
+    assert effective_time_ms(score.timeline, 7, 1000, 0) == 2000
+    assert timeline_integral_ms(score.timeline, 0, 0, 1000) == 2000
+    assert timeline_frames_at(score.timeline, 1000) == 216120
+
+
 def test_2862_canonical_score_timeline_when_local_snapshot_exists():
     from pathlib import Path
     from collections import Counter
@@ -244,6 +388,8 @@ def test_2862_canonical_score_timeline_when_local_snapshot_exists():
         )
         for item in lifecycle.score.air_model_events
         if item.note == 1053
+        and item.part not in {0xFFF7, 0xFFF8}
+        and not 0xE000 <= item.part < 0xF000
     ]
     assert air_slide_models == [
         (10214, 0, 0),
@@ -261,6 +407,126 @@ def test_2862_canonical_score_timeline_when_local_snapshot_exists():
         for item in lifecycle.score.air_band_events
         if item.note == 1053
     ] == [(10216, 0), (10314, 1), (10362, 3)]
+
+
+def test_real_2862_t20_band_modes_and_observed_parts_match_ts_oracle():
+    import json
+    from bisect import bisect_right
+    from pathlib import Path
+
+    root = Path(__file__).parents[1]
+    chart = root / (
+        "local/scratch/chu_chart_video_poc/service-cache/"
+        "f4cc741ce5670109746f659a113a7865552c6d97c5275fd1a9485a808e02da33.txt"
+    )
+    timing = root / "local/scratch/chu_chart_video_poc/cache_packs/judge-timing.bin"
+    oracle = root / "tests/data/chu_bands_2862_t20.json"
+    if not chart.exists() or not timing.exists():
+        pytest.skip("缺少本地 2862 lxchu 快照")
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuLifecycle,
+        JudgeTimingConfig,
+        LxchuRenderSettings,
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.air_runtime import (  # noqa: E501
+        ObservedModelStates,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_runtime import (  # noqa: E501
+        GROUND_MAIN_PART,
+        GROUND_TAIL_PART,
+        ObservedGroundStates,
+        slide_joint_part,
+    )
+
+    lifecycle = LxchuLifecycle(
+        parse_lxchu_score(parse_lxchu(chart.read_text(), ChuDifficulty.MASTER)),
+        LxchuRenderSettings(
+            judge_config=JudgeTimingConfig.from_bytes(timing.read_bytes())
+        ),
+    )
+    score = lifecycle.score
+    step = 2400
+    now = step / 120
+    air = ObservedModelStates(
+        len(score.notes),
+        score.air_model_events,
+        score.air_band_events,
+    )
+    ground = ObservedGroundStates(len(score.notes), score.air_model_events)
+    band_events: dict[int, list[tuple[float, int]]] = {}
+    slide_events: dict[int, list[tuple[float, int]]] = {}
+    for event in score.band_events:
+        band_events.setdefault(event.note, []).append((event.time_seconds, event.state))
+    for event in score.slide_events:
+        slide_events.setdefault(event.note, []).append((event.time_seconds, event.mode))
+
+    def state_at(events: list[tuple[float, int]] | None) -> int:
+        if not events:
+            return 0
+        index = bisect_right([item[0] for item in events], now) - 1
+        return events[index][1] if index >= 0 else 0
+
+    expected = json.loads(oracle.read_text(encoding="utf-8"))["observed"]
+    actual = []
+    for item in expected:
+        record = item["record"]
+        note = score.notes[record]
+        joints = (
+            [
+                (
+                    ground.shown_at(record, slide_joint_part(index), step)
+                    if ground.has(record, slide_joint_part(index))
+                    else None
+                )
+                for index in range(len(note.segments))
+            ]
+            if note.kind.value == "slide"
+            else []
+        )
+        actual.append(
+            {
+                "record": record,
+                "hasBand": record in band_events,
+                "band": state_at(band_events.get(record)),
+                "hasSlide": record in slide_events,
+                "slide": state_at(slide_events.get(record)),
+                "hasAirband": any(
+                    event.note == record for event in score.air_band_events
+                ),
+                "airband": air.mode_at(record, step),
+                "main": (
+                    ground.shown_at(record, GROUND_MAIN_PART, step)
+                    if ground.has(record, GROUND_MAIN_PART)
+                    else None
+                ),
+                "tail": (
+                    ground.shown_at(record, GROUND_TAIL_PART, step)
+                    if ground.has(record, GROUND_TAIL_PART)
+                    else None
+                ),
+                "joints": joints,
+            }
+        )
+
+    keys = (
+        "record",
+        "hasBand",
+        "band",
+        "hasSlide",
+        "slide",
+        "hasAirband",
+        "airband",
+        "main",
+        "tail",
+        "joints",
+    )
+    assert [{key: item[key] for key in keys} for item in actual] == [
+        {key: item[key] for key in keys} for item in expected
+    ]
 
 
 def test_combo_tempo_reduces_long_note_tick_interval():

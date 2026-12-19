@@ -51,8 +51,12 @@ from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuObjectKind,
     LxchuAirBandEvent,
     LxchuAirModelEvent,
+    region_key_at,
 )
-from ...games.chunithm.chart_preview.lxchu_lifecycle import LxchuLifecycle
+from ...games.chunithm.chart_preview.lxchu_lifecycle import (
+    LxchuLifecycle,
+    air_hold_element_ticks,
+)
 
 HEIGHT_BASE = np.float32(1.0)
 HEIGHT_SCALE = np.float32(3.8934998512268066)
@@ -256,8 +260,8 @@ BAND_RING_HEIGHT_MAX = np.float32(15.574000358581543)
 BAND_RING_SLOPE = np.float32(0.06420958042144775)
 BAND_RING_SPAN = np.float32(0.10000002384185791)
 BAND_RING_BASE = np.float32(0.6499999761581421)
-BAND_EDGE_HALF = np.float32(18.0)
-BAND_EDGE_HALF_NARROW = np.float32(12.0)
+BAND_EDGE_HALF = np.float32(1.9600000381469727)
+BAND_EDGE_HALF_NARROW = np.float32(0.9800000190734863)
 BAND_RING_SCALE_LOW = np.float32(0.75)
 BAND_RING_SCALE_HIGH = np.float32(0.6499999761581421)
 BASE_COLOUR = 0xFFFFFFFF
@@ -266,6 +270,43 @@ BAND_ALPHA = {0: (27, 255), 1: (80, 255), 2: (3, 128)}
 ORDER_FORWARD = (0, 2, 3, 0, 3, 1)
 ORDER_REVERSE = (0, 3, 2, 0, 1, 3)
 ORDER_EDGE = (0, 2, 3, 0, 3, 1, 0, 3, 2, 0, 1, 3)
+LADDER_PROFILE = "note/band/slide/2/13"
+LADDER_COLORS = (
+    "default",
+    "red",
+    "orange",
+    "yellow",
+    "lime",
+    "green",
+    "aqua",
+    "cyan",
+    "darkgreen",
+    "blue",
+    "purple",
+    "violet",
+    "pink",
+    "gray",
+    "black",
+    "none",
+)
+LADDER_UV_BITS = (
+    1042281188,
+    1064829767,
+    1063779513,
+    1062730937,
+    1061682361,
+    1060633785,
+    1059585209,
+    1058538311,
+    1057488057,
+    1055917710,
+    1053817202,
+    1051723406,
+    1049622898,
+    1036026640,
+    1023275968,
+    0,
+)
 
 
 class AirRuntimeError(RuntimeError):
@@ -277,6 +318,13 @@ class AirEvaluateResult:
     instances: tuple[NoteInstance, ...]
     bands: tuple[BandDraw, ...]
     unsupported: tuple[str, ...]
+
+
+@dataclass(slots=True)
+class AirBandStatics:
+    """AIR band family 跨帧共享的 zero-depth 参考值。"""
+
+    zero_depth: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,8 +416,19 @@ def _height_y(height: float) -> float:
 
 
 def _head_height(height: float) -> float:
-    return float(
-        _f32(_f32(_f32(_f32(height) - HEIGHT_BASE) * HEIGHT_SCALE) * HEAD_HEIGHT_SCALE)
+    difference = _round_exact(
+        _add_exact(_exact(height), _exact(-float(HEIGHT_BASE))),
+        64,
+    )
+    scaled = _round_exact(
+        _mul_exact(difference, _exact(float(HEIGHT_SCALE))),
+        64,
+    )
+    return _to_f32(
+        _round_exact(
+            _mul_exact(scaled, _exact(float(HEAD_HEIGHT_SCALE))),
+            64,
+        )
     )
 
 
@@ -545,6 +604,10 @@ def air_band_layers(
     priority: int,
     now_ms: float,
     sort_depth_camera: SortDepthCamera,
+    statics: AirBandStatics | None = None,
+    generator_head: bool = True,
+    v_min: float = 0.0,
+    v_max: float = 1.0,
 ) -> tuple[BandDraw, ...]:
     """逐函数移植 ``airBand.ts::writeAirBand`` 的三层顶点生成。"""
     if mode not in BAND_ALPHA:
@@ -556,9 +619,12 @@ def air_band_layers(
         _f32(_f32(_f32(point.time_ms * np.float32(0.06))) - now_frames)
         for point in points
     )
-    zero_depth = note_depth(timeline, now_ms, now_ms)
+    carried = statics or AirBandStatics()
+    if carried.zero_depth is None:
+        carried.zero_depth = note_depth(timeline, now_ms, now_ms)
+    zero_depth = carried.zero_depth
     lane0 = points[0].lane
-    nseg = len(points)
+    nseg = len(points) if generator_head else len(points) - 1
     if nseg <= 0:
         return ()
     segments = [_Segment() for _ in range(nseg)]
@@ -566,22 +632,23 @@ def air_band_layers(
     chain_start = 0
     first_tiny = -1
 
-    segment = segments[0]
-    endpoint = points[0]
-    segment.t0 = segment.t1 = times[0]
-    segment.zS = segment.zE = endpoint.z
-    segment.visible = 1
-    segment.f28 = 1
-    segment.xS = segment.xE = _lane_x(endpoint.lane)
-    segment.yS = 0.0
-    segment.yE = _height_y(endpoint.height)
-    segment.wS = segment.wE = endpoint.width
-    segment.start = segment.end = 1
-    segment.vS = 0.0
-    segment.vE = 1.0
-    segment.u0S = segment.u0E = _u_coord(endpoint.lane, endpoint.width, lane0, -1)
-    segment.u1S = segment.u1E = _u_coord(endpoint.lane, endpoint.width, lane0, 1)
-    idx = 1
+    if generator_head:
+        segment = segments[0]
+        endpoint = points[0]
+        segment.t0 = segment.t1 = times[0]
+        segment.zS = segment.zE = endpoint.z
+        segment.visible = 1
+        segment.f28 = 1 if profiles[2] is not None else 0
+        segment.xS = segment.xE = _lane_x(endpoint.lane)
+        segment.yS = 0.0
+        segment.yE = _height_y(endpoint.height)
+        segment.wS = segment.wE = endpoint.width
+        segment.start = segment.end = 1
+        segment.vS = _f32(v_min)
+        segment.vE = _f32(v_max)
+        segment.u0S = segment.u0E = _u_coord(endpoint.lane, endpoint.width, lane0, -1)
+        segment.u1S = segment.u1E = _u_coord(endpoint.lane, endpoint.width, lane0, 1)
+        idx = 1
 
     if len(points) != 1:
         for point_index in range(len(points) - 1):
@@ -597,9 +664,9 @@ def air_band_layers(
             segment.zS = first.z
             segment.zE = second.z
             segment.visible = 1
-            segment.f10 = 1
-            segment.f1c = 1
-            segment.f28 = 1
+            segment.f10 = 1 if profiles[0] is not None else 0
+            segment.f1c = 1 if profiles[1] is not None else 0
+            segment.f28 = 1 if profiles[2] is not None else 0
             segment.xS = _lane_x(first.lane)
             segment.xE = _lane_x(second.lane)
             segment.yS = _height_y(first.height)
@@ -608,8 +675,8 @@ def air_band_layers(
             segment.wE = second.width
             segment.start = 1 if idx == 0 or first.flag != 0 else 0
             segment.end = 1 if idx == nseg - 1 or second.flag != 0 else 0
-            segment.vS = 0.0
-            segment.vE = 1.0
+            segment.vS = _f32(v_min)
+            segment.vE = _f32(v_max)
             segment.u0S = _u_coord(first.lane, first.width, lane0, -1)
             segment.u1S = _u_coord(first.lane, first.width, lane0, 1)
             segment.u0E = _u_coord(second.lane, second.width, lane0, -1)
@@ -624,12 +691,12 @@ def air_band_layers(
                 q = _f32(inverse * 0.0)
                 for chain_index in range(chain_start, idx + 1):
                     chain_segment = segments[chain_index]
-                    chain_segment.vS = min(max(q, 0.0), 1.0)
+                    chain_segment.vS = min(max(q, _f32(v_min)), _f32(v_max))
                     accumulated = _f32(
                         accumulated + abs(_f32(chain_segment.t0 - chain_segment.t1))
                     )
                     q = _f32(inverse * accumulated)
-                    chain_segment.vE = min(max(q, 0.0), 1.0)
+                    chain_segment.vE = min(max(q, _f32(v_min)), _f32(v_max))
                 chain_start = idx + 1
             idx += 1
 
@@ -853,6 +920,90 @@ def air_band_layers(
     return tuple(result)
 
 
+def ladder_band_layers(
+    *,
+    pack: Pack,
+    timeline: LxchuTimeline,
+    notes: tuple[LxchuNote, ...],
+    note: LxchuNote,
+    mode: int,
+    now_ms: float,
+    sort_depth_camera: SortDepthCamera,
+    statics: AirBandStatics | None = None,
+) -> tuple[BandDraw, ...]:
+    """生成 AIR ladder/CRUSH 的单层 edge-strip band。"""
+    if note.kind is not LxchuObjectKind.CRUSH:
+        raise AirRuntimeError("AIR ladder band 只接受 CRUSH 对象")
+    if mode not in BAND_ALPHA:
+        raise AirRuntimeError(f"未知 AIR ladder mode {mode}")
+    color_name = note.crush_color or "default"
+    try:
+        color = LADDER_COLORS.index(color_name)
+    except ValueError as exc:
+        raise AirRuntimeError(f"未知 CRUSH 颜色 {color_name}") from exc
+    if color == 15:
+        return ()
+
+    def point(
+        lane: int,
+        width: int,
+        height_tenths: int,
+        tick: int,
+        flag: int,
+    ) -> _AirPoint:
+        note_ms = timeline.ms_at_tick(tick)
+        key = region_key_at(notes, tick, lane, width)
+        return _AirPoint(
+            lane=float(_f32(_f32(lane) + _f32(_f32(width) * np.float32(0.5)))),
+            width=float(_f32(width)),
+            height=float(_f32(_f32(height_tenths) * np.float32(0.1))),
+            z=note_depth(timeline, note_ms, now_ms, key=key),
+            time_ms=note_ms,
+            flag=flag,
+        )
+
+    points = [
+        point(
+            note.lane,
+            note.width,
+            note.crush_height_tenths or 0,
+            note.start_tick,
+            0,
+        )
+    ]
+    for index, segment in enumerate(note.segments):
+        points.append(
+            point(
+                segment.lane,
+                segment.width,
+                segment.height_tenths,
+                segment.end_tick,
+                1 if index == len(note.segments) - 1 else 0,
+            )
+        )
+    uv = float(
+        struct.unpack(
+            "<f",
+            struct.pack("<I", LADDER_UV_BITS[color]),
+        )[0]
+    )
+    return air_band_layers(
+        pack=pack,
+        timeline=timeline,
+        points=tuple(points),
+        mode=mode,
+        narrow=0 if color == 0 else 1,
+        profiles=(None, None, LADDER_PROFILE),
+        priority=(16 - note.width) & 0xFF,
+        now_ms=now_ms,
+        sort_depth_camera=sort_depth_camera,
+        statics=statics,
+        generator_head=False,
+        v_min=uv,
+        v_max=uv,
+    )
+
+
 class ObservedModelStates:
     """``airmodel``/``airband`` 的 step 查询，语义对应上游 ``modelStates.ts``。"""
 
@@ -894,9 +1045,21 @@ class ObservedModelStates:
             if not 0 <= event.mode <= BAND_ENDED:
                 raise AirRuntimeError(f"airband 事件 {index} mode 越界")
             bands.setdefault(event.note, []).append((event.time_seconds, event.mode))
-        self._parts = parts
+        self._parts = {
+            key: (
+                tuple(value[0] for value in values),
+                tuple(value[1] for value in values),
+            )
+            for key, values in parts.items()
+        }
         self._records = records
-        self._bands = bands
+        self._bands = {
+            record: (
+                tuple(value[0] for value in values),
+                tuple(value[1] for value in values),
+            )
+            for record, values in bands.items()
+        }
 
     @staticmethod
     def _is_ground_part(part: int) -> bool:
@@ -912,18 +1075,18 @@ class ObservedModelStates:
         if values is None:
             return False
         now = step / 120.0
-        times = [value[0] for value in values]
+        times, shown = values
         index = bisect_right(times, now) - 1
-        return index >= 0 and values[index][1]
+        return index >= 0 and shown[index]
 
     def mode_at(self, record: int, step: int) -> int:
         values = self._bands.get(record)
         if values is None:
             return BAND_ENDED
         now = step / 120.0
-        times = [value[0] for value in values]
+        times, modes = values
         index = bisect_right(times, now) - 1
-        return values[index][1] if index >= 0 else BAND_ENDED
+        return modes[index] if index >= 0 else BAND_ENDED
 
 
 def _step_for_seconds(seconds: float) -> int:
@@ -963,6 +1126,7 @@ class AirRuntime:
             score.air_band_events,
         )
         self.sort_depth_camera = sort_depth_camera
+        self._air_band_statics = AirBandStatics()
 
     def _sort_depth(self) -> SortDepthCamera:
         if self.sort_depth_camera is None:
@@ -990,6 +1154,7 @@ class AirRuntime:
         world: tuple[float, ...],
         depth: float,
         width: int,
+        sorting: Literal["own", "group"],
     ) -> list[NoteInstance]:
         model = _model_plan(self.pack, model_id)
         key = sort_key(
@@ -997,26 +1162,34 @@ class AirRuntime:
             model.layer,
             width_priority(width, model.width_base, model.width_step),
         )
-        return [
-            NoteInstance(
-                record=record,
-                model=model.entry_name,
-                mesh=mesh,
-                pass_index=model.pass_index,
-                key=key,
-                depth=depth,
-                world=_multiply_affine(world, _mesh_matrix(self.pack, mesh)),
-                sort_joint=_mesh_matrix(self.pack, mesh),
+        instances: list[NoteInstance] = []
+        for mesh in model.meshes:
+            mesh_matrix = _mesh_matrix(self.pack, mesh)
+            composed = _multiply_affine(world, mesh_matrix)
+            instances.append(
+                NoteInstance(
+                    record=record,
+                    model=model.entry_name,
+                    mesh=mesh,
+                    pass_index=model.pass_index,
+                    key=key,
+                    depth=depth,
+                    world=composed,
+                    sort_joint=composed if sorting == "own" else mesh_matrix,
+                )
             )
-            for mesh in model.meshes
-        ]
+        return instances
 
     def _parent_position(self, note: LxchuNote) -> tuple[int, int, int]:
         if note.kind is LxchuObjectKind.SLIDE and note.segments:
             last = note.segments[-1]
             return last.end_tick, last.lane, last.width
         if note.kind is LxchuObjectKind.HOLD:
-            return note.end_tick, note.lane, note.width
+            return (
+                note.body_end_tick if note.body_end_tick is not None else note.end_tick,
+                note.lane,
+                note.width,
+            )
         return note.start_tick, note.lane, note.width
 
     def _air_hold(
@@ -1045,12 +1218,13 @@ class AirRuntime:
         body_shown = self.states.shown_at(note_index, AIR_HOLD_BODY_PART, step)
         tail_shown = self.states.shown_at(note_index, AIR_HOLD_TAIL_PART, step)
         plain_shown = self.states.shown_at(note_index, AIR_HOLD_PLAIN_PART, step)
+        element_ticks = air_hold_element_ticks(tuple(segments))
         element_shown = [
             (
                 self.states.shown_at(note_index, index * 2, step),
                 self.states.shown_at(note_index, index * 2 + 1, step),
             )
-            for index in range(len(segments))
+            for index in range(len(element_ticks))
         ]
         if not (
             head_shown
@@ -1075,8 +1249,8 @@ class AirRuntime:
 
         include(tail_z)
         element_depths: list[float | None] = []
-        for index, segment in enumerate(segments):
-            end_ms = self.score.timeline.ms_at_tick(segment.end_tick)
+        for index, tick in enumerate(element_ticks):
+            end_ms = self.score.timeline.ms_at_tick(tick)
             shown = element_shown[index]
             if not (shown[0] or shown[1]):
                 element_depths.append(None)
@@ -1102,6 +1276,7 @@ class AirRuntime:
                     world=_write_matrix(x, 0, start_z, sx, 1.0, 1.0),
                     depth=start_z,
                     width=width,
+                    sorting="own",
                 )
             )
         if plain_shown:
@@ -1112,6 +1287,7 @@ class AirRuntime:
                     world=_write_matrix(x, 0, start_z, 1.0, 1.0, 1.0),
                     depth=start_z,
                     width=width,
+                    sorting="group",
                 )
             )
         if body_shown or tail_shown:
@@ -1141,6 +1317,7 @@ class AirRuntime:
                         ),
                         depth=top,
                         width=width,
+                        sorting="own",
                     )
                 )
             if tail_shown:
@@ -1164,6 +1341,7 @@ class AirRuntime:
                         ),
                         depth=top,
                         width=width,
+                        sorting="own",
                     )
                 )
         for element_index, depth in enumerate(element_depths):
@@ -1182,6 +1360,7 @@ class AirRuntime:
                         world=world,
                         depth=depth,
                         width=width,
+                        sorting="own",
                     )
                 )
         return instances
@@ -1223,6 +1402,7 @@ class AirRuntime:
                     ),
                     depth=start_z,
                     width=width,
+                    sorting="own",
                 )
             )
 
@@ -1252,39 +1432,43 @@ class AirRuntime:
                     flag=0,
                 )
             )
-            y = _height_y(segment.height_tenths * 0.1)
-            node_model_first = AIR_SLIDE_NODE_FIRST[width_index(segment.width)]
-            node_sx = float(
-                _f32(segment.width)
-                / _f32(_model_plan(self.pack, node_model_first).units or 1.0)
-            )
-            for part, models in enumerate(
-                (AIR_SLIDE_NODE_FIRST, AIR_SLIDE_NODE_SECOND)
-            ):
-                if not self.states.shown_at(note_index, node_index * 2 + part, step):
-                    continue
-                model_id = models[width_index(segment.width)]
-                world = list(
-                    _write_matrix(
-                        lane_position(segment.lane, segment.width),
-                        y,
-                        z,
-                        node_sx,
-                        1.0,
-                        1.0,
-                    )
+            if segment.shown:
+                y = _height_y(segment.height_tenths * 0.1)
+                node_model_first = AIR_SLIDE_NODE_FIRST[width_index(segment.width)]
+                node_sx = float(
+                    _f32(segment.width)
+                    / _f32(_model_plan(self.pack, node_model_first).units or 1.0)
                 )
-                if part == 1:
-                    world[5] = float(_f32(y * NODE_TAIL_SCALE))
-                instances.extend(
-                    self._model_instances(
-                        record=note_index,
-                        model_id=model_id,
-                        world=tuple(world),
-                        depth=z,
-                        width=segment.width,
+                for part, models in enumerate(
+                    (AIR_SLIDE_NODE_FIRST, AIR_SLIDE_NODE_SECOND)
+                ):
+                    if not self.states.shown_at(
+                        note_index, node_index * 2 + part, step
+                    ):
+                        continue
+                    model_id = models[width_index(segment.width)]
+                    world = list(
+                        _write_matrix(
+                            lane_position(segment.lane, segment.width),
+                            y,
+                            z,
+                            node_sx,
+                            1.0,
+                            1.0,
+                        )
                     )
-                )
+                    if part == 1:
+                        world[5] = float(_f32(y * NODE_TAIL_SCALE))
+                    instances.extend(
+                        self._model_instances(
+                            record=note_index,
+                            model_id=model_id,
+                            world=tuple(world),
+                            depth=z,
+                            width=segment.width,
+                            sorting="own",
+                        )
+                    )
             previous_lane = segment.lane
             previous_width = segment.width
             previous_height = segment.height_tenths * 0.1
@@ -1324,6 +1508,7 @@ class AirRuntime:
             priority=(16 - width) & 0xFF,
             now_ms=now_ms,
             sort_depth_camera=self._sort_depth(),
+            statics=self._air_band_statics,
         )
         return instances, bands, unsupported
 
@@ -1363,6 +1548,7 @@ class AirRuntime:
             ),
             depth=z,
             width=width,
+            sorting="own",
         )
 
     def evaluate(self, seconds: float) -> AirEvaluateResult:
@@ -1374,6 +1560,22 @@ class AirRuntime:
         bands: list[BandDraw] = []
         unsupported: set[str] = set()
         for note_index, note in enumerate(self.score.notes):
+            if note.kind is LxchuObjectKind.CRUSH:
+                mode = self.states.mode_at(note_index, step)
+                if mode != BAND_ENDED:
+                    bands.extend(
+                        ladder_band_layers(
+                            pack=self.pack,
+                            timeline=self.score.timeline,
+                            notes=self.score.notes,
+                            note=note,
+                            mode=mode,
+                            now_ms=now_ms,
+                            sort_depth_camera=self._sort_depth(),
+                            statics=self._air_band_statics,
+                        )
+                    )
+                continue
             holds = [
                 attachment
                 for attachment in note.attachments
@@ -1425,9 +1627,11 @@ __all__ = [
     "AIR_HOLD_TAIL_PART",
     "AIR_SLIDE_HEAD_PART",
     "PLAIN_AIR_PART",
+    "AirBandStatics",
     "AirEvaluateResult",
     "AirRuntime",
     "AirRuntimeError",
     "ObservedModelStates",
     "air_band_layers",
+    "ladder_band_layers",
 ]
