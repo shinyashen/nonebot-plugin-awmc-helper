@@ -101,6 +101,71 @@ def test_hold_removal_is_the_step_after_its_last_judgment():
     )
 
 
+def test_sla_contributes_one_head_judgment():
+    lifecycle = _lifecycle("bpm 0 120", "sla 384..768 0-3 2")
+    own = [item for item in lifecycle.judgments if item.note_index == 0]
+    assert [item.phase for item in own] == [0]
+    assert lifecycle.hud_judgments == (own[0],)
+
+
+def test_hold_has_one_terminal_tail_event():
+    lifecycle = _lifecycle("bpm 0 120", "hold 384..768 0-3")
+    own = [item for item in lifecycle.judgments if item.note_index == 0]
+    assert [item.phase for item in own if item.submitted] == [0, 2]
+    tail = max(own, key=lambda item: item.step)
+    assert tail.phase == 2
+    assert tail.step == lifecycle.timed[0].remove_step - 1
+
+
+def test_slide_emits_control_and_only_one_terminal_tail():
+    lifecycle = _lifecycle(
+        "bpm 0 120",
+        "slide 384 0-3 -> 576 4-7 -> 768 8-11",
+    )
+    own = [item for item in lifecycle.judgments if item.note_index == 0]
+    assert sum(item.phase == 2 for item in own) == 1
+    controls = [item for item in own if item.control]
+    assert len(controls) == 1
+    assert controls[0].submitted is False
+    assert controls[0].time_ms == pytest.approx(2991.6666666666665)
+
+
+def test_air_attachment_events_have_secondary_part_and_elements():
+    lifecycle = _lifecycle(
+        "bpm 0 120",
+        "tap 384 0-3",
+        "  airslide h1 -> 576 4-7 h1 -> 768 8-11 h1",
+    )
+    secondary = [item for item in lifecycle.judgments if item.part.value == 2]
+    assert secondary
+    assert all(item.component.value == "airslide" for item in secondary)
+    assert sum(item.element for item in secondary) == 2
+    assert any(item.control and not item.submitted for item in secondary)
+
+
+def test_2862_url_hud_oracle_when_local_snapshot_exists():
+    from pathlib import Path
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuLifecycle,
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+
+    chart = (
+        Path(__file__).parents[1]
+        / "local/scratch/chu_chart_video_poc/service-cache"
+        / "f4cc741ce5670109746f659a113a7865552c6d97c5275fd1a9485a808e02da33.txt"
+    )
+    if not chart.exists():
+        pytest.skip("缺少本地 2862 lxchu 快照")
+    score = parse_lxchu_score(parse_lxchu(chart.read_text(), ChuDifficulty.MASTER))
+    lifecycle = LxchuLifecycle(score)
+    hud = lifecycle.snapshot(18 * 120).hud
+    assert (hud.combo, hud.score) == (217, 171_763)
+
+
 def test_combo_tempo_reduces_long_note_tick_interval():
     plain = _lifecycle("bpm 0 120", "hold 384..768 0-3")
     fast = _lifecycle(

@@ -47,6 +47,13 @@ class LxchuJudgeComponent(str, Enum):
     AIR_SLIDE = "airslide"
 
 
+class LxchuJudgePart(int, Enum):
+    """判定归属：主对象或挂接的 AIR 子对象。"""
+
+    PRIMARY = 1
+    SECONDARY = 2
+
+
 @dataclass(frozen=True, slots=True)
 class LxchuRenderSettings:
     """默认视频预览语义。"""
@@ -70,6 +77,10 @@ class LxchuJudgment:
     note_index: int
     component: LxchuJudgeComponent
     phase: int
+    part: LxchuJudgePart = LxchuJudgePart.PRIMARY
+    element: bool = False
+    control: bool = False
+    submitted: bool = True
     result: int = 4
 
 
@@ -162,7 +173,17 @@ class LxchuLifecycle:
             self._timed_note(index, note) for index, note in enumerate(score.notes)
         )
         judgments = self._judgments()
-        judgments.sort(key=lambda item: (item.step, item.note_index, item.phase))
+        judgments.sort(
+            key=lambda item: (
+                item.step,
+                item.note_index,
+                item.part.value,
+                item.phase,
+                item.control,
+                item.element,
+                not item.submitted,
+            )
+        )
         self.judgments = tuple(judgments)
         head_steps: dict[int, int] = {}
         remove_steps: dict[int, int] = {}
@@ -187,7 +208,9 @@ class LxchuLifecycle:
         self._all_judgment_steps = tuple(item.step for item in judgments)
         # HUD 的 combo/counts/score 只结算对象首次判定。长条中间 tick 与尾事件
         # 驱动音效、动画和 band 状态，但页面不会把它们重复计为 combo/判定数。
-        self.hud_judgments = tuple(item for item in judgments if item.phase == 0)
+        self.hud_judgments = tuple(
+            item for item in judgments if item.phase == 0 and item.submitted
+        )
         self._judgment_steps = tuple(item.step for item in self.hud_judgments)
         self._judgment_times = tuple(item.time_ms for item in self.hud_judgments)
         self._gauge_prefix = self._gauge_prefixes(self.hud_judgments)
@@ -225,48 +248,90 @@ class LxchuLifecycle:
                     0,
                 )
             )
-            if note.kind in {
-                LxchuObjectKind.HOLD,
-                LxchuObjectKind.SLIDE,
-                LxchuObjectKind.CRUSH,
-                LxchuObjectKind.SLA,
-            }:
-                for segment_index, segment in enumerate(note.segments):
-                    if not segment.shown and segment_index < len(note.segments) - 1:
-                        continue
-                    result.append(
-                        self._judgment(
-                            self.score.timeline.ms_at_tick(segment.end_tick),
-                            timed.index,
-                            LxchuJudgeComponent.NOTE,
-                            1 if segment_index < len(note.segments) - 1 else 2,
-                        )
+            if note.kind is LxchuObjectKind.HOLD:
+                result.extend(
+                    self._tick_judgments(
+                        note.start_tick,
+                        note.end_tick,
+                        timed.index,
+                        LxchuJudgeComponent.NOTE,
                     )
-                    result.extend(
-                        self._tick_judgments(
-                            segment.start_tick,
-                            segment.end_tick,
-                            timed.index,
-                            LxchuJudgeComponent.NOTE,
-                        )
+                )
+                result.append(
+                    self._judgment(
+                        timed.end_ms,
+                        timed.index,
+                        LxchuJudgeComponent.NOTE,
+                        2,
                     )
-                if not note.segments:
-                    result.extend(
-                        self._tick_judgments(
-                            note.start_tick,
-                            note.end_tick,
-                            timed.index,
-                            LxchuJudgeComponent.NOTE,
-                        )
+                )
+            elif note.kind is LxchuObjectKind.SLIDE:
+                result.extend(self._slide_judgments(note, timed))
+            elif note.kind is LxchuObjectKind.CRUSH:
+                result.extend(
+                    self._judgment(
+                        self.score.timeline.ms_at_tick(segment.end_tick),
+                        timed.index,
+                        LxchuJudgeComponent.NOTE,
+                        1,
+                        element=True,
                     )
-            for attachment in note.attachments:
-                result.extend(self._attachment_judgments(timed, attachment))
+                    for segment in note.segments
+                )
+            for attachment_index, attachment in enumerate(note.attachments):
+                result.extend(
+                    self._attachment_judgments(
+                        timed,
+                        attachment,
+                        attachment_index=attachment_index,
+                    )
+                )
+        return result
+
+    def _slide_judgments(
+        self,
+        note: LxchuNote,
+        timed: LxchuTimedNote,
+    ) -> list[LxchuJudgment]:
+        """Slide control/mid ticks与唯一最终尾判定。"""
+        result: list[LxchuJudgment] = []
+        for index, segment in enumerate(note.segments):
+            if index > 0 and note.segments[index - 1].shown:
+                result.append(
+                    self._judgment(
+                        self.score.timeline.ms_at_tick(segment.start_tick),
+                        timed.index,
+                        LxchuJudgeComponent.NOTE,
+                        1,
+                        control=True,
+                        submitted=False,
+                    )
+                )
+            result.extend(
+                self._tick_judgments(
+                    segment.start_tick,
+                    segment.end_tick,
+                    timed.index,
+                    LxchuJudgeComponent.NOTE,
+                    first_submitted=False,
+                )
+            )
+        result.append(
+            self._judgment(
+                timed.end_ms,
+                timed.index,
+                LxchuJudgeComponent.NOTE,
+                2,
+            )
+        )
         return result
 
     def _attachment_judgments(
         self,
         timed: LxchuTimedNote,
         attachment: LxchuAir | LxchuAirHold | LxchuAirSlide,
+        *,
+        attachment_index: int,
     ) -> list[LxchuJudgment]:
         if isinstance(attachment, LxchuAir):
             return [
@@ -275,29 +340,54 @@ class LxchuLifecycle:
                     timed.index,
                     LxchuJudgeComponent.AIR,
                     0,
+                    part=LxchuJudgePart.SECONDARY,
                 )
             ]
         if isinstance(attachment, LxchuAirHold):
-            return [
-                self._judgment(
-                    self.score.timeline.ms_at_tick(attachment.start_tick),
-                    timed.index,
-                    LxchuJudgeComponent.AIR_HOLD,
-                    0,
-                ),
-                *self._tick_judgments(
+            events: list[LxchuJudgment] = []
+            if attachment_index == 0:
+                events.append(
+                    self._judgment(
+                        self.score.timeline.ms_at_tick(attachment.start_tick),
+                        timed.index,
+                        LxchuJudgeComponent.AIR_HOLD,
+                        0,
+                        part=LxchuJudgePart.SECONDARY,
+                    )
+                )
+            else:
+                events.append(
+                    self._judgment(
+                        self.score.timeline.ms_at_tick(attachment.start_tick),
+                        timed.index,
+                        LxchuJudgeComponent.AIR_HOLD,
+                        1,
+                        part=LxchuJudgePart.SECONDARY,
+                        control=True,
+                        submitted=False,
+                    )
+                )
+            events.extend(
+                self._tick_judgments(
                     attachment.start_tick,
                     attachment.end_tick,
                     timed.index,
                     LxchuJudgeComponent.AIR_HOLD,
-                ),
+                    part=LxchuJudgePart.SECONDARY,
+                    first_submitted=False,
+                )
+            )
+            events.append(
                 self._judgment(
                     self.score.timeline.ms_at_tick(attachment.end_tick),
                     timed.index,
                     LxchuJudgeComponent.AIR_HOLD,
-                    2,
-                ),
-            ]
+                    1,
+                    part=LxchuJudgePart.SECONDARY,
+                    element=True,
+                )
+            )
+            return events
         result: list[LxchuJudgment] = []
         if attachment.segments:
             result.append(
@@ -306,25 +396,43 @@ class LxchuLifecycle:
                     timed.index,
                     LxchuJudgeComponent.AIR_SLIDE,
                     0,
+                    part=LxchuJudgePart.SECONDARY,
                 )
             )
         for index, segment in enumerate(attachment.segments):
+            if index > 0 and attachment.segments[index - 1].shown:
+                result.append(
+                    self._judgment(
+                        self.score.timeline.ms_at_tick(segment.start_tick),
+                        timed.index,
+                        LxchuJudgeComponent.AIR_SLIDE,
+                        1,
+                        part=LxchuJudgePart.SECONDARY,
+                        control=True,
+                        submitted=False,
+                    )
+                )
             result.extend(
                 self._tick_judgments(
                     segment.start_tick,
                     segment.end_tick,
                     timed.index,
                     LxchuJudgeComponent.AIR_SLIDE,
+                    part=LxchuJudgePart.SECONDARY,
+                    first_submitted=False,
                 )
             )
-            result.append(
-                self._judgment(
-                    self.score.timeline.ms_at_tick(segment.end_tick),
-                    timed.index,
-                    LxchuJudgeComponent.AIR_SLIDE,
-                    2 if index == len(attachment.segments) - 1 else 1,
+            if segment.shown:
+                result.append(
+                    self._judgment(
+                        self.score.timeline.ms_at_tick(segment.end_tick),
+                        timed.index,
+                        LxchuJudgeComponent.AIR_SLIDE,
+                        2 if index == len(attachment.segments) - 1 else 1,
+                        part=LxchuJudgePart.SECONDARY,
+                        element=True,
+                    )
                 )
-            )
         return result
 
     def _tick_judgments(
@@ -333,6 +441,9 @@ class LxchuLifecycle:
         end_tick: int,
         note_index: int,
         component: LxchuJudgeComponent,
+        *,
+        part: LxchuJudgePart = LxchuJudgePart.PRIMARY,
+        first_submitted: bool = True,
     ) -> list[LxchuJudgment]:
         """按参考实现的 combo tempo 规则缩短短条 tick 间隔。"""
         if end_tick <= start_tick:
@@ -341,12 +452,15 @@ class LxchuLifecycle:
         interval = self._judge_interval_at(start_tick)
         tick = start_tick + interval
         while tick < end_tick:
+            submitted = first_submitted if not result else True
             result.append(
                 self._judgment(
                     self.score.timeline.ms_at_tick(tick),
                     note_index,
                     component,
                     1,
+                    part=part,
+                    submitted=submitted,
                 )
             )
             interval = self._judge_interval_at(tick)
@@ -370,11 +484,14 @@ class LxchuLifecycle:
             interval //= 2
         return max(1, interval)
 
-    def _judgment_step(self, time_ms: float, component: LxchuJudgeComponent) -> int:
+    def _judgment_step(
+        self,
+        time_ms: float,
+        component: LxchuJudgeComponent,
+        part: LxchuJudgePart,
+    ) -> int:
         lead_ms = (
-            0.0
-            if component is not LxchuJudgeComponent.NOTE
-            else self.settings.judge_lead_ms
+            0.0 if part is LxchuJudgePart.SECONDARY else self.settings.judge_lead_ms
         )
         return step_for_ms(time_ms + lead_ms)
 
@@ -384,14 +501,23 @@ class LxchuLifecycle:
         note_index: int,
         component: LxchuJudgeComponent,
         phase: int,
+        *,
+        part: LxchuJudgePart = LxchuJudgePart.PRIMARY,
+        element: bool = False,
+        control: bool = False,
+        submitted: bool = True,
     ) -> LxchuJudgment:
-        step = self._judgment_step(time_ms, component)
+        step = self._judgment_step(time_ms, component, part)
         return LxchuJudgment(
             step=step,
             time_ms=ms_for_step(step),
             note_index=note_index,
             component=component,
             phase=phase,
+            part=part,
+            element=element,
+            control=control,
+            submitted=submitted,
         )
 
     def _visible_note(
@@ -453,7 +579,10 @@ class LxchuLifecycle:
     def _judgment_gauge_weight(self, item: LxchuJudgment) -> float:
         """上游 gauge kind 权重；HOLD/SLIDE 为 50，其余自动对象与 AIR 为 100。"""
         note = self.score.notes[item.note_index]
-        if note.kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLIDE}:
+        if item.part is LxchuJudgePart.PRIMARY and note.kind in {
+            LxchuObjectKind.HOLD,
+            LxchuObjectKind.SLIDE,
+        }:
             return 50.0
         return 100.0
 
@@ -525,6 +654,7 @@ __all__ = [
     "STEPS_PER_SECOND",
     "LxchuHudState",
     "LxchuJudgeComponent",
+    "LxchuJudgePart",
     "LxchuJudgment",
     "LxchuLifecycle",
     "LxchuRenderSettings",
