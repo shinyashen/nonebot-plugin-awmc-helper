@@ -1,4 +1,36 @@
-"""中二动态谱面预览渲染层。
+"""中二动态谱面预览渲染层。"""
 
-当前阶段先提供公开引擎资源的无损解码；渲染器、时间轴和编码器随后接入。
-"""
+from .hud import HudOverlay, HudChartInfo
+from .sfx import SfxEvent, SfxLibrary, autoplay_sfx
+from .pack import Pack, PackFormatError, read_pack, parse_ktx2
+from .audio import mix_audio_bytes
+from .encoder import encode_rawvideo
+from .service import (
+    ChartVideoResult,
+    ChartVideoOptions,
+    render_chunithm_chart_video,
+)
+from .resources import EngineAssets, EngineManifest, ChartResourceStore
+from .gl_renderer import ChunithmGlRenderer, camera_view_projection
+
+__all__ = [
+    "ChartResourceStore",
+    "ChartVideoOptions",
+    "ChartVideoResult",
+    "ChunithmGlRenderer",
+    "EngineAssets",
+    "EngineManifest",
+    "HudChartInfo",
+    "HudOverlay",
+    "Pack",
+    "PackFormatError",
+    "SfxEvent",
+    "SfxLibrary",
+    "autoplay_sfx",
+    "camera_view_projection",
+    "encode_rawvideo",
+    "mix_audio_bytes",
+    "parse_ktx2",
+    "read_pack",
+    "render_chunithm_chart_video",
+]

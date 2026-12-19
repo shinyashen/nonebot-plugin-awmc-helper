@@ -126,13 +126,22 @@ def encode_rawvideo(
             process.stdin.close()
             stderr = process.stderr.read() if process.stderr is not None else b""
             return_code = process.wait()
-        except BaseException:
+        except BaseException as exc:
             process.terminate()
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+            if isinstance(exc, BrokenPipeError):
+                message = (
+                    process.stderr.read().decode("utf-8", errors="replace")
+                    if process.stderr is not None
+                    else ""
+                )
+                raise ChartVideoEncodingError(
+                    f"ffmpeg 提前退出: {message[-2000:]}"
+                ) from exc
             raise
         if return_code != 0:
             message = stderr.decode("utf-8", errors="replace").strip()

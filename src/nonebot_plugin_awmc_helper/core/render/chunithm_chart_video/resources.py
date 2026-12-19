@@ -1,0 +1,266 @@
+"""落雪中二动态谱面所需运行时资源。
+
+资源只在运行时下载并缓存到 localstore，不进入仓库。清单和引擎 release 固定后，
+同一曲目、难度、渲染器指纹可共享全部只读 pack。
+"""
+
+from __future__ import annotations
+
+import json
+import hashlib
+import tempfile
+from typing import Any
+from pathlib import Path
+from dataclasses import dataclass
+from typing_extensions import Self
+
+import httpx
+
+from .pack import Pack, read_pack
+
+ENGINE_MANIFEST_URL = "https://assets2.lxns.net/chunithm/engine/manifest.json"
+CHART_BASE_URL = "https://assets2.lxns.net/chunithm/chart"
+MUSIC_BASE_URL = "https://assets2.lxns.net/chunithm/music"
+JACKET_BASE_URL = "https://assets2.lxns.net/chunithm/jacket"
+
+
+class ChartVideoResourceError(RuntimeError):
+    """运行时资源下载或格式校验失败。"""
+
+
+@dataclass(frozen=True, slots=True)
+class EngineManifest:
+    """引擎入口清单；Stage 目录只记录，不在本项目中访问。"""
+
+    base_url: str
+    stage_url: str
+
+    @property
+    def release(self) -> str:
+        return self.base_url.rstrip("/").rsplit("/", 1)[-1]
+
+
+@dataclass(frozen=True, slots=True)
+class ChartAssets:
+    """一首谱面的运行时输入。"""
+
+    chart_text: str
+    audio: bytes | None
+    jacket: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
+class EngineAssets:
+    """关闭 Stage 后仍需要的全部引擎 pack。"""
+
+    manifest: EngineManifest
+    main: Pack
+    textures: Pack
+    hud: Pack
+    sfx: Pack
+    judge_timing: bytes
+
+    @property
+    def fingerprint(self) -> str:
+        digest = hashlib.sha256()
+        digest.update(self.manifest.release.encode())
+        digest.update(hashlib.sha256(self.main.data).digest())
+        digest.update(hashlib.sha256(self.textures.data).digest())
+        digest.update(hashlib.sha256(self.hud.data).digest())
+        digest.update(hashlib.sha256(self.sfx.data).digest())
+        digest.update(hashlib.sha256(self.judge_timing).digest())
+        return digest.hexdigest()
+
+
+class ChartResourceStore:
+    """以 URL 哈希为名的确定性磁盘缓存。
+
+    该类只做同步 I/O，调用方应在线程池中运行。临时文件写入同目录后原子替换，
+    进程取消不会留下半截 pack。
+    """
+
+    def __init__(
+        self,
+        cache_dir: Path,
+        *,
+        client: httpx.Client | None = None,
+        timeout_seconds: float = 120.0,
+    ) -> None:
+        self.cache_dir = cache_dir
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._client = client or httpx.Client(
+            follow_redirects=True,
+            timeout=timeout_seconds,
+            headers={"Accept-Encoding": "br, gzip, deflate"},
+        )
+        self._owns_client = client is None
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def _path(self, url: str, suffix: str) -> Path:
+        key = hashlib.sha256(url.encode()).hexdigest()
+        return self.cache_dir / f"{key}{suffix}"
+
+    def _meta_path(self, url: str) -> Path:
+        key = hashlib.sha256(url.encode()).hexdigest()
+        return self.cache_dir / f"{key}.http.json"
+
+    def fetch(
+        self,
+        url: str,
+        *,
+        suffix: str = ".bin",
+        revalidate: bool = False,
+    ) -> bytes:
+        path = self._path(url, suffix)
+        if path.exists() and not revalidate:
+            return path.read_bytes()
+        headers: dict[str, str] = {}
+        meta_path = self._meta_path(url)
+        if path.exists() and meta_path.exists():
+            try:
+                cached_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                cached_meta = {}
+            if isinstance(cached_meta.get("etag"), str):
+                headers["If-None-Match"] = cached_meta["etag"]
+            if isinstance(cached_meta.get("last_modified"), str):
+                headers["If-Modified-Since"] = cached_meta["last_modified"]
+        try:
+            response = self._client.get(url, headers=headers)
+            if response.status_code == 304 and path.exists():
+                return path.read_bytes()
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise ChartVideoResourceError(f"资源下载失败：{url}") from exc
+        data = response.content
+        if not data:
+            raise ChartVideoResourceError(f"资源为空：{url}")
+        with tempfile.NamedTemporaryFile(
+            dir=self.cache_dir, prefix=".download-", delete=False
+        ) as temp:
+            temp.write(data)
+            temporary = Path(temp.name)
+        temporary.replace(path)
+        meta = {
+            "etag": response.headers.get("etag"),
+            "last_modified": response.headers.get("last-modified"),
+        }
+        with tempfile.NamedTemporaryFile(
+            dir=self.cache_dir, prefix=".http-", delete=False
+        ) as temp:
+            temp.write(json.dumps(meta).encode())
+            temporary_meta = Path(temp.name)
+        temporary_meta.replace(meta_path)
+        return data
+
+    def _json(self, url: str, *, revalidate: bool = False) -> dict[str, Any]:
+        data = self.fetch(url, suffix=".json", revalidate=revalidate)
+        try:
+            parsed = json.loads(data)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ChartVideoResourceError(f"资源不是 JSON：{url}") from exc
+        if not isinstance(parsed, dict):
+            raise ChartVideoResourceError(f"资源 JSON 顶层不是对象：{url}")
+        return parsed
+
+    def manifest(self) -> EngineManifest:
+        raw = self._json(ENGINE_MANIFEST_URL, revalidate=True)
+        base = raw.get("base")
+        stages = raw.get("stages")
+        if not isinstance(base, str) or not isinstance(stages, str):
+            raise ChartVideoResourceError("引擎清单缺少 base/stages")
+        if not base.endswith("/"):
+            base += "/"
+        if not stages.endswith("/"):
+            stages += "/"
+        return EngineManifest(base_url=base, stage_url=stages)
+
+    def engine(self) -> EngineAssets:
+        manifest = self.manifest()
+        main = read_pack(self.fetch(manifest.base_url + "chunithm.bin"))
+        texture_manifest = main.entries.get("textures/manifest")
+        if texture_manifest is None:
+            raise ChartVideoResourceError("主 pack 缺少纹理清单")
+        tiers = texture_manifest.meta.get("tiers")
+        if not isinstance(tiers, dict) or not isinstance(tiers.get("rgba8"), str):
+            raise ChartVideoResourceError("主 pack 缺少 rgba8 纹理档")
+        textures = read_pack(self.fetch(manifest.base_url + str(tiers["rgba8"])))
+        hud = read_pack(
+            self.fetch(manifest.base_url + "chunithm-hud.bin"),
+            expected_engine="chunithm",
+        )
+        sfx = read_pack(
+            self.fetch(manifest.base_url + "chunithm-sfx.bin"),
+            expected_engine="chunithm-sfx",
+        )
+        judge = self.fetch(manifest.base_url + "judge-timing.bin")
+        return EngineAssets(
+            manifest=manifest,
+            main=main,
+            textures=textures,
+            hud=hud,
+            sfx=sfx,
+            judge_timing=judge,
+        )
+
+    def chart(self, music_id: int) -> str:
+        data = self.fetch(
+            f"{CHART_BASE_URL}/{music_id}.txt",
+            suffix=".txt",
+            revalidate=True,
+        )
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ChartVideoResourceError("谱面文件不是 UTF-8") from exc
+
+    def chart_assets(
+        self,
+        music_id: int,
+        *,
+        we_origin: int | None = None,
+    ) -> ChartAssets:
+        origin = we_origin or music_id
+        audio: bytes | None
+        jacket: bytes | None
+        try:
+            audio = self.fetch(
+                f"{MUSIC_BASE_URL}/{origin}.mp3",
+                suffix=".mp3",
+                revalidate=True,
+            )
+        except ChartVideoResourceError:
+            audio = None
+        try:
+            jacket = self.fetch(
+                f"{JACKET_BASE_URL}/{origin}.png",
+                suffix=".png",
+                revalidate=True,
+            )
+        except ChartVideoResourceError:
+            jacket = None
+        return ChartAssets(
+            chart_text=self.chart(music_id),
+            audio=audio,
+            jacket=jacket,
+        )
+
+
+__all__ = [
+    "CHART_BASE_URL",
+    "ENGINE_MANIFEST_URL",
+    "ChartAssets",
+    "ChartResourceStore",
+    "ChartVideoResourceError",
+    "EngineAssets",
+    "EngineManifest",
+]

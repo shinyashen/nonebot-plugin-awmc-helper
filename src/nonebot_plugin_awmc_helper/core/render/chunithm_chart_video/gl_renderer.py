@@ -1,0 +1,1177 @@
+"""CHUNITHM 关闭 Stage 后的 Field、音符与长条渲染。
+
+渲染器直接执行资源包中的公开 shader，并使用参考页的固定 play camera。这里刻意
+不读取 Stage 索引；世界坐标、轨道、Wall、Mask、divider 与音符均来自主 pack。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from pathlib import Path
+from dataclasses import dataclass
+from collections.abc import Mapping, Iterable
+from typing_extensions import Self
+
+import numpy as np
+
+from .hud import HudOverlay, HudChartInfo
+from .pack import Pack, Ktx2Image, PackFormatError, parse_ktx2
+from .scene import read_mesh
+from .resources import EngineAssets
+from ...games.chunithm.chart_preview.lxchu_events import (
+    LxchuAir,
+    LxchuNote,
+    LxchuScore,
+    LxchuAirHold,
+    LxchuAirSlide,
+    LxchuObjectKind,
+)
+from ...games.chunithm.chart_preview.lxchu_lifecycle import LxchuLifecycle
+
+NOTE_CAMERA_SQUARE = np.array(
+    [
+        4.086851119995117,
+        0,
+        0,
+        0,
+        0,
+        3.9319334030151367,
+        -1.1145637035369873,
+        -175.0793914794922,
+        0,
+        -0.27290138602256775,
+        -0.9627354741096497,
+        56.915069580078125,
+        0,
+        -0.27271944284439087,
+        -0.9620936512947083,
+        57.87712860107422,
+    ],
+    dtype="f4",
+)
+
+_TAP_MODELS = (81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66)
+_FLICK_MODELS = (
+    129,
+    128,
+    127,
+    126,
+    125,
+    124,
+    123,
+    122,
+    121,
+    120,
+    119,
+    118,
+    117,
+    116,
+    115,
+    114,
+)
+_MINE_MODELS = (
+    145,
+    144,
+    143,
+    142,
+    141,
+    140,
+    139,
+    138,
+    137,
+    136,
+    135,
+    134,
+    133,
+    132,
+    131,
+    130,
+)
+_HOLD_HEAD_MODELS = (
+    49,
+    48,
+    47,
+    46,
+    45,
+    44,
+    43,
+    42,
+    41,
+    40,
+    39,
+    38,
+    37,
+    36,
+    35,
+    34,
+)
+_HOLD_TAIL_MODELS = (
+    65,
+    64,
+    63,
+    62,
+    61,
+    60,
+    59,
+    58,
+    57,
+    56,
+    55,
+    54,
+    53,
+    52,
+    51,
+    50,
+)
+_SLIDE_HEAD_MODELS = (
+    17,
+    16,
+    15,
+    14,
+    13,
+    12,
+    11,
+    10,
+    9,
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+)
+_SLIDE_JOINT_MODELS = (
+    33,
+    32,
+    31,
+    30,
+    29,
+    28,
+    27,
+    26,
+    25,
+    24,
+    23,
+    22,
+    21,
+    20,
+    19,
+    18,
+)
+_CRUSH_HEAD_MODELS = (
+    305,
+    304,
+    303,
+    302,
+    301,
+    300,
+    299,
+    298,
+    297,
+    296,
+    295,
+    294,
+    293,
+    292,
+    291,
+    290,
+)
+_AIR_MODELS = (
+    161,
+    160,
+    159,
+    158,
+    157,
+    156,
+    155,
+    154,
+    153,
+    152,
+    151,
+    150,
+    149,
+    148,
+    147,
+    146,
+    177,
+    176,
+    175,
+    174,
+    173,
+    172,
+    171,
+    170,
+    169,
+    168,
+    167,
+    166,
+    165,
+    164,
+    163,
+    162,
+    177,
+    176,
+    175,
+    174,
+    173,
+    172,
+    171,
+    170,
+    169,
+    168,
+    167,
+    166,
+    165,
+    164,
+    163,
+    162,
+    193,
+    192,
+    191,
+    190,
+    189,
+    188,
+    187,
+    186,
+    185,
+    184,
+    183,
+    182,
+    181,
+    180,
+    179,
+    178,
+    209,
+    208,
+    207,
+    206,
+    205,
+    204,
+    203,
+    202,
+    201,
+    200,
+    199,
+    198,
+    197,
+    196,
+    195,
+    194,
+    209,
+    208,
+    207,
+    206,
+    205,
+    204,
+    203,
+    202,
+    201,
+    200,
+    199,
+    198,
+    197,
+    196,
+    195,
+    194,
+)
+_AIR_DIRECTION = {
+    "up": 0,
+    "upright": 1,
+    "upleft": 2,
+    "down": 3,
+    "downright": 4,
+    "downleft": 5,
+}
+
+_BAND_VERTEX = """
+#version 300 es
+in vec3 aPosition;
+in vec2 aUv;
+uniform mat4 uViewProjection;
+out vec2 vUv;
+void main() {
+    vUv = aUv;
+    gl_Position = uViewProjection * vec4(aPosition, 1.0);
+}
+"""
+_BAND_FRAGMENT = """
+#version 300 es
+precision highp float;
+uniform sampler2D uTexture0;
+uniform vec4 uColor;
+in vec2 vUv;
+out vec4 color;
+void main() {
+    vec4 texel = texture(uTexture0, vUv);
+    color = vec4(mix(vec3(1.0), texel.rgb, 0.35) * uColor.rgb,
+                 texel.a * uColor.a);
+}
+"""
+
+
+def camera_view_projection(width: int, height: int) -> np.ndarray:
+    """参考页的 play camera；仅宽屏时缩放 x，与页面逐位一致到 float32。"""
+    matrix = NOTE_CAMERA_SQUARE.copy()
+    if width > height:
+        matrix[0] = np.float32(matrix[0] / np.float32(width / height))
+    return matrix
+
+
+def lane_position(lane: int, width: int) -> float:
+    """16 分割 lane 的模型中心，保持参考实现的 float32 运算顺序。"""
+    lane_f = np.float32(lane)
+    return float(
+        np.float32(
+            np.float32(np.float32(lane_f - 8) + np.float32(lane_f - 8))
+            + np.float32(
+                np.float32(np.float32(lane_f + np.float32(width)) - 8)
+                + np.float32(np.float32(lane_f + np.float32(width)) - 8)
+            )
+        )
+    )
+
+
+def depth_at(note_ms: float, now_ms: float, speed: float = 6.4) -> float:
+    """默认无 display offset 时的判定线深度。"""
+    frame_delta = np.float32(np.float32(note_ms) - np.float32(now_ms)) * np.float32(
+        0.06
+    )
+    value = np.float32(np.float32(np.float32(1.5) * frame_delta) * np.float32(speed))
+    return float(np.float32(-65.0 - value))
+
+
+def _width_index(width: int) -> int:
+    return max(0, min(15, width - 1))
+
+
+def _model_for_note(note: LxchuNote, *, tail: bool = False) -> int:
+    index = _width_index(note.width)
+    if note.kind is LxchuObjectKind.TAP:
+        return _TAP_MODELS[index]
+    if note.kind is LxchuObjectKind.FLICK:
+        return _FLICK_MODELS[index]
+    if note.kind is LxchuObjectKind.MINE:
+        return _MINE_MODELS[index]
+    if note.kind is LxchuObjectKind.HOLD:
+        return (_HOLD_TAIL_MODELS if tail else _HOLD_HEAD_MODELS)[index]
+    if note.kind is LxchuObjectKind.CRUSH:
+        return _CRUSH_HEAD_MODELS[index]
+    return _SLIDE_HEAD_MODELS[index]
+
+
+def _air_model(direction: str, width: int) -> int:
+    direction_index = _AIR_DIRECTION.get(direction, 0)
+    return _AIR_MODELS[direction_index * 16 + _width_index(width)]
+
+
+def _texture_key(name: str) -> str:
+    return f"tex/{name}/rgba8"
+
+
+def _world_matrix(
+    x: float, y: float, z: float, sx: float, sy: float, sz: float
+) -> np.ndarray:
+    return np.array(
+        [
+            [sx, 0.0, 0.0, x],
+            [0.0, sy, 0.0, y],
+            [0.0, 0.0, sz, z],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype="f4",
+    )
+
+
+def _affine_matrix(values: Iterable[float]) -> np.ndarray:
+    values = tuple(values)
+    if len(values) != 12:
+        return np.eye(4, dtype="f4")
+    return np.array(
+        [
+            [values[0], values[1], values[2], values[3]],
+            [values[4], values[5], values[6], values[7]],
+            [values[8], values[9], values[10], values[11]],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype="f4",
+    )
+
+
+@dataclass(slots=True)
+class _UploadedMesh:
+    vao: Any
+    buffers: tuple[Any, ...]
+    index_count: int
+    index_type: str
+
+
+@dataclass(slots=True)
+class _Drawable:
+    program: Any
+    mesh: _UploadedMesh
+    texture: Any | None
+    uniforms: Mapping[str, Any]
+    world: np.ndarray
+    color: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+
+
+class ChunithmGlRenderer:
+    """一个线程独占的 headless GL 渲染器。"""
+
+    def __init__(
+        self,
+        assets: EngineAssets,
+        score: LxchuScore,
+        *,
+        width: int = 1280,
+        height: int = 720,
+        backend: str = "egl",
+        hud_chart: HudChartInfo | None = None,
+        jacket: bytes | None = None,
+        font_path: Path | None = None,
+    ) -> None:
+        try:
+            import moderngl
+        except ImportError as exc:
+            raise RuntimeError("中二动态谱面需要安装 moderngl") from exc
+        if width <= 0 or height <= 0:
+            raise ValueError("画布尺寸必须为正")
+        self._mgl = moderngl
+        self.assets = assets
+        self.score = score
+        self.width = width
+        self.height = height
+        self.ctx = moderngl.create_context(
+            standalone=True,
+            backend=backend,  # type: ignore[arg-type]
+        )
+        self._owned: list[Any] = []
+        try:
+            self.ctx.enable(moderngl.BLEND | moderngl.DEPTH_TEST)
+            self.ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
+            self.ctx.depth_func = "<="
+            self.fbo = self.ctx.simple_framebuffer(
+                (width, height), components=4, samples=0
+            )
+            self._owned.append(self.fbo)
+            self._programs: dict[str, Any] = {}
+            self._textures: dict[str, Any] = {}
+            self._meshes: dict[tuple[str, str], _UploadedMesh] = {}
+            self._upload_textures()
+            self._field_programs()
+            self._band_program = self.ctx.program(
+                vertex_shader=_BAND_VERTEX,
+                fragment_shader=_BAND_FRAGMENT,
+            )
+            self._owned.append(self._band_program)
+            self._vp = camera_view_projection(width, height)
+            self._vp_upload = np.ascontiguousarray(self._vp.reshape(4, 4).T)
+            self._hud = (
+                HudOverlay(
+                    assets.hud,
+                    hud_chart,
+                    jacket=jacket,
+                    font_path=font_path,
+                    width=width,
+                    height=height,
+                )
+                if hud_chart is not None
+                else None
+            )
+            self._hud_score = 0
+            self._hud_combo = 0
+            self._judgments = LxchuLifecycle(score).judgments
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        for resource in reversed(self._owned):
+            try:
+                resource.release()
+            except Exception:
+                pass
+        self._owned.clear()
+        try:
+            self.ctx.release()
+        except Exception:
+            pass
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def _upload_textures(self) -> None:
+        for entry in self.assets.textures.entries.values():
+            if entry.kind != "texture":
+                continue
+            try:
+                image = parse_ktx2(self.assets.textures.read(entry.name))
+                self._textures[entry.name] = self._upload_ktx2(image)
+            except (PackFormatError, ValueError):
+                # 桌面端 BC 纹理不会进入 rgba8 档；该项仍保留明确失败点。
+                continue
+
+    def _upload_ktx2(self, image: Ktx2Image) -> Any:
+        if image.faces != 1:
+            raise ValueError("动态谱面不支持 cubemap 纹理")
+        if image.vk_format != 37:
+            raise ValueError(f"不支持 KTX2 vkFormat {image.vk_format}")
+        texture = self.ctx.texture(
+            (image.width, image.height),
+            4,
+            dtype="f1",
+        )
+        self._owned.append(texture)
+        data = image.read_level(0)
+        expected = image.width * image.height * 4
+        if len(data) != expected:
+            raise ValueError(f"KTX2 基级大小不匹配：{len(data)} != {expected}")
+        texture.write(data)
+        texture.build_mipmaps()
+        texture.filter = self._mgl.LINEAR_MIPMAP_LINEAR, self._mgl.LINEAR
+        texture.repeat_x = False
+        texture.repeat_y = False
+        return texture
+
+    def _texture(self, name: str) -> Any:
+        try:
+            return self._textures[_texture_key(name)]
+        except KeyError as exc:
+            raise RuntimeError(f"缺少纹理 {name}") from exc
+
+    def _program(self, name: str, pack: Pack | None = None) -> Any:
+        if name in self._programs:
+            return self._programs[name]
+        source_pack = pack or self.assets.main
+        entry = source_pack.entries.get(f"shader/{name}")
+        if entry is None:
+            entry = source_pack.entries.get(f"field/shader/{name}")
+        if entry is None:
+            raise RuntimeError(f"缺少 shader {name}")
+        vertex, fragment = source_pack.read(entry.name).split(b"\0", 1)
+        program = self.ctx.program(
+            vertex_shader=vertex.decode(),
+            fragment_shader=fragment.decode(),
+        )
+        self._programs[name] = program
+        self._owned.append(program)
+        return program
+
+    def _field_programs(self) -> None:
+        for name in (
+            "track",
+            "wall",
+            "80bd236c_1e297a2e",
+            "8922abef_8d4b65cb",
+        ):
+            if self.assets.main.entries.get(f"field/shader/{name}"):
+                self._program(name)
+
+    def _mesh(self, name: str, program: Any) -> _UploadedMesh:
+        key = (name, str(program))
+        known = self._meshes.get(key)
+        if known:
+            return known
+        mesh = read_mesh(self.assets.main, name)
+        buffers: list[Any] = []
+        content: list[tuple[Any, str, str]] = []
+        for attr_name, attr in mesh.attributes.items():
+            location = _attribute_location(program, attr_name)
+            if location < 0:
+                continue
+            if (
+                attr_name == "aColor"
+                and mesh.layout is not None
+                and "color" in mesh.layout
+                and mesh.stride is not None
+                and mesh.stride == 24
+            ):
+                color = np.ndarray(
+                    shape=(mesh.vertex_count, 4),
+                    dtype="u1",
+                    buffer=mesh.vertex_data,
+                    offset=attr.offset,
+                    strides=(mesh.stride, 1),
+                )
+                data = np.ascontiguousarray(color.astype("f4") / 255.0)
+            else:
+                data = np.ascontiguousarray(mesh.attribute(attr_name).astype("f4"))
+            buffer = self.ctx.buffer(data.tobytes())
+            buffers.append(buffer)
+            content.append((buffer, f"{attr.size}f", attr_name))
+        index_dtype = "<u2" if mesh.index_type == "u16" else "<u4"
+        index_data = np.ascontiguousarray(mesh.indices().astype(index_dtype))
+        index_buffer = self.ctx.buffer(index_data.tobytes())
+        buffers.append(index_buffer)
+        vao = self.ctx.vertex_array(
+            program,
+            content,
+            index_buffer=index_buffer,
+            index_element_size=2 if mesh.index_type == "u16" else 4,
+        )
+        uploaded = _UploadedMesh(
+            vao=vao,
+            buffers=tuple(buffers),
+            index_count=mesh.index_count,
+            index_type=mesh.index_type,
+        )
+        self._owned.extend([vao, *buffers])
+        self._meshes[key] = uploaded
+        return uploaded
+
+    def _uniform_matrix(self, program: Any, name: str, matrix: np.ndarray) -> None:
+        uniform = program.get(name, None)
+        if uniform is None:
+            return
+        uniform.write(np.ascontiguousarray(matrix.reshape(4, 4).T).tobytes())
+
+    def _set_uniform(self, program: Any, name: str, value: object) -> None:
+        uniform = program.get(name, None)
+        if uniform is None:
+            return
+        if hasattr(uniform, "value"):
+            try:
+                uniform.value = value
+            except (TypeError, ValueError):
+                pass
+
+    def _apply_material_uniforms(
+        self, program: Any, uniforms: Mapping[str, Any]
+    ) -> None:
+        for name, raw in uniforms.items():
+            if not isinstance(raw, Mapping):
+                continue
+            value = raw.get("value")
+            if name in {"uTexture0", "uTexture1", "uTexture2"}:
+                continue
+            self._set_uniform(program, name, value)
+        self._set_uniform(program, "uAlphaTestEnabled", False)
+        self._set_uniform(program, "uAlphaFunc", 8)
+        self._set_uniform(program, "uAlphaRef", 0.0)
+        self._set_uniform(program, "uDepthBias", 0.0)
+
+    def _draw_mesh(
+        self,
+        drawable: _Drawable,
+        *,
+        blending: bool = True,
+        additive: bool = False,
+        depth_test: bool = True,
+        depth_write: bool = False,
+    ) -> None:
+        if depth_test:
+            self.ctx.enable(self._mgl.DEPTH_TEST)
+        else:
+            self.ctx.disable(self._mgl.DEPTH_TEST)
+        self.ctx.depth_mask = depth_write  # type: ignore[attr-defined]
+        if blending:
+            self.ctx.enable(self._mgl.BLEND)
+            self.ctx.blend_func = (
+                (self._mgl.SRC_ALPHA, self._mgl.ONE)
+                if additive
+                else (self._mgl.SRC_ALPHA, self._mgl.ONE_MINUS_SRC_ALPHA)
+            )
+        else:
+            self.ctx.disable(self._mgl.BLEND)
+        self._uniform_matrix(drawable.program, "uWorld", drawable.world)
+        self._uniform_matrix(drawable.program, "uViewProjection", self._vp)
+        self._apply_material_uniforms(drawable.program, drawable.uniforms)
+        if drawable.texture is not None:
+            drawable.texture.use(0)
+            self._set_uniform(drawable.program, "uTexture0", 0)
+        drawable.mesh.vao.render(
+            self._mgl.TRIANGLES,
+            vertices=drawable.mesh.index_count,
+        )
+
+    def _field_drawable(
+        self,
+        *,
+        mesh_name: str,
+        program_name: str,
+        texture_name: str | None,
+        uniforms: Mapping[str, Any] | None = None,
+        world: np.ndarray | None = None,
+    ) -> _Drawable:
+        program = self._program(program_name)
+        return _Drawable(
+            program=program,
+            mesh=self._mesh(mesh_name, program),
+            texture=self._texture(texture_name) if texture_name else None,
+            uniforms=uniforms or {},
+            world=world if world is not None else np.eye(4, dtype="f4"),
+        )
+
+    def _render_field(self) -> None:
+        main = self.assets.main
+        static = _field_static_drawables(self, main)
+        divider_options = _meta(main, "field/divider-options")
+        default_row = int(divider_options.get("defaultRow", 0))
+        if default_row > 0:
+            divider = self._field_drawable(
+                mesh_name=str(_meta(main, f"field/divider/{default_row}")["mesh"]),
+                program_name=str(
+                    _meta(main, f"field/divider/{default_row}")["program"]
+                ),
+                texture_name=str(
+                    _meta(main, f"field/divider/{default_row}")["byColor"][default_row]
+                ),
+                uniforms=_meta(main, f"field/divider/{default_row}").get(
+                    "uniforms", {}
+                ),
+                world=_affine_matrix(
+                    _meta(main, f"field/divider/{default_row}").get("world3x4", ())
+                ),
+            )
+            self._draw_mesh(divider, blending=True, depth_test=True, depth_write=False)
+        for item in static:
+            self._draw_mesh(item, blending=True, depth_test=True, depth_write=False)
+        self._render_barlines()
+
+    def _render_barlines(self) -> None:
+        bar_meta = _meta(self.assets.main, "field/barline")
+        if not self.score.notes:
+            return
+        max_tick = max(note.end_tick for note in self.score.notes)
+        color_index = min(len(bar_meta["byColor"]) - 1, 8)
+        program = self._program(str(bar_meta["program"]))
+        mesh = self._mesh(str(bar_meta["mesh"]), program)
+        texture = self._texture(str(bar_meta["byColor"][color_index]))
+        uniforms = bar_meta.get("uniforms", {})
+        base_world = _affine_matrix(bar_meta.get("world3x4", ()))
+        for tick in range(384, max_tick + 384, 384):
+            note_ms = self.score.timeline.ms_at_tick(tick)
+            z = depth_at(note_ms, self._frame_ms)
+            if not -550.0 <= z <= 40.0:
+                continue
+            scale = _barline_scale(self._vp, z)
+            world = base_world.copy()
+            world[2, 2] = scale
+            world[2, 3] = z
+            self._draw_mesh(
+                _Drawable(
+                    program=program,
+                    mesh=mesh,
+                    texture=texture,
+                    uniforms=uniforms,
+                    world=world,
+                ),
+                blending=True,
+                depth_test=True,
+                depth_write=False,
+            )
+
+    def _render_note(self, model_id: int, matrix: np.ndarray) -> None:
+        entry = self.assets.main.entries.get(f"note/model/{model_id}")
+        if entry is None:
+            return
+        meta = entry.meta
+        program_name = str(meta.get("program", ""))
+        if not program_name:
+            return
+        program = self._program(program_name)
+        meshes = meta.get("meshes")
+        materials = meta.get("materials")
+        if not isinstance(meshes, list) or not isinstance(materials, list):
+            return
+        for mesh_name in meshes:
+            mesh_id = str(mesh_name)
+            material = next(
+                (
+                    item
+                    for item in materials
+                    if isinstance(item, Mapping) and item.get("mesh") == mesh_id
+                ),
+                {},
+            )
+            texture_names = material.get("textureNames", ())
+            texture = None
+            if isinstance(texture_names, list) and texture_names:
+                texture = self._texture(str(texture_names[0]))
+            mesh_matrix = _mesh_matrix(self.assets.main, mesh_id)
+            composed = matrix @ mesh_matrix
+            commands = material.get("renderState", {})
+            command_rows = (
+                commands.get("commands", []) if isinstance(commands, Mapping) else []
+            )
+            command_map = {
+                int(row[0]): int(row[1])
+                for row in command_rows
+                if isinstance(row, list) and len(row) == 2
+            }
+            self._draw_mesh(
+                _Drawable(
+                    program=program,
+                    mesh=self._mesh(mesh_id, program),
+                    texture=texture,
+                    uniforms=material.get("uniforms", {}),
+                    world=composed,
+                ),
+                blending=True,
+                additive=command_map.get(20) == 2,
+                depth_test=True,
+                depth_write=False,
+            )
+
+    def _render_flat_note(self, note: LxchuNote, note_ms: float) -> None:
+        z = depth_at(note_ms, self._frame_ms)
+        if not -550.0 <= z <= 40.0:
+            return
+        model_id = _model_for_note(note)
+        x = lane_position(note.lane, note.width)
+        sx = np.float32(note.width) / np.float32(
+            _model_units(self.assets.main, model_id)
+        )
+        matrix = _world_matrix(x, 0.0, z, float(sx), 1.0, 1.0)
+        self._render_note(model_id, matrix)
+
+    def _render_long(self, note: LxchuNote) -> None:
+        head_ms = self.score.timeline.ms_at_tick(note.start_tick)
+        end_ms = self.score.timeline.ms_at_tick(note.end_tick)
+        head_z = depth_at(head_ms, self._frame_ms)
+        tail_z = depth_at(end_ms, self._frame_ms)
+        if tail_z < -550.0 or head_z > 40.0:
+            return
+        clamped_head = min(40.0, head_z)
+        clamped_tail = max(-550.0, tail_z)
+        if clamped_head - clamped_tail > 0.25:
+            self._render_band(note, clamped_tail, clamped_head)
+        if head_z <= 40.0 and head_z >= -550.0:
+            self._render_flat_note(note, head_ms)
+        if tail_z <= 40.0 and tail_z >= -550.0:
+            model_id = _model_for_note(note, tail=True)
+            x = lane_position(note.lane, note.width)
+            sx = np.float32(note.width) / np.float32(
+                _model_units(self.assets.main, model_id)
+            )
+            self._render_note(
+                model_id,
+                _world_matrix(x, 0.0, tail_z, float(sx), 1.0, 1.0),
+            )
+
+    def _render_band(self, note: LxchuNote, far_z: float, near_z: float) -> None:
+        x = lane_position(note.lane, note.width)
+        half_width = float(np.float32(note.width) * 2.0)
+        if note.kind is LxchuObjectKind.CRUSH:
+            color = (1.0, 0.42, 0.16, 0.48)
+        elif note.kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLA}:
+            color = (1.0, 0.78, 0.12, 0.48)
+        else:
+            color = (0.22, 0.72, 1.0, 0.46)
+        texture = self._texture("chu_notes_slide_line")
+        vertices = np.array(
+            [
+                x - half_width,
+                0.0,
+                near_z,
+                0.0,
+                0.0,
+                x + half_width,
+                0.0,
+                near_z,
+                1.0,
+                0.0,
+                x - half_width,
+                0.0,
+                far_z,
+                0.0,
+                1.0,
+                x + half_width,
+                0.0,
+                near_z,
+                1.0,
+                0.0,
+                x + half_width,
+                0.0,
+                far_z,
+                1.0,
+                1.0,
+                x - half_width,
+                0.0,
+                far_z,
+                0.0,
+                1.0,
+            ],
+            dtype="f4",
+        )
+        buffer = self.ctx.buffer(vertices.tobytes())
+        vao = self.ctx.vertex_array(
+            self._band_program,
+            [(buffer, "3f 2f", "aPosition", "aUv")],
+        )
+        try:
+            texture.use(0)
+            self._uniform_matrix(self._band_program, "uViewProjection", self._vp)
+            self._set_uniform(self._band_program, "uTexture0", 0)
+            self._set_uniform(self._band_program, "uColor", color)
+            self.ctx.enable(self._mgl.BLEND)
+            self.ctx.blend_func = self._mgl.SRC_ALPHA, self._mgl.ONE_MINUS_SRC_ALPHA
+            self.ctx.enable(self._mgl.DEPTH_TEST)
+            self.ctx.depth_mask = False  # type: ignore[attr-defined]
+            vao.render(self._mgl.TRIANGLES, vertices=6)
+        finally:
+            vao.release()
+            buffer.release()
+
+    def _render_air(
+        self,
+        note: LxchuNote,
+        attachment: LxchuAir | LxchuAirHold | LxchuAirSlide,
+    ) -> None:
+        if isinstance(attachment, LxchuAir):
+            tick = note.end_tick
+            direction = attachment.direction
+        elif isinstance(attachment, LxchuAirHold):
+            tick = attachment.end_tick
+            direction = "up"
+        else:
+            tick = attachment.segments[-1].end_tick
+            direction = "up"
+        air_ms = self.score.timeline.ms_at_tick(tick)
+        z = depth_at(air_ms, self._frame_ms)
+        if not -550.0 <= z <= 40.0:
+            return
+        model_id = _air_model(direction, note.width)
+        x = lane_position(note.lane, note.width)
+        sx = np.float32(note.width) / np.float32(
+            _model_units(self.assets.main, model_id)
+        )
+        self._render_note(
+            model_id,
+            _world_matrix(x, 0.0, z, float(sx), 1.0, 1.2999999523162842),
+        )
+
+    def _render_notes(self) -> None:
+        visible: list[tuple[float, LxchuNote, float]] = []
+        for note in self.score.notes:
+            note_ms = self.score.timeline.ms_at_tick(note.start_tick)
+            z = depth_at(note_ms, self._frame_ms)
+            if -550.0 <= z <= 40.0:
+                visible.append((z, note, note_ms))
+        visible.sort(key=lambda item: item[0])
+        for _z, note, note_ms in visible:
+            if note.end_tick > note.start_tick:
+                self._render_long(note)
+            else:
+                self._render_flat_note(note, note_ms)
+            for attachment in note.attachments:
+                self._render_air(note, attachment)
+
+    def _render_effects(self) -> None:
+        """自动播放判定线打击光效；按绝对时刻重建，不依赖上一帧。"""
+        texture = self._texture("chu_notes_tap_01_v110")
+        for judgment in self._judgments:
+            age_ms = self._frame_ms - judgment.time_ms
+            if age_ms < -8.0 or age_ms > 240.0:
+                continue
+            progress = max(0.0, min(1.0, age_ms / 240.0))
+            note = self.score.notes[judgment.note_index]
+            x = lane_position(note.lane, note.width)
+            width = max(4.0, float(note.width) * 5.0 * (1.0 + progress * 1.6))
+            z = -55.0
+            alpha = 0.72 * (1.0 - progress)
+            vertices = np.array(
+                [
+                    x - width,
+                    -5.5,
+                    z,
+                    0.0,
+                    0.0,
+                    x + width,
+                    -5.5,
+                    z,
+                    1.0,
+                    0.0,
+                    x - width,
+                    5.5,
+                    z,
+                    0.0,
+                    1.0,
+                    x + width,
+                    -5.5,
+                    z,
+                    1.0,
+                    0.0,
+                    x + width,
+                    5.5,
+                    z,
+                    1.0,
+                    1.0,
+                    x - width,
+                    5.5,
+                    z,
+                    0.0,
+                    1.0,
+                ],
+                dtype="f4",
+            )
+            buffer = self.ctx.buffer(vertices.tobytes())
+            vao = self.ctx.vertex_array(
+                self._band_program,
+                [(buffer, "3f 2f", "aPosition", "aUv")],
+            )
+            try:
+                texture.use(0)
+                self._uniform_matrix(
+                    self._band_program,
+                    "uViewProjection",
+                    self._vp,
+                )
+                self._set_uniform(self._band_program, "uTexture0", 0)
+                self._set_uniform(
+                    self._band_program,
+                    "uColor",
+                    (1.0, 0.86, 0.2, alpha),
+                )
+                self.ctx.enable(self._mgl.BLEND)
+                self.ctx.blend_func = self._mgl.SRC_ALPHA, self._mgl.ONE
+                self.ctx.enable(self._mgl.DEPTH_TEST)
+                self.ctx.depth_mask = False  # type: ignore[attr-defined]
+                vao.render(self._mgl.TRIANGLES, vertices=6)
+            finally:
+                vao.release()
+                buffer.release()
+
+    def render(self, seconds: float) -> bytes:
+        """渲染一个 RGB24 帧。"""
+        self._frame_ms = seconds * 1000.0
+        self.fbo.use()
+        self.ctx.viewport = (0, 0, self.width, self.height)
+        self.ctx.clear(20 / 255, 20 / 255, 20 / 255, 1.0, depth=1.0)
+        self._render_field()
+        self._render_notes()
+        self._render_effects()
+        self.ctx.finish()
+        data = self.fbo.read(components=3)
+        # GL 原点在左下，视频帧原点在左上。
+        frame = np.frombuffer(data, dtype="u1").reshape(self.height, self.width, 3)
+        frame = np.ascontiguousarray(frame[::-1])
+        if self._hud is not None:
+            from PIL import Image
+
+            image = Image.fromarray(frame, "RGB").convert("RGBA")
+            hud = self._hud.render(
+                score=max(0, self._hud_score),
+                combo=max(0, self._hud_combo),
+            )
+            image.alpha_composite(hud)
+            frame = np.asarray(image.convert("RGB"))
+        return np.ascontiguousarray(frame).tobytes()
+
+    def set_hud(self, *, score: int, combo: int) -> None:
+        """设置下一帧 HUD 的分数与连击。"""
+        self._hud_score = score
+        self._hud_combo = combo
+
+
+def _attribute_location(program: Any, name: str) -> int:
+    try:
+        return int(program[name].location)
+    except (KeyError, AttributeError):
+        return -1
+
+
+def _meta(pack: Pack, name: str) -> Mapping[str, Any]:
+    entry = pack.entries.get(name)
+    if entry is None or not isinstance(entry.meta, Mapping):
+        raise RuntimeError(f"缺少资源表 {name}")
+    return entry.meta
+
+
+def _field_static_drawables(
+    renderer: ChunithmGlRenderer, pack: Pack
+) -> list[_Drawable]:
+    result: list[_Drawable] = []
+    for entry in pack.entries.values():
+        if not entry.name.startswith("field/static/"):
+            continue
+        meshes = entry.meta.get("meshes")
+        if not isinstance(meshes, list):
+            continue
+        for raw in meshes:
+            if not isinstance(raw, Mapping):
+                continue
+            textures = raw.get("textures")
+            texture_name: str | None = None
+            if isinstance(textures, list) and textures:
+                first = textures[0]
+                if isinstance(first, Mapping) and isinstance(first.get("id"), str):
+                    texture_name = str(first["id"])
+            result.append(
+                renderer._field_drawable(
+                    mesh_name=str(raw["mesh"]),
+                    program_name=str(raw["program"]),
+                    texture_name=texture_name,
+                    uniforms=raw.get("uniforms", {}),
+                    world=_affine_matrix(raw.get("world3x4", ())),
+                )
+            )
+    return result
+
+
+def _mesh_matrix(pack: Pack, mesh_name: str) -> np.ndarray:
+    entry = pack.entries.get(mesh_name)
+    if entry is None:
+        return np.eye(4, dtype="f4")
+    values = entry.meta.get("worldMatrix3x4")
+    return _affine_matrix(values if isinstance(values, list) else ())
+
+
+def _model_units(pack: Pack, model_id: int) -> float:
+    entry = pack.entries.get(f"note/model/{model_id}")
+    if entry is None:
+        return 1.0
+    units = entry.meta.get("units")
+    if isinstance(units, (int, float)) and units > 0:
+        return float(units)
+    return 1.0
+
+
+def _barline_scale(view_projection: np.ndarray, z: float) -> float:
+    m = view_projection
+    y = np.float32(np.float32(m[6] * z + m[7]) / np.float32(m[14] * z + m[15]))
+
+    def ground_z(screen_y: float) -> float:
+        denominator = np.float32(screen_y * m[14] - m[6])
+        return float(np.float32(m[7] - screen_y * m[15]) / denominator)
+
+    offset = np.float32(10 / 1080)
+    return float(
+        np.float32(
+            np.float32(ground_z(y - offset) - ground_z(y + offset))
+            * np.float32(0.3448275625705719)
+        )
+    )
+
+
+def probe_gl(backend: str = "egl") -> dict[str, str]:
+    """初始化和释放一个最小上下文，供启动诊断使用。"""
+    try:
+        import moderngl
+    except ImportError as exc:
+        raise RuntimeError("未安装 moderngl") from exc
+    context = moderngl.create_context(
+        standalone=True,
+        backend=backend,  # type: ignore[arg-type]
+    )
+    try:
+        return {
+            key: str(context.info.get(key))
+            for key in ("GL_VENDOR", "GL_RENDERER", "GL_VERSION")
+        }
+    finally:
+        context.release()
+
+
+__all__ = [
+    "NOTE_CAMERA_SQUARE",
+    "ChunithmGlRenderer",
+    "camera_view_projection",
+    "depth_at",
+    "lane_position",
+    "probe_gl",
+]

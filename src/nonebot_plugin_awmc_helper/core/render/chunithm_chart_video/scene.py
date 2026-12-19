@@ -30,6 +30,7 @@ class Mesh:
     index_type: str
     attributes: Mapping[str, MeshAttribute]
     stride: int | None
+    layout: str | None
     vertex_data: bytes
     index_data: bytes
 
@@ -97,7 +98,34 @@ class FieldScene:
 def _mesh_attributes(meta: Mapping[str, Any]) -> dict[str, MeshAttribute]:
     raw = meta.get("attributes")
     if not isinstance(raw, list):
-        raise PackFormatError("mesh 缺少 attributes")
+        # 音符 mesh 只记录压缩后的 layout 名称；按分量顺序还原交错顶点布局。
+        layout = meta.get("layout")
+        stride = meta.get("stride")
+        if not isinstance(layout, str) or type(stride) is not int or stride <= 0:
+            raise PackFormatError("mesh 缺少 attributes")
+        sizes = {
+            "pos": (("aPosition", 3, 12),),
+            "uv0": (("aUv0", 2, 8),),
+            "uv1": (("aUv1", 2, 8),),
+            # 压缩 note mesh 的颜色是 normalized RGBA8，而不是四个 float32。
+            "color": (("aColor", 4, 4),),
+            "normal": (("aNormal", 3, 12),),
+            "tangent": (("aTangent", 4, 16),),
+        }
+        inferred: list[dict[str, object]] = []
+        offset = 0
+        for component in layout.split("_"):
+            names = sizes.get(component)
+            if names is None:
+                raise PackFormatError(f"mesh 含未知 layout 分量: {component}")
+            for name, size, byte_size in names:
+                inferred.append({"name": name, "size": size, "offset": offset})
+                offset += byte_size
+        if offset != stride:
+            raise PackFormatError(
+                f"mesh layout 大小不匹配: {layout} {offset} != {stride}"
+            )
+        raw = inferred
     result: dict[str, MeshAttribute] = {}
     for item in raw:
         if not isinstance(item, dict):
@@ -133,10 +161,16 @@ def read_mesh(pack: Pack, name: str) -> Mesh:
     attributes = _mesh_attributes(meta)
     data = pack.read(name)
     index_offset = meta.get("indexOffset")
+    raw_stride = meta.get("stride")
+    stride = raw_stride if type(raw_stride) is int else None
     if index_offset is None:
-        index_offset = max(
-            attribute.offset + attribute.size * vertex_count * 4
-            for attribute in attributes.values()
+        index_offset = (
+            stride * vertex_count
+            if stride is not None
+            else max(
+                attribute.offset + attribute.size * vertex_count * 4
+                for attribute in attributes.values()
+            )
         )
     if type(index_offset) is not int:
         raise PackFormatError(f"mesh indexOffset 不合法: {name}")
@@ -146,8 +180,8 @@ def read_mesh(pack: Pack, name: str) -> Mesh:
     index_end = index_offset + index_count * index_size
     if index_offset < 0 or index_end > len(data):
         raise PackFormatError(f"mesh 索引越界: {name}")
-    raw_stride = meta.get("stride")
-    stride = raw_stride if type(raw_stride) is int else None
+    layout_value = meta.get("layout")
+    layout = layout_value if isinstance(layout_value, str) else None
     return Mesh(
         name=name,
         vertex_count=vertex_count,
@@ -155,6 +189,7 @@ def read_mesh(pack: Pack, name: str) -> Mesh:
         index_type=index_type,
         attributes=attributes,
         stride=stride,
+        layout=layout,
         vertex_data=data[:index_offset],
         index_data=data[index_offset:index_end],
     )
