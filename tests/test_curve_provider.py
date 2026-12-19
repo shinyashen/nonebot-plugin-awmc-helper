@@ -2,7 +2,8 @@
 
 档位口径以 2026-09 全量实测为准：
 ``dist`` 14 档达成率分布升序 D..SSSP；``fc_dist`` 5 档 [未FC, FC, FCP, AP, APP]。
-解析实现已上游化（PR #64，随 1.6.0），本文件锁定上游行为防回退；装载降级
+解析实现已上游化（PR #64，随 1.6.0；空槽保位随 1.7.0），本文件锁定上游行为
+防回退；装载降级
 （曲线失败不拖垮曲库加载）在 core.songs.SongService.load，用例见 test_core_songs.py。
 """
 
@@ -68,8 +69,8 @@ def test_deser_legacy_format_without_fc_dist():
 
 
 @pytest.mark.asyncio
-async def test_get_curves_maps_ids_and_filters_empty():
-    """id → (根id, 类型) 映射；尾部 {} 占位过滤后按位对齐。"""
+async def test_get_curves_maps_ids_and_preserves_empty_slots():
+    """id → (根id, 类型) 映射；空槽保留 None，避免后续谱面曲线错位。"""
     import respx
     from maimai_py import SongType, DivingFishProvider
 
@@ -89,6 +90,10 @@ async def test_get_curves_maps_ids_and_filters_empty():
         )
         curves = await DivingFishProvider().get_curves(maimai_client)
     assert set(curves) == {(8, SongType.STANDARD), (999, SongType.DX)}
-    # {} 过滤后不占位：SD 列表 4 项、DX 列表 1 项
-    assert len(curves[(8, SongType.STANDARD)]) == 4
-    assert len(curves[(999, SongType.DX)]) == 1
+    # chart_stats 按难度槽位对齐：空槽保留 None，后续曲线不得左移
+    assert len(curves[(8, SongType.STANDARD)]) == 5
+    assert all(curve is not None for curve in curves[(8, SongType.STANDARD)][:4])
+    assert curves[(8, SongType.STANDARD)][4] is None
+    assert len(curves[(999, SongType.DX)]) == 2
+    assert curves[(999, SongType.DX)][0] is not None
+    assert curves[(999, SongType.DX)][1] is None

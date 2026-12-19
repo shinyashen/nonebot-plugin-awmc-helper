@@ -72,7 +72,11 @@ python bot.py
   备份该文件即备份全部状态（含用户 Token，注意权限）；
 - 曲库每日 4:05 自动全量重建（国服更新按 `AWMC_CN_POLL_MINUTES` 轮询增量触发），
   排卡人数每日 4 点清零；
-- 升级插件后建议 `uv lock --upgrade-package maimai-py` 跟进数据层新版本。
+- 当前数据层下限为 `maimai-py>=1.7.0`；升级插件后可用
+  `uv lock --upgrade-package maimai-py` 跟进后续正式版。
+- 中二动态谱面预览使用 `moderngl` + headless EGL。Debian 12 容器需额外安装
+  `libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri`，无需 X11/Xvfb；运行时缺少
+  EGL 时会给出明确的渲染环境错误，不会静默退回错误画面。
 
 ## 7. 常见问题
 
