@@ -53,11 +53,14 @@ def test_encode_rawvideo_rejects_bad_frame_size(tmp_path):
         encode_rawvideo,
     )
 
+    output = tmp_path / "bad.mp4"
+    output.write_bytes(b"previous-good-output")
     with pytest.raises(ChartVideoEncodingError, match="帧尺寸"):
         encode_rawvideo(
             [b"bad"],
-            tmp_path / "bad.mp4",
+            output,
             width=64,
             height=36,
             fps=10,
         )
+    assert output.read_bytes() == b"previous-good-output"

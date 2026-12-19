@@ -40,6 +40,7 @@ def encode_rawvideo(
         raise ChartVideoEncodingError("找不到 ffmpeg")
 
     audio_tmp: Path | None = None
+    output_tmp: Path | None = None
     try:
         if audio is not None:
             audio = Path(audio)
@@ -54,6 +55,13 @@ def encode_rawvideo(
             audio_input = audio_tmp
         else:
             audio_input = None
+        with tempfile.NamedTemporaryFile(
+            dir=out_path.parent,
+            prefix=f".{out_path.stem}-",
+            suffix=".mp4",
+            delete=False,
+        ) as handle:
+            output_tmp = Path(handle.name)
 
         command = [
             binary,
@@ -107,48 +115,54 @@ def encode_rawvideo(
             ]
         else:
             command += ["-an"]
-        command += ["-movflags", "+faststart", str(out_path)]
+        command += ["-movflags", "+faststart", str(output_tmp)]
 
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
         try:
-            assert process.stdin is not None
-            for frame in frames:
-                if len(frame) != frame_size:
-                    raise ChartVideoEncodingError(
-                        f"帧尺寸错误: 期望 {frame_size}，实际 {len(frame)}"
-                    )
-                process.stdin.write(frame)
-            process.stdin.close()
-            stderr = process.stderr.read() if process.stderr is not None else b""
-            return_code = process.wait()
-        except BaseException as exc:
-            process.terminate()
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
             try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-            if isinstance(exc, BrokenPipeError):
-                message = (
-                    process.stderr.read().decode("utf-8", errors="replace")
-                    if process.stderr is not None
-                    else ""
-                )
-                raise ChartVideoEncodingError(
-                    f"ffmpeg 提前退出: {message[-2000:]}"
-                ) from exc
+                assert process.stdin is not None
+                for frame in frames:
+                    if len(frame) != frame_size:
+                        raise ChartVideoEncodingError(
+                            f"帧尺寸错误: 期望 {frame_size}，实际 {len(frame)}"
+                        )
+                    process.stdin.write(frame)
+                process.stdin.close()
+                stderr = process.stderr.read() if process.stderr is not None else b""
+                return_code = process.wait()
+            except BaseException as exc:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                if isinstance(exc, BrokenPipeError):
+                    message = (
+                        process.stderr.read().decode("utf-8", errors="replace")
+                        if process.stderr is not None
+                        else ""
+                    )
+                    raise ChartVideoEncodingError(
+                        f"ffmpeg 提前退出: {message[-2000:]}"
+                    ) from exc
+                raise
+            if return_code != 0:
+                message = stderr.decode("utf-8", errors="replace").strip()
+                raise ChartVideoEncodingError(f"ffmpeg 编码失败: {message[-2000:]}")
+            output_tmp.replace(out_path)
+        except BaseException:
             raise
-        if return_code != 0:
-            message = stderr.decode("utf-8", errors="replace").strip()
-            raise ChartVideoEncodingError(f"ffmpeg 编码失败: {message[-2000:]}")
     finally:
         if audio_tmp is not None:
             audio_tmp.unlink(missing_ok=True)
+        if output_tmp is not None:
+            output_tmp.unlink(missing_ok=True)
     return out_path
 
 

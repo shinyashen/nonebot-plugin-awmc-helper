@@ -26,6 +26,10 @@ from ...core.render.chunithm_chart_video import (
     render_chunithm_chart_video,
 )
 from ...core.games.chunithm.chart_preview import parse_static_chart_query
+from ...core.render.chunithm_chart_video.resources import (
+    ChartResourceStore,
+    ChartVideoResourceError,
+)
 
 _CACHE_PREFIX = "chunithm"
 
@@ -77,16 +81,36 @@ def _video_path(
     fps: int,
 ) -> Path:
     we = f"_we{chart.we_id}" if chart.is_we else ""
-    notes = chart.notes
     content = hashlib.sha256(
-        "|".join(
-            (
-                row.title,
-                chart.level,
-                chart.note_designer or "",
-                str(notes.total if notes is not None else -1),
-                str(chart.we_id if chart.is_we else -1),
-            )
+        json.dumps(
+            {
+                "row": {
+                    "id": row.id,
+                    "title": row.title,
+                    "artist": row.artist,
+                    "version_cn": row.version_cn,
+                    "version_jp": row.version_jp,
+                },
+                "chart": {
+                    "difficulty": chart.difficulty.value,
+                    "we_id": chart.we_id if chart.is_we else 0,
+                    "we_kanji": chart.we_kanji,
+                    "level": chart.level,
+                    "level_value": chart.level_value,
+                    "note_designer": chart.note_designer,
+                    "version_cn": chart.version_cn,
+                    "release_date_cn": chart.release_date_cn,
+                    "star": chart.star,
+                    "origin_id": chart.origin_id,
+                    "notes": (
+                        chart.notes.model_dump(mode="json")
+                        if chart.notes is not None
+                        else None
+                    ),
+                },
+            },
+            sort_keys=True,
+            separators=(",", ":"),
         ).encode()
     ).hexdigest()[:8]
     return cache_dir() / (
@@ -117,6 +141,7 @@ def _cached_result(
             fingerprint=str(raw["fingerprint"]),
             object_count=int(raw.get("object_count", object_count)),
             judgment_count=int(raw.get("judgment_count", judgment_count)),
+            source_revision=str(raw.get("source_revision", "")),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         path.unlink(missing_ok=True)
@@ -133,6 +158,7 @@ def _write_sidecar(result: ChartVideoResult, chart: ChuChartData) -> None:
                 "fingerprint": result.fingerprint,
                 "object_count": result.object_count,
                 "judgment_count": result.judgment_count,
+                "source_revision": result.source_revision,
                 "difficulty": chart.difficulty.value,
                 "we_id": chart.we_id if chart.is_we else None,
                 "note_designer": chart.note_designer,
@@ -158,6 +184,24 @@ async def resolve_chu_video_target(text: str) -> ChuVideoTarget:
         object_count=chart.notes.total if chart.notes else 0,
         judgment_count=0,
     )
+    if result is not None:
+        try:
+            current_revision = await asyncio.to_thread(
+                _current_source_revision,
+                row.id,
+            )
+        except ChartVideoResourceError as exc:
+            # Network failure is not evidence that the cached media is current.
+            # Old/incomplete sidecars are rejected; a verified sidecar may still
+            # serve offline.
+            current_revision = None
+            logger.warning(f"中二谱面视频缓存版本复核失败：{exc}")
+        if not result.source_revision or (
+            current_revision is not None and result.source_revision != current_revision
+        ):
+            out.unlink(missing_ok=True)
+            _stats_path(out).unlink(missing_ok=True)
+            result = None
     return ChuVideoTarget(
         row=row,
         chart=chart,
@@ -165,6 +209,11 @@ async def resolve_chu_video_target(text: str) -> ChuVideoTarget:
         path=out,
         cached=result,
     )
+
+
+def _current_source_revision(music_id: int) -> str:
+    with ChartResourceStore(cache_dir() / "chunithm-engine") as store:
+        return store.source_revision(music_id)
 
 
 async def render_chu_video_target(target: ChuVideoTarget) -> ChuVideoPreview:

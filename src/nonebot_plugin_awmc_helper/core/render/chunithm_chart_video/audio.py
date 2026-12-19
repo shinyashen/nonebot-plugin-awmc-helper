@@ -32,7 +32,7 @@ def decode_audio_to_wav(
     ffmpeg: str | None = None,
     rate: int = MIX_RATE,
 ) -> Path:
-    """用 ffmpeg 将任意输入解码为单声道 PCM16 WAV。"""
+    """用 ffmpeg 将任意输入解码为 48 kHz 立体声 PCM16 WAV。"""
     binary = ffmpeg or "ffmpeg"
     destination.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
@@ -45,7 +45,7 @@ def decode_audio_to_wav(
             str(source),
             "-vn",
             "-ac",
-            "1",
+            "2",
             "-ar",
             str(rate),
             "-c:a",
@@ -72,39 +72,52 @@ def _read_wav(path: Path, rate: int) -> np.ndarray:
         samples = np.frombuffer(frames, dtype="<i4").astype(np.float32) / 2147483648
     else:
         raise ValueError(f"不支持的 WAV 位深: {width}")
-    if channels > 1:
-        samples = samples.reshape(-1, channels).mean(axis=1)
+    samples = _stereo(samples, channels)
     if sample_rate != rate:
         # 生产输入统一由 decode_audio_to_wav 到 48kHz；测试/异常输入用最近邻兜底。
-        target_length = round(samples.size * rate / sample_rate)
+        target_length = round(samples.shape[0] * rate / sample_rate)
         if target_length <= 0:
             return np.zeros(0, dtype=np.float32)
         indexes = np.minimum(
-            samples.size - 1,
+            samples.shape[0] - 1,
             np.arange(target_length) * sample_rate // rate,
         )
         samples = samples[indexes]
     return samples
 
 
+def _stereo(samples: np.ndarray, channels: int) -> np.ndarray:
+    """把任意声道数规整为显式两声道，单声道复制，多声道在前两个之外取均值。"""
+    if channels <= 0:
+        raise ValueError("WAV 声道数必须为正")
+    frames = samples.reshape(-1, channels)
+    if channels == 1:
+        return np.repeat(frames, 2, axis=1)
+    if channels == 2:
+        return frames
+    left = frames[:, 0]
+    right = frames[:, 1:].mean(axis=1)
+    return np.stack((left, right), axis=1)
+
+
 def _write_wav(path: Path, samples: np.ndarray, rate: int) -> Path:
-    pcm = np.clip(samples, -1.0, 1.0)
+    pcm = np.clip(_ensure_stereo(samples), -1.0, 1.0)
     pcm = (pcm * 32767).astype("<i2")
     path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as target:
-        target.setnchannels(1)
+        target.setnchannels(2)
         target.setsampwidth(2)
         target.setframerate(rate)
-        target.writeframes(pcm.tobytes())
+        target.writeframes(pcm.reshape(-1).tobytes())
     return path
 
 
 def _add_clip(mix: np.ndarray, clip: AudioClip, rate: int, gain: float) -> None:
     samples = _read_wav(clip.path, rate)
     start = round(clip.time_ms / 1000 * rate)
-    if start < 0 or start >= mix.size:
+    if start < 0 or start >= mix.shape[0]:
         return
-    length = min(samples.size, mix.size - start)
+    length = min(samples.shape[0], mix.shape[0] - start)
     if length <= 0:
         return
     mix[start : start + length] += samples[:length] * gain * clip.gain
@@ -125,14 +138,11 @@ def mix_audio(
         raise ValueError("duration_ms 必须为正有限值")
     length = max(1, round(duration_ms / 1000 * rate))
     music_samples = _read_wav(music, rate)
-    mix = np.zeros(length, dtype=np.float32)
-    music_length = min(music_samples.size, length)
+    mix = np.zeros((length, 2), dtype=np.float32)
+    music_length = min(music_samples.shape[0], length)
     mix[:music_length] += music_samples[:music_length] * music_gain
     for clip in sorted(clips, key=lambda item: item.time_ms):
         _add_clip(mix, clip, rate, sfx_gain)
-    peak = float(np.max(np.abs(mix))) if mix.size else 0.0
-    if peak > 1.0:
-        mix /= peak
     return _write_wav(out_path, mix, rate)
 
 
@@ -148,19 +158,16 @@ def mix_audio_bytes(
     """内存输入版本，便于未来从 localstore 缓存的素材直接合成。"""
     music = _read_wav_bytes(music_wav, rate)
     length = max(1, round(duration_ms / 1000 * rate))
-    mix = np.zeros(length, dtype=np.float32)
-    mix[: min(music.size, length)] += music[:length] * music_gain
+    mix = np.zeros((length, 2), dtype=np.float32)
+    mix[: min(music.shape[0], length)] += music[:length] * music_gain
     for time_ms, data, gain in sorted(clips, key=lambda item: item[0]):
         samples = _read_wav_bytes(data, rate)
         start = round(time_ms / 1000 * rate)
-        if start < 0 or start >= mix.size:
+        if start < 0 or start >= mix.shape[0]:
             continue
-        count = min(samples.size, mix.size - start)
+        count = min(samples.shape[0], mix.shape[0] - start)
         if count > 0:
             mix[start : start + count] += samples[:count] * gain * sfx_gain
-    peak = float(np.max(np.abs(mix))) if mix.size else 0.0
-    if peak > 1.0:
-        mix /= peak
     return _encode_wav(mix)
 
 
@@ -173,26 +180,33 @@ def _read_wav_bytes(data: bytes, rate: int) -> np.ndarray:
     if width != 2:
         raise ValueError("内存混音当前只接收 PCM16 WAV")
     samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768
-    if channels > 1:
-        samples = samples.reshape(-1, channels).mean(axis=1)
+    samples = _stereo(samples, channels)
     if sample_rate != rate:
-        target_length = round(samples.size * rate / sample_rate)
+        target_length = round(samples.shape[0] * rate / sample_rate)
         indexes = np.minimum(
-            max(0, samples.size - 1),
+            max(0, samples.shape[0] - 1),
             np.arange(target_length) * sample_rate // rate,
         )
         samples = samples[indexes]
     return samples
 
 
+def _ensure_stereo(samples: np.ndarray) -> np.ndarray:
+    if samples.ndim == 1:
+        return np.repeat(samples[:, None], 2, axis=1)
+    if samples.shape[1] == 1:
+        return np.repeat(samples, 2, axis=1)
+    return samples
+
+
 def _encode_wav(samples: np.ndarray, rate: int = MIX_RATE) -> bytes:
-    pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
+    pcm = (np.clip(_ensure_stereo(samples), -1.0, 1.0) * 32767).astype("<i2")
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as target:
-        target.setnchannels(1)
+        target.setnchannels(2)
         target.setsampwidth(2)
         target.setframerate(rate)
-        target.writeframes(pcm.tobytes())
+        target.writeframes(pcm.reshape(-1).tobytes())
     return buffer.getvalue()
 
 

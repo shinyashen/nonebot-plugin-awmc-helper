@@ -9,7 +9,7 @@ from __future__ import annotations
 from enum import Enum
 from math import ceil
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 
 from .lxchu_events import (
     RESOLUTION,
@@ -19,9 +19,11 @@ from .lxchu_events import (
     LxchuAirHold,
     LxchuAirSlide,
     LxchuObjectKind,
+    _f32,
 )
 
 STEPS_PER_SECOND = 120
+ACTIVE_AFTER = 2
 DEFAULT_SPEED_ROW = 28
 DEFAULT_SPEED = 6.4
 DEFAULT_PLAY_TIMING_ROW = 20
@@ -29,11 +31,11 @@ DEFAULT_JUDGE_TIMING_ROW = 20
 DEFAULT_MUSIC_GAIN = 0.8
 DEFAULT_SFX_GAIN = 0.6
 DEFAULT_JUDGE_LEAD_MS = -1000.0 / STEPS_PER_SECOND
+# 页面 AudioBuffer 两侧的内部余量；只用于 buffer/media 映射，绝不加到 chart step。
 MUSIC_PADDING_SECONDS = 2.0
 
-# 6.4 流速下，未来音符从 depth=-550 进入窗口约需 50.5 个 60Hz frame。
-_DEFAULT_APPROACH_MS = 50.5 / 60 * 1000
-_JUDGED_HOLD_MS = 250.0
+# depth=-550 的窗口下界：-550 = -65 - (frames × 1.5 × speed)。
+_DEFAULT_APPROACH_MS = (550.0 - 65.0) / (1.5 * DEFAULT_SPEED) / 0.06
 
 
 class LxchuJudgeComponent(str, Enum):
@@ -81,6 +83,7 @@ class LxchuTimedNote:
     end_ms: float
     spawn_step: int
     end_step: int
+    remove_step: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +106,7 @@ class LxchuHudState:
     score: int
     combo: int
     gauge: float
+    counts: tuple[int, int, int, int]
     judged: int
     total: int
 
@@ -118,10 +122,16 @@ class LxchuSnapshot:
 
 
 def step_for_ms(time_ms: float) -> int:
-    """毫秒对应的 120 Hz step。"""
-    if time_ms <= 0:
+    """毫秒对应的 120 Hz step，复刻参考实现的边界修正。"""
+    seconds = time_ms / 1000.0
+    if not -float("inf") < seconds < float("inf") or seconds <= 0:
         return 0
-    return int(time_ms * STEPS_PER_SECOND / 1000.0)
+    step = int(seconds * STEPS_PER_SECOND)
+    if seconds < ms_for_step(step) / 1000.0:
+        step -= 1
+    if seconds >= ms_for_step(step + 1) / 1000.0:
+        step += 1
+    return max(0, step)
 
 
 def ms_for_step(step: int) -> float:
@@ -129,6 +139,13 @@ def ms_for_step(step: int) -> float:
     if step < 0:
         raise ValueError("step 不能为负")
     return step * 1000.0 / STEPS_PER_SECOND
+
+
+def _spawn_step_for_ms(time_ms: float) -> int:
+    """第一个进入 depth 窗口的 step；与事件时刻的 floor 语义不同。"""
+    if time_ms <= 0:
+        return 0
+    return max(0, ceil(time_ms * STEPS_PER_SECOND / 1000.0 - 1e-9))
 
 
 class LxchuLifecycle:
@@ -147,15 +164,36 @@ class LxchuLifecycle:
         judgments = self._judgments()
         judgments.sort(key=lambda item: (item.step, item.note_index, item.phase))
         self.judgments = tuple(judgments)
+        head_steps: dict[int, int] = {}
+        remove_steps: dict[int, int] = {}
+        for item in judgments:
+            remove_steps[item.note_index] = max(
+                remove_steps.get(item.note_index, -1),
+                item.step + 1,
+            )
+            if item.phase == 0:
+                head_steps[item.note_index] = min(
+                    head_steps.get(item.note_index, item.step),
+                    item.step,
+                )
+        self._head_steps = head_steps
+        self.timed = tuple(
+            replace(
+                timed,
+                remove_step=remove_steps.get(timed.index, timed.end_step),
+            )
+            for timed in self.timed
+        )
         self._all_judgment_steps = tuple(item.step for item in judgments)
-        # HUD 的连击/分数只结算对象与 AIR 的“首次判定”；
-        # 长条中间 tick 和尾判定驱动音效/特效，但不重复计入 combo。
+        # HUD 的 combo/counts/score 只结算对象首次判定。长条中间 tick 与尾事件
+        # 驱动音效、动画和 band 状态，但页面不会把它们重复计为 combo/判定数。
         self.hud_judgments = tuple(item for item in judgments if item.phase == 0)
         self._judgment_steps = tuple(item.step for item in self.hud_judgments)
         self._judgment_times = tuple(item.time_ms for item in self.hud_judgments)
+        self._gauge_prefix = self._gauge_prefixes(self.hud_judgments)
         self.last_step = (
             max(
-                (note.end_step for note in self.timed),
+                (note.remove_step for note in self.timed),
                 default=0,
             )
             + STEPS_PER_SECOND * 2
@@ -165,14 +203,14 @@ class LxchuLifecycle:
         head_ms = self.score.timeline.ms_at_tick(note.start_tick)
         end_ms = max(head_ms, self.score.timeline.ms_at_tick(note.end_tick))
         spawn_ms = max(0.0, head_ms - self.settings.approach_ms)
-        end_ms = end_ms + _JUDGED_HOLD_MS
         return LxchuTimedNote(
             index=index,
             note=note,
             head_ms=head_ms,
             end_ms=end_ms,
-            spawn_step=step_for_ms(spawn_ms),
+            spawn_step=_spawn_step_for_ms(spawn_ms),
             end_step=step_for_ms(end_ms),
+            remove_step=step_for_ms(end_ms),
         )
 
     def _judgments(self) -> list[LxchuJudgment]:
@@ -233,7 +271,7 @@ class LxchuLifecycle:
         if isinstance(attachment, LxchuAir):
             return [
                 self._judgment(
-                    timed.end_ms - _JUDGED_HOLD_MS,
+                    timed.end_ms,
                     timed.index,
                     LxchuJudgeComponent.AIR,
                     0,
@@ -296,18 +334,41 @@ class LxchuLifecycle:
         note_index: int,
         component: LxchuJudgeComponent,
     ) -> list[LxchuJudgment]:
-        """生成长条在 384-tick 间隔上的中间判定。"""
+        """按参考实现的 combo tempo 规则缩短短条 tick 间隔。"""
         if end_tick <= start_tick:
             return []
-        return [
-            self._judgment(
-                self.score.timeline.ms_at_tick(tick),
-                note_index,
-                component,
-                1,
+        result: list[LxchuJudgment] = []
+        interval = self._judge_interval_at(start_tick)
+        tick = start_tick + interval
+        while tick < end_tick:
+            result.append(
+                self._judgment(
+                    self.score.timeline.ms_at_tick(tick),
+                    note_index,
+                    component,
+                    1,
+                )
             )
-            for tick in range(start_tick + RESOLUTION, end_tick, RESOLUTION)
-        ]
+            interval = self._judge_interval_at(tick)
+            tick += interval
+        return result
+
+    def _judge_interval_at(self, tick: int) -> int:
+        combo_bpm = self.score.document.combo_bpm
+        limit = 0.0 if combo_bpm is None else _f32(combo_bpm * _f32(96.0))
+        bpm = 0.0
+        for event in self.score.timeline.bpms:
+            if event.tick > tick:
+                break
+            bpm = event.bpm
+        interval = RESOLUTION
+        while limit > bpm:
+            next_bpm = _f32(bpm + bpm)
+            if next_bpm == bpm:
+                break
+            bpm = next_bpm
+            interval //= 2
+        return max(1, interval)
 
     def _judgment_step(self, time_ms: float, component: LxchuJudgeComponent) -> int:
         lead_ms = (
@@ -315,7 +376,7 @@ class LxchuLifecycle:
             if component is not LxchuJudgeComponent.NOTE
             else self.settings.judge_lead_ms
         )
-        return max(0, ceil((time_ms + lead_ms) * STEPS_PER_SECOND / 1000.0))
+        return step_for_ms(time_ms + lead_ms)
 
     def _judgment(
         self,
@@ -336,12 +397,16 @@ class LxchuLifecycle:
     def _visible_note(
         self,
         timed: LxchuTimedNote,
+        step: int,
         time_ms: float,
     ) -> LxchuVisibleNote | None:
-        if time_ms < ms_for_step(timed.spawn_step) or time_ms > timed.end_ms:
+        if step < timed.spawn_step or step >= timed.remove_step:
             return None
         note = timed.note
-        head_visible = time_ms <= timed.head_ms + _JUDGED_HOLD_MS
+        head_visible = (
+            step >= timed.spawn_step + ACTIVE_AFTER
+            and step < self._head_steps.get(timed.index, timed.remove_step)
+        )
         tail_visible = (
             note.kind
             in {
@@ -350,7 +415,7 @@ class LxchuLifecycle:
                 LxchuObjectKind.CRUSH,
                 LxchuObjectKind.SLA,
             }
-            and time_ms <= timed.end_ms
+            and step < timed.remove_step
         )
         visible_segments = tuple(
             index
@@ -359,8 +424,7 @@ class LxchuLifecycle:
                 time_ms
                 >= self.score.timeline.ms_at_tick(segment.start_tick)
                 - self.settings.approach_ms
-                and time_ms
-                <= self.score.timeline.ms_at_tick(segment.end_tick) + _JUDGED_HOLD_MS
+                and time_ms <= self.score.timeline.ms_at_tick(segment.end_tick)
             )
         )
         air_state = 0
@@ -386,13 +450,39 @@ class LxchuLifecycle:
             air_state=air_state,
         )
 
+    def _judgment_gauge_weight(self, item: LxchuJudgment) -> float:
+        """上游 gauge kind 权重；HOLD/SLIDE 为 50，其余自动对象与 AIR 为 100。"""
+        note = self.score.notes[item.note_index]
+        if note.kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLIDE}:
+            return 50.0
+        return 100.0
+
+    def _gauge_prefixes(
+        self,
+        judgments: tuple[LxchuJudgment, ...],
+    ) -> tuple[float, ...]:
+        if not judgments:
+            return (0.0,)
+        total_weight = sum(self._judgment_gauge_weight(item) for item in judgments)
+        # score.ts: gaugeWeights 以 PERCENT=0.01 为单位，perWeight=12000/gaugeWeights。
+        per_weight = 12_000.0 / (total_weight * 0.01)
+        gauge = 0.0
+        prefixes = [0.0]
+        for index, item in enumerate(judgments):
+            gauge += self._judgment_gauge_weight(item) * 0.01 * per_weight
+            if index == 0:
+                gauge += 0.0001
+            gauge = min(12_000.0, gauge)
+            prefixes.append(gauge)
+        return tuple(prefixes)
+
     def snapshot(self, step: int) -> LxchuSnapshot:
         """返回指定 step 的独立快照。"""
         time_ms = ms_for_step(step)
         visible = tuple(
             state
             for timed in self.timed
-            if (state := self._visible_note(timed, time_ms)) is not None
+            if (state := self._visible_note(timed, step, time_ms)) is not None
         )
         judged = bisect_right(self._judgment_steps, step)
         total = len(self.hud_judgments)
@@ -403,7 +493,8 @@ class LxchuLifecycle:
             hud=LxchuHudState(
                 score=1_010_000 * judged // total if total else 0,
                 combo=judged,
-                gauge=100.0 * judged / total if total else 0.0,
+                gauge=self._gauge_prefix[judged],
+                counts=(judged, 0, 0, 0),
                 judged=judged,
                 total=total,
             ),

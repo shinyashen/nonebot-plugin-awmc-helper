@@ -27,10 +27,10 @@ from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuAirHold,
     LxchuSegment,
     LxchuAirSlide,
+    LxchuTimeline,
     LxchuObjectKind,
 )
 from ...games.chunithm.chart_preview.lxchu_lifecycle import (
-    MUSIC_PADDING_SECONDS,
     LxchuLifecycle,
     LxchuJudgeComponent,
 )
@@ -220,60 +220,6 @@ _SLIDE_JOINT_MODELS = (
     19,
     18,
 )
-_CRUSH_HEAD_MODELS = (
-    305,
-    304,
-    303,
-    302,
-    301,
-    300,
-    299,
-    298,
-    297,
-    296,
-    295,
-    294,
-    293,
-    292,
-    291,
-    290,
-)
-_CRUSH_FIRST_MODELS = (
-    407,
-    406,
-    405,
-    404,
-    403,
-    402,
-    401,
-    400,
-    399,
-    398,
-    397,
-    396,
-    395,
-    394,
-    393,
-    392,
-)
-_CRUSH_REST_MODELS = (
-    389,
-    388,
-    387,
-    386,
-    385,
-    384,
-    383,
-    382,
-    381,
-    380,
-    379,
-    378,
-    377,
-    376,
-    375,
-    374,
-)
 _AIR_MODELS = (
     161,
     160,
@@ -380,13 +326,26 @@ _AIR_DIRECTION = {
     "downright": 4,
     "downleft": 5,
 }
-# 落雪关闭 Stage 后仍保留 field 自己的调色：divider 第 5 项为紫红色，barline
-# 第 0 项为金黄色。Stage 只负责覆盖这一默认 theme，不参与我们的离线资源集。
-_NO_STAGE_DIVIDER_COLOR = 5
-_NO_STAGE_BARLINE_COLOR = 0
+# `runtime/session.ts` 先采用 pack 的 `dividers.defaultColor`，仅在 Stage 成功加载后
+# 才覆盖为 Stage 的 `notesFieldLine.id`。本项目不加载 Stage，因此固定使用 pack 默认色。
 _WALL_DEFAULT_RAW_ID = 0
 
-_BAND_VERTEX = """
+_STATE_DEPTH_TEST = 7
+_STATE_DEPTH_WRITE = 14
+_STATE_SRC_BLEND = 19
+_STATE_DST_BLEND = 20
+_STATE_CULL = 22
+_STATE_DEPTH_FUNC = 23
+_STATE_BLEND = 27
+_STATE_COLOR_MASK = 168
+_STATE_BLEND_OP = 171
+_STATE_SEPARATE_ALPHA = 206
+_STATE_SRC_BLEND_ALPHA = 207
+_STATE_DST_BLEND_ALPHA = 208
+_STATE_BLEND_OP_ALPHA = 209
+
+# 仅供 `approximate_effects=True` 的诊断模式使用；正式 parity 路径不创建也不会绘制它。
+_APPROX_BAND_VERTEX = """
 #version 300 es
 in vec3 aPosition;
 in vec2 aUv;
@@ -397,7 +356,7 @@ void main() {
     gl_Position = uViewProjection * vec4(aPosition, 1.0);
 }
 """
-_BAND_FRAGMENT = """
+_APPROX_BAND_FRAGMENT = """
 #version 300 es
 precision highp float;
 uniform sampler2D uTexture0;
@@ -444,6 +403,29 @@ def depth_at(note_ms: float, now_ms: float, speed: float = 6.4) -> float:
     return float(np.float32(-65.0 - value))
 
 
+def effective_note_ms(
+    timeline: LxchuTimeline,
+    note_ms: float,
+    now_ms: float,
+) -> float:
+    """复刻 `timelineIntegral` 对 DCM scroll 行的积分；过去音符只使用线性距离。"""
+    if note_ms <= now_ms:
+        return note_ms
+    result = np.float32(note_ms)
+    for event in timeline.scrolls:
+        start_ms = np.float32(timeline.ms_at_tick(event.start_tick))
+        end_ms = np.float32(timeline.ms_at_tick(event.end_tick))
+        overlap = max(
+            np.float32(0.0),
+            min(end_ms, np.float32(note_ms)) - max(start_ms, np.float32(now_ms)),
+        )
+        if overlap > 0:
+            result = np.float32(
+                result + np.float32(overlap * np.float32(event.value - 1.0))
+            )
+    return float(result)
+
+
 def _width_index(width: int) -> int:
     return max(0, min(15, width - 1))
 
@@ -477,8 +459,6 @@ def _model_for_note(
                 index
             ]
         return _HOLD_HEAD_MODELS[index]
-    if note.kind is LxchuObjectKind.CRUSH:
-        return _CRUSH_HEAD_MODELS[index]
     if variant:
         return tap_models[index]
     return _SLIDE_HEAD_MODELS[index]
@@ -561,6 +541,8 @@ class _Drawable:
     uniforms: Mapping[str, Any]
     world: np.ndarray
     color: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+    commands: Mapping[int, int] | None = None
+    textures: tuple[Any, ...] = ()
 
 
 class ChunithmGlRenderer:
@@ -577,6 +559,7 @@ class ChunithmGlRenderer:
         hud_chart: HudChartInfo | None = None,
         jacket: bytes | None = None,
         font_path: Path | None = None,
+        approximate_effects: bool = False,
     ) -> None:
         try:
             import moderngl
@@ -607,11 +590,15 @@ class ChunithmGlRenderer:
             self._meshes: dict[tuple[str, str], _UploadedMesh] = {}
             self._upload_textures()
             self._field_programs()
-            self._band_program = self.ctx.program(
-                vertex_shader=_BAND_VERTEX,
-                fragment_shader=_BAND_FRAGMENT,
-            )
-            self._owned.append(self._band_program)
+            self._approx_band_program = None
+            if approximate_effects:
+                self._approx_band_program = self.ctx.program(
+                    vertex_shader=_APPROX_BAND_VERTEX,
+                    fragment_shader=_APPROX_BAND_FRAGMENT,
+                )
+                self._owned.append(self._approx_band_program)
+            divider_options = _meta(self.assets.main, "field/divider-options")
+            self._line_color = int(divider_options.get("defaultColor", 8))
             self._vp = camera_view_projection(width, height)
             self._vp_upload = np.ascontiguousarray(self._vp.reshape(4, 4).T)
             self._hud = (
@@ -619,7 +606,6 @@ class ChunithmGlRenderer:
                     assets.hud,
                     hud_chart,
                     jacket=jacket,
-                    font_path=font_path,
                     width=width,
                     height=height,
                 )
@@ -629,6 +615,7 @@ class ChunithmGlRenderer:
             self._hud_score = 0
             self._hud_combo = 0
             self._effect_font_path = font_path
+            self._approximate_effects = approximate_effects
             self._lifecycle = LxchuLifecycle(score)
             self._judgments = self._lifecycle.judgments
             self._note_variant, self._note_alternate = _note_model_flags(score.notes)
@@ -805,6 +792,99 @@ class ChunithmGlRenderer:
         self._set_uniform(program, "uAlphaRef", 0.0)
         self._set_uniform(program, "uDepthBias", 0.0)
 
+    def _apply_render_state(
+        self,
+        commands: Mapping[int, int] | None,
+        *,
+        depth_test: bool,
+        depth_write: bool,
+        blending: bool,
+        additive: bool,
+    ) -> None:
+        """按 pack 固定功能状态绘制，避免把任一单条命令当成整体语义。"""
+        values = commands or {}
+        depth_test = bool(values.get(_STATE_DEPTH_TEST, int(depth_test)))
+        depth_write = bool(values.get(_STATE_DEPTH_WRITE, int(depth_write)))
+        blending = bool(values.get(_STATE_BLEND, int(blending)))
+        if depth_test:
+            self.ctx.enable(self._mgl.DEPTH_TEST)
+        else:
+            self.ctx.disable(self._mgl.DEPTH_TEST)
+        self.ctx.depth_mask = depth_write  # type: ignore[attr-defined]
+        depth_functions = (
+            "never",
+            "<",
+            "==",
+            "<=",
+            ">",
+            "!=",
+            ">=",
+            "always",
+        )
+        depth_function = values.get(_STATE_DEPTH_FUNC, 4)
+        if 1 <= depth_function <= len(depth_functions):
+            self.ctx.depth_func = depth_functions[depth_function - 1]
+        if blending:
+            self.ctx.enable(self._mgl.BLEND)
+            factors = (
+                self._mgl.ZERO,
+                self._mgl.ONE,
+                self._mgl.SRC_COLOR,
+                self._mgl.ONE_MINUS_SRC_COLOR,
+                self._mgl.SRC_ALPHA,
+                self._mgl.ONE_MINUS_SRC_ALPHA,
+                self._mgl.DST_ALPHA,
+                self._mgl.ONE_MINUS_DST_ALPHA,
+                self._mgl.DST_COLOR,
+                self._mgl.ONE_MINUS_DST_COLOR,
+                0x0308,
+            )
+            src = values.get(_STATE_SRC_BLEND, 5)
+            dst = values.get(_STATE_DST_BLEND, 6 if not additive else 2)
+            if values.get(_STATE_SEPARATE_ALPHA, 0):
+                src_alpha = values.get(_STATE_SRC_BLEND_ALPHA, src)
+                dst_alpha = values.get(_STATE_DST_BLEND_ALPHA, dst)
+            else:
+                src_alpha, dst_alpha = src, dst
+            if all(
+                1 <= value <= len(factors) for value in (src, dst, src_alpha, dst_alpha)
+            ):
+                self.ctx.blend_func = (  # type: ignore[assignment]
+                    factors[src - 1],
+                    factors[dst - 1],
+                    factors[src_alpha - 1],
+                    factors[dst_alpha - 1],
+                )
+            equations = (
+                self._mgl.FUNC_ADD,
+                self._mgl.FUNC_SUBTRACT,
+                self._mgl.FUNC_REVERSE_SUBTRACT,
+                self._mgl.MIN,
+                self._mgl.MAX,
+            )
+            rgb_equation = values.get(_STATE_BLEND_OP, 1)
+            alpha_equation = (
+                values.get(_STATE_BLEND_OP_ALPHA, rgb_equation)
+                if values.get(_STATE_SEPARATE_ALPHA, 0)
+                else rgb_equation
+            )
+            if 1 <= rgb_equation <= len(equations) and 1 <= alpha_equation <= len(
+                equations
+            ):
+                self.ctx.blend_equation = (
+                    equations[rgb_equation - 1],
+                    equations[alpha_equation - 1],
+                )
+        else:
+            self.ctx.disable(self._mgl.BLEND)
+        cull = values.get(_STATE_CULL, 1)
+        if cull == 1:
+            self.ctx.disable(self._mgl.CULL_FACE)
+        elif cull in {2, 3}:
+            self.ctx.enable(self._mgl.CULL_FACE)
+            self.ctx.front_face = "ccw"
+            self.ctx.cull_face = "back" if cull == 2 else "front"
+
     def _draw_mesh(
         self,
         drawable: _Drawable,
@@ -814,26 +894,22 @@ class ChunithmGlRenderer:
         depth_test: bool = True,
         depth_write: bool = False,
     ) -> None:
-        if depth_test:
-            self.ctx.enable(self._mgl.DEPTH_TEST)
-        else:
-            self.ctx.disable(self._mgl.DEPTH_TEST)
-        self.ctx.depth_mask = depth_write  # type: ignore[attr-defined]
-        if blending:
-            self.ctx.enable(self._mgl.BLEND)
-            self.ctx.blend_func = (
-                (self._mgl.SRC_ALPHA, self._mgl.ONE)
-                if additive
-                else (self._mgl.SRC_ALPHA, self._mgl.ONE_MINUS_SRC_ALPHA)
-            )
-        else:
-            self.ctx.disable(self._mgl.BLEND)
+        self._apply_render_state(
+            drawable.commands,
+            depth_test=depth_test,
+            depth_write=depth_write,
+            blending=blending,
+            additive=additive,
+        )
         self._uniform_matrix(drawable.program, "uWorld", drawable.world)
         self._uniform_matrix(drawable.program, "uViewProjection", self._vp)
         self._apply_material_uniforms(drawable.program, drawable.uniforms)
-        if drawable.texture is not None:
-            drawable.texture.use(0)
-            self._set_uniform(drawable.program, "uTexture0", 0)
+        textures = drawable.textures
+        if not textures and drawable.texture is not None:
+            textures = (drawable.texture,)
+        for unit, texture in enumerate(textures):
+            texture.use(unit)
+            self._set_uniform(drawable.program, f"uTexture{unit}", unit)
         drawable.mesh.vao.render(
             self._mgl.TRIANGLES,
             vertices=drawable.mesh.index_count,
@@ -847,6 +923,7 @@ class ChunithmGlRenderer:
         texture_name: str | None,
         uniforms: Mapping[str, Any] | None = None,
         world: np.ndarray | None = None,
+        commands: Mapping[int, int] | None = None,
     ) -> _Drawable:
         program = self._program(program_name)
         return _Drawable(
@@ -855,6 +932,7 @@ class ChunithmGlRenderer:
             texture=self._texture(texture_name) if texture_name else None,
             uniforms=uniforms or {},
             world=world if world is not None else np.eye(4, dtype="f4"),
+            commands=commands,
         )
 
     def _wall_drawable(self) -> _Drawable:
@@ -919,58 +997,78 @@ class ChunithmGlRenderer:
             texture=self._texture(str(meta["textureId"])),
             uniforms={},
             world=np.eye(4, dtype="f4"),
+            commands=_commands(meta),
         )
 
     def _render_field(self) -> None:
         main = self.assets.main
         static = _field_static_drawables(self, main)
+        self._render_barlines()
+        self._draw_mesh(
+            self._wall_drawable(),
+            blending=True,
+            depth_test=True,
+            depth_write=False,
+        )
+        track_meta = _meta(main, "field/track/meta")
+        self._draw_mesh(
+            self._field_drawable(
+                mesh_name=str(track_meta["mesh"]),
+                program_name="track",
+                texture_name=None,
+                world=np.asarray(track_meta["world4x4"], dtype="f4").reshape(4, 4),
+                commands=_commands(track_meta),
+            ),
+            blending=True,
+            depth_test=True,
+            depth_write=False,
+        )
+        mask_meta = _meta(main, "field/mask/meta")
+        self._draw_mesh(
+            self._field_drawable(
+                mesh_name=str(mask_meta["mesh"]),
+                program_name=str(mask_meta["program"]),
+                texture_name=None,
+                uniforms={"uScalar": {"value": float(mask_meta.get("scalar", 1.0))}},
+                world=np.asarray(mask_meta["worldMatrix4x4"], dtype="f4").reshape(4, 4),
+                commands=_commands(mask_meta),
+            ),
+            blending=True,
+            depth_test=True,
+            depth_write=False,
+        )
         divider_options = _meta(main, "field/divider-options")
         default_row = int(divider_options.get("defaultRow", 0))
         if default_row > 0:
+            divider_meta = _meta(main, f"field/divider/{default_row}")
             divider = self._field_drawable(
-                mesh_name=str(_meta(main, f"field/divider/{default_row}")["mesh"]),
-                program_name=str(
-                    _meta(main, f"field/divider/{default_row}")["program"]
-                ),
-                texture_name=str(
-                    _meta(main, f"field/divider/{default_row}")["byColor"][
-                        _NO_STAGE_DIVIDER_COLOR
-                    ]
-                ),
-                uniforms=_meta(main, f"field/divider/{default_row}").get(
-                    "uniforms", {}
-                ),
-                world=_affine_matrix(
-                    _meta(main, f"field/divider/{default_row}").get("world3x4", ())
-                ),
+                mesh_name=str(divider_meta["mesh"]),
+                program_name=str(divider_meta["program"]),
+                texture_name=str(divider_meta["byColor"][self._line_color]),
+                uniforms=divider_meta.get("uniforms", {}),
+                world=_affine_matrix(divider_meta.get("world3x4", ())),
+                commands=_commands(divider_meta),
             )
             self._draw_mesh(divider, blending=True, depth_test=True, depth_write=False)
         for item in static:
             self._draw_mesh(item, blending=True, depth_test=True, depth_write=False)
-        self._render_barlines()
 
     def _render_barlines(self) -> None:
         bar_meta = _meta(self.assets.main, "field/barline")
         if not self.score.notes:
             return
         max_tick = max(note.end_tick for note in self.score.notes)
-        color_index = min(
-            len(bar_meta["byColor"]) - 1,
-            _NO_STAGE_BARLINE_COLOR,
-        )
+        color_index = min(len(bar_meta["byColor"]) - 1, self._line_color)
         program = self._program(str(bar_meta["program"]))
         mesh = self._mesh(str(bar_meta["mesh"]), program)
         texture = self._texture(str(bar_meta["byColor"][color_index]))
         uniforms = bar_meta.get("uniforms", {})
         base_world = _affine_matrix(bar_meta.get("world3x4", ()))
-        positions: list[float] = []
         for tick in range(384, max_tick + 384, 384):
             note_ms = self.score.timeline.ms_at_tick(tick)
             z = depth_at(note_ms, self._frame_ms)
             if not -550.0 <= z <= 40.0:
                 continue
-            positions.append(z)
-        for z in sorted(positions, key=lambda value: abs(value + 65.0))[:1]:
             scale = _barline_scale(self._vp, z)
             world = base_world.copy()
             world[2, 2] = scale
@@ -982,6 +1080,7 @@ class ChunithmGlRenderer:
                     texture=texture,
                     uniforms=uniforms,
                     world=world,
+                    commands=_commands(bar_meta),
                 ),
                 blending=True,
                 depth_test=True,
@@ -992,8 +1091,6 @@ class ChunithmGlRenderer:
         self,
         model_id: int,
         matrix: np.ndarray,
-        *,
-        allowed_passes: set[int] | None = None,
     ) -> None:
         entry = self.assets.main.entries.get(f"note/model/{model_id}")
         if entry is None:
@@ -1017,46 +1114,39 @@ class ChunithmGlRenderer:
                 ),
                 {},
             )
-            material_pass = material.get("pass")
-            if (
-                allowed_passes is not None
-                and type(material_pass) is int
-                and material_pass not in allowed_passes
-            ):
-                continue
-            texture_names = material.get("textureNames", ())
-            texture = None
-            if isinstance(texture_names, list) and texture_names:
-                texture = self._texture(str(texture_names[0]))
+            raw_texture_names = material.get("textureNames", ())
+            textures: list[Any] = []
+            if isinstance(raw_texture_names, list):
+                for texture_name in raw_texture_names:
+                    if isinstance(texture_name, str) and texture_name:
+                        textures.append(self._texture(texture_name))
             mesh_matrix = _mesh_matrix(self.assets.main, mesh_id)
             composed = matrix @ mesh_matrix
-            commands = material.get("renderState", {})
-            command_rows = (
-                commands.get("commands", []) if isinstance(commands, Mapping) else []
-            )
-            command_map = {
-                int(row[0]): int(row[1])
-                for row in command_rows
-                if isinstance(row, list) and len(row) == 2
-            }
             self._draw_mesh(
                 _Drawable(
                     program=program,
                     mesh=self._mesh(mesh_id, program),
-                    texture=texture,
+                    texture=textures[0] if textures else None,
                     uniforms=material.get("uniforms", {}),
                     world=composed,
+                    commands=_commands(material),
+                    textures=tuple(textures),
                 ),
                 blending=True,
-                additive=command_map.get(20) == 2,
                 depth_test=True,
                 depth_write=False,
             )
 
+    def _note_depth(self, note_ms: float) -> float:
+        return depth_at(
+            effective_note_ms(self.score.timeline, note_ms, self._frame_ms),
+            self._frame_ms,
+        )
+
     def _render_flat_note(self, index: int, note: LxchuNote, note_ms: float) -> None:
         if note.kind is LxchuObjectKind.CRUSH:
             return
-        z = depth_at(note_ms, self._frame_ms)
+        z = self._note_depth(note_ms)
         if not -550.0 <= z <= 40.0:
             return
         model_id = _model_for_note(
@@ -1090,8 +1180,8 @@ class ChunithmGlRenderer:
             return
         head_ms = self.score.timeline.ms_at_tick(note.start_tick)
         end_ms = self.score.timeline.ms_at_tick(note.end_tick)
-        head_z = depth_at(head_ms, self._frame_ms)
-        tail_z = depth_at(end_ms, self._frame_ms)
+        head_z = self._note_depth(head_ms)
+        tail_z = self._note_depth(end_ms)
         if tail_z < -550.0 or head_z > 40.0:
             return
         clamped_head = min(40.0, head_z)
@@ -1110,8 +1200,8 @@ class ChunithmGlRenderer:
         """按两个关节的中心和宽度裁出可见 band，而不是把整条谱面压到单 lane。"""
         start_ms = self.score.timeline.ms_at_tick(segment.start_tick)
         end_ms = self.score.timeline.ms_at_tick(segment.end_tick)
-        start_z = depth_at(start_ms, self._frame_ms)
-        end_z = depth_at(end_ms, self._frame_ms)
+        start_z = self._note_depth(start_ms)
+        end_z = self._note_depth(end_ms)
         if max(start_z, end_z) < -550.0 or min(start_z, end_z) > 40.0:
             return
         start_x = lane_position(start_lane, start_width)
@@ -1142,30 +1232,28 @@ class ChunithmGlRenderer:
             (start_half, end_half) if start_z >= end_z else (end_half, start_half)
         )
         if note.kind is LxchuObjectKind.CRUSH:
-            near = (0.94, 0.24, 0.92, 0.36)
-            far = (0.10, 0.82, 0.98, 0.24)
-            texture_name = "ntt_airlad_line"
+            profiles = ("note/band/slide/2/13",)
         else:
-            near = (0.08, 0.36, 0.98, 0.82)
-            far = (0.10, 0.86, 0.92, 0.82)
-            texture_name = "chu_notes_slide_line_v10"
-        self._draw_band_quad(
-            near_x=near_x,
-            far_x=far_x,
-            near_z=near_z,
-            far_z=far_z,
-            near_half=float(near_half),
-            far_half=float(far_half),
-            texture_name=texture_name,
-            near=near,
-            far=far,
-        )
+            # SLIDE kind 0 的三层：body 4/1、centre 3/2、pulse 3/3。当前 CP1
+            # 没有 band mode 事件，先提交始终存在的 body 与 centre，pulse 留待
+            # 生命周期事件接入后按 mode=1 绘制。
+            profiles = ("note/band/slide/4/1", "note/band/slide/3/2")
+        for profile in profiles:
+            self._draw_band_quad(
+                near_x=near_x,
+                far_x=far_x,
+                near_z=near_z,
+                far_z=far_z,
+                near_half=float(near_half),
+                far_half=float(far_half),
+                profile=profile,
+            )
 
     def _render_long_markers(self, index: int, note: LxchuNote) -> None:
         head_ms = self.score.timeline.ms_at_tick(note.start_tick)
         end_ms = self.score.timeline.ms_at_tick(note.end_tick)
-        head_z = depth_at(head_ms, self._frame_ms)
-        tail_z = depth_at(end_ms, self._frame_ms)
+        head_z = self._note_depth(head_ms)
+        tail_z = self._note_depth(end_ms)
         if head_z <= 40.0 and head_z >= -550.0:
             self._render_flat_note(index, note, head_ms)
         if tail_z <= 40.0 and tail_z >= -550.0:
@@ -1193,7 +1281,7 @@ class ChunithmGlRenderer:
             if not segment.shown and not last:
                 continue
             end_ms = self.score.timeline.ms_at_tick(segment.end_tick)
-            z = depth_at(end_ms, self._frame_ms)
+            z = self._note_depth(end_ms)
             if not -550.0 <= z <= 40.0:
                 continue
             if last and note.attachments:
@@ -1249,7 +1337,7 @@ class ChunithmGlRenderer:
             if note.kind is not LxchuObjectKind.CRUSH:
                 continue
             note_ms = self.score.timeline.ms_at_tick(note.start_tick)
-            z = depth_at(note_ms, self._frame_ms)
+            z = self._note_depth(note_ms)
             if -550.0 <= z <= 40.0:
                 candidates.append(
                     (
@@ -1269,7 +1357,7 @@ class ChunithmGlRenderer:
             candidates,
             key=lambda item: abs(item[0] + 120.0),
         )
-        z = depth_at(note_ms, self._frame_ms)
+        z = self._note_depth(note_ms)
         y = np.float32(
             np.float32(
                 np.float32(np.float32(height) - np.float32(1.0))
@@ -1284,49 +1372,49 @@ class ChunithmGlRenderer:
         center_x = float((point[0] / point[3] + 1.0) * 0.5 * self.width)
         center_y = float((1.0 - point[1] / point[3]) * 0.5 * self.height)
         size = float(np.clip(38.0 + abs(z) * 0.22, 48.0, 120.0))
-        layer = Image.new("RGBA", (self.width, self.height))
+        margin = round(size * 0.35)
+        layer_width = round(size * 2 + margin * 2)
+        layer_height = round(size * 1.1 + margin * 2)
+        layer = Image.new("RGBA", (layer_width, layer_height))
         draw = ImageDraw.Draw(layer)
         dark = (42, 42, 48, 235)
         chrome = (228, 228, 232, 255)
+        local_x = layer_width * 0.5
+        local_y = layer_height * 0.5
         for angle in (-1.0, 1.0):
             draw.line(
                 (
-                    center_x - size,
-                    center_y - angle * size * 0.42,
-                    center_x + size,
-                    center_y + angle * size * 0.42,
+                    local_x - size,
+                    local_y - angle * size * 0.42,
+                    local_x + size,
+                    local_y + angle * size * 0.42,
                 ),
                 fill=chrome,
                 width=max(3, round(size * 0.07)),
             )
             draw.line(
                 (
-                    center_x - size * 0.72,
-                    center_y - angle * size * 0.3,
-                    center_x + size * 0.72,
-                    center_y + angle * size * 0.3,
+                    local_x - size * 0.72,
+                    local_y - angle * size * 0.3,
+                    local_x + size * 0.72,
+                    local_y + angle * size * 0.3,
                 ),
                 fill=dark,
                 width=max(1, round(size * 0.025)),
             )
         glow = layer.filter(ImageFilter.GaussianBlur(size * 0.08))
         image = Image.fromarray(frame, "RGB").convert("RGBA")
-        image.alpha_composite(glow)
-        image.alpha_composite(layer)
+        offset = (
+            round(center_x - layer_width * 0.5),
+            round(center_y - layer_height * 0.5),
+        )
+        image.alpha_composite(glow, offset)
+        image.alpha_composite(layer, offset)
         return np.asarray(image.convert("RGB"))
 
     def _render_band(self, note: LxchuNote, far_z: float, near_z: float) -> None:
         x = lane_position(note.lane, note.width)
         half_width = float(np.float32(note.width) * 2.0)
-        if note.kind is LxchuObjectKind.CRUSH:
-            near = (0.78, 0.08, 0.12, 0.96)
-            far = (1.0, 0.58, 0.08, 0.88)
-        elif note.kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLA}:
-            near = (0.46, 0.18, 0.72, 0.94)
-            far = (1.0, 0.82, 0.08, 0.92)
-        else:
-            near = (0.08, 0.36, 0.98, 0.82)
-            far = (0.10, 0.86, 0.92, 0.82)
         self._draw_band_quad(
             near_x=x,
             far_x=x,
@@ -1334,13 +1422,7 @@ class ChunithmGlRenderer:
             far_z=far_z,
             near_half=half_width,
             far_half=half_width,
-            texture_name=(
-                "chu_notes_holdjoint_v10"
-                if note.kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLA}
-                else "chu_notes_slide_line_v10"
-            ),
-            near=near,
-            far=far,
+            profile="note/band/hold",
         )
 
     def _draw_band_quad(
@@ -1352,65 +1434,73 @@ class ChunithmGlRenderer:
         far_z: float,
         near_half: float,
         far_half: float,
-        texture_name: str,
-        near: tuple[float, float, float, float],
-        far: tuple[float, float, float, float],
+        profile: str,
     ) -> None:
+        meta = _meta(self.assets.main, profile)
+        texture_name = meta.get("texture")
+        program_name = meta.get("program")
+        if not isinstance(texture_name, str) or not isinstance(program_name, str):
+            raise RuntimeError(f"band {profile} 元数据不完整")
         texture = self._texture(texture_name)
-        vertices = np.array(
+        program = self._program(program_name)
+        positions = np.array(
             [
                 near_x - near_half,
                 0.0,
                 near_z,
-                0.0,
-                0.0,
                 near_x + near_half,
                 0.0,
                 near_z,
-                1.0,
-                0.0,
                 far_x - far_half,
                 0.0,
                 far_z,
-                0.0,
-                1.0,
                 near_x + near_half,
                 0.0,
                 near_z,
-                1.0,
-                0.0,
                 far_x + far_half,
                 0.0,
                 far_z,
-                1.0,
-                1.0,
                 far_x - far_half,
                 0.0,
                 far_z,
-                0.0,
-                1.0,
             ],
             dtype="f4",
+        ).reshape(6, 3)
+        uvs = np.array(
+            [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            dtype="f4",
         )
-        buffer = self.ctx.buffer(vertices.tobytes())
+        colors = np.ones((6, 4), dtype="f4")
+        position_buffer = self.ctx.buffer(positions.tobytes())
+        uv_buffer = self.ctx.buffer(uvs.tobytes())
+        color_buffer = self.ctx.buffer(colors.tobytes())
         vao = self.ctx.vertex_array(
-            self._band_program,
-            [(buffer, "3f 2f", "aPosition", "aUv")],
+            program,
+            [
+                (position_buffer, "3f", "aPosition"),
+                (uv_buffer, "2f", "aUv0"),
+                (color_buffer, "4f", "aColor"),
+            ],
         )
         try:
             texture.use(0)
-            self._uniform_matrix(self._band_program, "uViewProjection", self._vp)
-            self._set_uniform(self._band_program, "uTexture0", 0)
-            self._set_uniform(self._band_program, "uColorNear", near)
-            self._set_uniform(self._band_program, "uColorFar", far)
-            self.ctx.enable(self._mgl.BLEND)
-            self.ctx.blend_func = self._mgl.SRC_ALPHA, self._mgl.ONE_MINUS_SRC_ALPHA
-            self.ctx.enable(self._mgl.DEPTH_TEST)
-            self.ctx.depth_mask = False  # type: ignore[attr-defined]
+            self._uniform_matrix(program, "uViewProjection", self._vp)
+            self._set_uniform(program, "uTexture0", 0)
+            self._set_uniform(program, "uScalar1d4", 1.0)
+            self._apply_material_uniforms(program, meta.get("uniforms", {}))
+            self._apply_render_state(
+                _commands(meta),
+                depth_test=True,
+                depth_write=False,
+                blending=True,
+                additive=False,
+            )
             vao.render(self._mgl.TRIANGLES, vertices=6)
         finally:
             vao.release()
-            buffer.release()
+            position_buffer.release()
+            uv_buffer.release()
+            color_buffer.release()
 
     def _render_air(
         self,
@@ -1427,7 +1517,7 @@ class ChunithmGlRenderer:
             tick = attachment.segments[-1].end_tick
             direction = "up"
         air_ms = self.score.timeline.ms_at_tick(tick)
-        z = depth_at(air_ms, self._frame_ms)
+        z = self._note_depth(air_ms)
         if not -550.0 <= z <= 40.0:
             return
         model_id = _air_model(direction, note.width)
@@ -1446,9 +1536,9 @@ class ChunithmGlRenderer:
         visible: list[tuple[float, int, LxchuNote, float]] = []
         for index, note in enumerate(self.score.notes):
             note_ms = self.score.timeline.ms_at_tick(note.start_tick)
-            z = depth_at(note_ms, self._frame_ms)
+            z = self._note_depth(note_ms)
             end_ms = self.score.timeline.ms_at_tick(note.end_tick)
-            end_z = depth_at(end_ms, self._frame_ms)
+            end_z = self._note_depth(end_ms)
             if (-550.0 <= z <= 40.0) or (-550.0 <= end_z <= 40.0):
                 visible.append((z, index, note, note_ms))
         visible.sort(key=lambda item: item[0])
@@ -1471,6 +1561,9 @@ class ChunithmGlRenderer:
 
     def _render_effects(self) -> None:
         """自动播放判定线打击光效；按绝对时刻重建，不依赖上一帧。"""
+        program = self._approx_band_program
+        if program is None:
+            return
         texture = self._texture("chu_notes_tap_01_v110")
         for judgment in self._judgments:
             age_ms = self._frame_ms - judgment.time_ms
@@ -1519,24 +1612,24 @@ class ChunithmGlRenderer:
             )
             buffer = self.ctx.buffer(vertices.tobytes())
             vao = self.ctx.vertex_array(
-                self._band_program,
+                program,
                 [(buffer, "3f 2f", "aPosition", "aUv")],
             )
             try:
                 texture.use(0)
                 self._uniform_matrix(
-                    self._band_program,
+                    program,
                     "uViewProjection",
                     self._vp,
                 )
-                self._set_uniform(self._band_program, "uTexture0", 0)
+                self._set_uniform(program, "uTexture0", 0)
                 self._set_uniform(
-                    self._band_program,
+                    program,
                     "uColorNear",
                     (1.0, 0.86, 0.2, alpha),
                 )
                 self._set_uniform(
-                    self._band_program,
+                    program,
                     "uColorFar",
                     (1.0, 0.86, 0.2, alpha),
                 )
@@ -1594,20 +1687,30 @@ class ChunithmGlRenderer:
             outline = (94, 47, 0, alpha)
             rng = random.Random(item.note_index * 1009 + item.step)
             # 参考页的自动判定是持续约半秒的发光粒子云，而非单圈闪光。
-            halo = Image.new("RGBA", image.size)
+            halo_margin = round(self.height * 0.04)
+            halo_width = round(self.height * 0.12)
+            halo_height = round(self.height * 0.055)
+            halo = Image.new(
+                "RGBA", (halo_width + halo_margin * 2, halo_height + halo_margin * 2)
+            )
             halo_draw = ImageDraw.Draw(halo)
-            halo_radius = round(self.height * (0.035 + 0.055 * (1.0 - fade)))
             halo_draw.ellipse(
                 (
-                    center_x - halo_radius,
-                    base_y - halo_radius * 0.32,
-                    center_x + halo_radius,
-                    base_y + halo_radius * 0.32,
+                    halo_margin,
+                    halo_margin,
+                    halo_margin + halo_width,
+                    halo_margin + halo_height,
                 ),
                 fill=(255, 205, 36, round(90 * fade)),
             )
-            halo = halo.filter(ImageFilter.GaussianBlur(self.height * 0.012))
-            glow.alpha_composite(halo)
+            halo = halo.filter(ImageFilter.GaussianBlur(self.height * 0.008))
+            glow.alpha_composite(
+                halo,
+                (
+                    round(center_x - halo_width / 2 - halo_margin),
+                    round(base_y - halo_height / 2 - halo_margin),
+                ),
+            )
             for particle in range(30):
                 spread = (rng.random() - 0.5) * self.width * 0.16
                 rise = self.height * (0.02 + rng.random() * 0.14) * (0.25 + age / 520)
@@ -1681,8 +1784,7 @@ class ChunithmGlRenderer:
     def render(self, seconds: float) -> bytes:
         """渲染一个 RGB24 帧。"""
         self._frame_ms = seconds * 1000.0
-        hud_seconds = max(0.0, seconds - MUSIC_PADDING_SECONDS)
-        snapshot = self._lifecycle.snapshot(round(hud_seconds * 120))
+        snapshot = self._lifecycle.snapshot(round(seconds * 120))
         self._hud_score = snapshot.hud.score
         self._hud_combo = snapshot.hud.combo
         self.fbo.use()
@@ -1691,14 +1793,16 @@ class ChunithmGlRenderer:
         self.ctx.clear(0.0, 0.0, 0.0, 1.0, depth=1.0)
         self._render_field()
         self._render_notes()
-        self._render_effects()
+        if self._approximate_effects:
+            self._render_effects()
         self.ctx.finish()
         data = self.fbo.read(components=3)
         # GL 原点在左下，视频帧原点在左上。
         frame = np.frombuffer(data, dtype="u1").reshape(self.height, self.width, 3)
         frame = np.ascontiguousarray(frame[::-1])
-        frame = self._compose_crush_marker(frame)
-        frame = self._compose_judgment_overlay(frame)
+        if self._approximate_effects:
+            frame = self._compose_crush_marker(frame)
+            frame = self._compose_judgment_overlay(frame)
         if self._hud is not None:
             from PIL import Image
 
@@ -1706,8 +1810,9 @@ class ChunithmGlRenderer:
             hud = self._hud.render(
                 score=max(0, self._hud_score),
                 combo=max(0, self._hud_combo),
-                counts=(max(0, self._hud_combo), 0, 0, 0),
-                total=len(self._lifecycle.hud_judgments),
+                counts=snapshot.hud.counts,
+                gauge=snapshot.hud.gauge,
+                text_seconds=max(0.0, seconds),
             )
             image.alpha_composite(hud)
             frame = np.asarray(image.convert("RGB"))
@@ -1731,6 +1836,28 @@ def _meta(pack: Pack, name: str) -> Mapping[str, Any]:
     if entry is None or not isinstance(entry.meta, Mapping):
         raise RuntimeError(f"缺少资源表 {name}")
     return entry.meta
+
+
+def _commands(source: Mapping[str, Any]) -> dict[int, int]:
+    """把 pack `renderState.commands` 的重复状态压成“最后写入生效”的映射。"""
+    raw = source.get("commands")
+    if not isinstance(raw, list):
+        render_state = source.get("renderState")
+        raw = (
+            render_state.get("commands") if isinstance(render_state, Mapping) else None
+        )
+    if not isinstance(raw, list):
+        return {}
+    result: dict[int, int] = {}
+    for row in raw:
+        if (
+            isinstance(row, list)
+            and len(row) == 2
+            and type(row[0]) is int
+            and type(row[1]) is int
+        ):
+            result[row[0]] = row[1]
+    return result
 
 
 def _field_static_drawables(
@@ -1759,6 +1886,7 @@ def _field_static_drawables(
                     texture_name=texture_name,
                     uniforms=raw.get("uniforms", {}),
                     world=_affine_matrix(raw.get("world3x4", ())),
+                    commands=_commands(raw),
                 )
             )
     return result

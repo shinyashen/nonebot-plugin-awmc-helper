@@ -84,14 +84,44 @@ def test_hud_bitmap_font_uses_sorted_codepoint_lookup():
     assert font.glyph_index(0x31) == -1
 
 
-def test_field_default_palette_matches_no_stage_page():
+def test_render_state_map_keeps_last_command_for_each_state():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
-        _NO_STAGE_BARLINE_COLOR,
-        _NO_STAGE_DIVIDER_COLOR,
+        _commands,
     )
 
-    assert _NO_STAGE_DIVIDER_COLOR == 5
-    assert _NO_STAGE_BARLINE_COLOR == 0
+    assert _commands(
+        {
+            "renderState": {
+                "commands": [
+                    [20, 6],
+                    [14, 0],
+                    [20, 2],
+                    [14, 1],
+                ]
+            }
+        }
+    ) == {20: 2, 14: 1}
+
+
+def test_scroll_integral_changes_future_note_effective_time():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
+        effective_note_ms,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_events import (  # noqa: E501
+        LxchuBpmEvent,
+        LxchuTimeline,
+        LxchuScrollEvent,
+    )
+
+    timeline = LxchuTimeline(
+        bpms=(LxchuBpmEvent(0, 120.0),),
+        meters=(),
+        speeds=(),
+        scrolls=(LxchuScrollEvent(0, 384, 0.5),),
+    )
+    assert timeline.ms_at_tick(384) == 2000.0
+    assert effective_note_ms(timeline, 2000.0, 0.0) == pytest.approx(1000.0)
+    assert effective_note_ms(timeline, 500.0, 1000.0) == 500.0
 
 
 def test_compact_note_mesh_infers_rgba8_colour_and_u16_indices():
@@ -143,6 +173,55 @@ def test_compact_note_mesh_infers_rgba8_colour_and_u16_indices():
     np.testing.assert_array_equal(mesh.indices(), indices)
 
 
+def test_compact_note_mesh_reads_rgba8_colour_with_second_uv_set():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
+        read_pack,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.scene import (
+        read_mesh,
+    )
+
+    vertices = np.zeros((4, 32), dtype="u1")
+    positions = np.array([[-1, 0, 0], [1, 0, 0], [-1, 1, 0], [1, 1, 0]], dtype="<f4")
+    uvs0 = np.array([[0, 1], [1, 1], [0, 0], [1, 0]], dtype="<f4")
+    uvs1 = uvs0 + np.float32(0.5)
+    colors = np.array([[10, 20, 30, 255]] * 4, dtype="u1")
+    for index in range(4):
+        vertices[index, 0:12] = positions[index].view("u1")
+        vertices[index, 12:20] = uvs0[index].view("u1")
+        vertices[index, 20:28] = uvs1[index].view("u1")
+        vertices[index, 28:32] = colors[index]
+    indices = np.array([0, 2, 1, 1, 2, 3], dtype="<u2")
+    payload = vertices.tobytes() + indices.tobytes()
+    pack = read_pack(
+        _pack_with(
+            [
+                {
+                    "name": "mesh/note",
+                    "kind": "mesh",
+                    "offset": 0,
+                    "length": len(payload),
+                    "meta": {
+                        "vertexCount": 4,
+                        "indexCount": 6,
+                        "indexType": "u16",
+                        "layout": "pos_uv0_uv1_color",
+                        "stride": 32,
+                    },
+                }
+            ],
+            payload,
+        )
+    )
+    mesh = read_mesh(pack, "mesh/note")
+    np.testing.assert_array_equal(mesh.attribute("aUv1"), uvs1)
+    np.testing.assert_allclose(
+        mesh.attribute("aColor"),
+        colors.astype("f4") / 255.0,
+    )
+    np.testing.assert_array_equal(mesh.indices(), indices)
+
+
 def test_hud_primitive_column_layout_matches_pack_counts():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud import (
         _primitive_columns,
@@ -161,7 +240,8 @@ def test_autoplay_sfx_cue_mapping_covers_note_families():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
         cue_for_judgment,
     )
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_events import (  # noqa: E501
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_events import (  # noqa: E501  # noqa: E501
+        LxchuAir,
         LxchuNote,
         LxchuObjectKind,
     )
@@ -170,26 +250,43 @@ def test_autoplay_sfx_cue_mapping_covers_note_families():
         LxchuJudgeComponent,
     )
 
-    def cue(kind: LxchuObjectKind, *, phase: int = 0, component=None):
-        note = LxchuNote(kind, 0, 0, 7, 1)
-        judgment = LxchuJudgment(
-            step=0,
-            time_ms=0,
-            note_index=0,
-            component=component or LxchuJudgeComponent.NOTE,
-            phase=phase,
-        )
+    def cue(
+        note: LxchuNote,
+        *,
+        phase: int = 0,
+        component: LxchuJudgeComponent = LxchuJudgeComponent.NOTE,
+    ) -> tuple[int, ...]:
+        judgment = LxchuJudgment(0, 0.0, 0, component, phase)
         return cue_for_judgment(note, judgment)
 
-    assert cue(LxchuObjectKind.TAP) == 54
-    assert cue(LxchuObjectKind.FLICK) == 99
-    assert cue(LxchuObjectKind.MINE) == 61
-    assert cue(LxchuObjectKind.HOLD, phase=2) == 71
-    assert cue(LxchuObjectKind.SLIDE, phase=2) == 72
-    assert (
-        cue(
+    tap = LxchuNote(LxchuObjectKind.TAP, 0, 0, 7, 1)
+    flick = LxchuNote(LxchuObjectKind.FLICK, 0, 0, 7, 1)
+    hold = LxchuNote(LxchuObjectKind.HOLD, 0, 384, 7, 1)
+    slide = LxchuNote(LxchuObjectKind.SLIDE, 0, 384, 7, 1)
+    crush = LxchuNote(LxchuObjectKind.CRUSH, 0, 384, 7, 1)
+
+    assert cue(tap) == (60,)
+    assert cue(flick) == (60, 99)
+    assert cue(hold) == (92,)
+    assert cue(hold, phase=2) == (71,)
+    assert cue(slide) == (95,)
+    assert cue(slide, phase=2) == (72,)
+    assert cue(crush) == (578,)
+    assert cue(tap, component=LxchuJudgeComponent.AIR) == (58,)
+    assert cue(
+        LxchuNote(
             LxchuObjectKind.TAP,
-            component=LxchuJudgeComponent.AIR,
-        )
-        == 84
-    )
+            0,
+            0,
+            7,
+            1,
+            attachments=(LxchuAir("down"),),
+        ),
+        component=LxchuJudgeComponent.AIR,
+    ) == (306,)
+    for component in (
+        LxchuJudgeComponent.AIR_HOLD,
+        LxchuJudgeComponent.AIR_SLIDE,
+    ):
+        assert cue(tap, component=component) == (84, 85)
+        assert cue(tap, component=component, phase=1) == (89,)

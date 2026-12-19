@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import struct
 from enum import Enum
 from typing import NoReturn
 from dataclasses import replace, dataclass
@@ -14,11 +15,37 @@ from dataclasses import replace, dataclass
 from .lxchu import LxchuLine, LxchuDocument, LxchuFormatError
 
 RESOLUTION = 384
-_TICKS_PER_BEAT = RESOLUTION / 4
 _METER_RE = re.compile(r"^(-?\d+)/(-?\d+)$")
 _RANGE_RE = re.compile(r"^(\d+)\.\.(\d+)$")
 _HEIGHT_RE = re.compile(r"^h(-?)(\d+)(?:\.(\d))?$")
 _LANES_RE = re.compile(r"^(-?\d+)(?:-(-?\d+))?$")
+_MAX_INT32 = 0x7FFF_FFFF
+_TICK_UNIT = 0.0026041667442768812
+
+
+def _f32(value: float) -> float:
+    """按上游 binary32 舍入点执行 ``Math.fround``。"""
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def _bpm_delta_ms(
+    previous_tick: int,
+    tick: int,
+    bpm: float,
+    elapsed_ms: float,
+) -> float:
+    """复刻 ``accumulateBpmTimes`` 的 position→delta→毫秒舍入序列。"""
+    import math
+
+    beat_scale = _f32(4.0)
+    previous = _f32(_f32(_f32(previous_tick) * beat_scale) * _TICK_UNIT)
+    position = _f32(_f32(_f32(tick) * beat_scale) * _TICK_UNIT)
+    delta = _f32(_f32(_f32(position - previous) * _f32(384.0)) + _f32(0.5))
+    delta = _f32(math.floor(delta) * _TICK_UNIT)
+    major = _f32(math.floor(_f32(delta * _f32(0.25))) * _f32(4.0))
+    delta = _f32(major + _f32(delta - major))
+    return _f32(_f32(_f32(delta * _f32(60_000.0)) / bpm) + elapsed_ms)
+
 
 _EX_EFFECTS = frozenset(
     {"up", "down", "center", "rcircle", "lcircle", "rside", "lside", "both"}
@@ -123,19 +150,29 @@ class LxchuTimeline:
             raise ValueError("tick 不能为负")
         if not self.bpms:
             return 0.0
-        current_bpm = self.bpms[0].bpm
-        previous_tick = 0
-        elapsed_ms = 0.0
-        for event in self.bpms:
+        first = self.bpms[0]
+        if tick < first.tick:
+            return 0.0
+        current_bpm = _f32(first.bpm)
+        previous_tick = first.tick
+        elapsed_ms = _f32(0.0)
+        for event in self.bpms[1:]:
             if event.tick > tick:
                 break
-            elapsed_ms += (
-                (event.tick - previous_tick) / _TICKS_PER_BEAT * 60_000.0 / current_bpm
+            elapsed_ms = _bpm_delta_ms(
+                previous_tick,
+                event.tick,
+                current_bpm,
+                elapsed_ms,
             )
             previous_tick = event.tick
-            current_bpm = event.bpm
-        elapsed_ms += (tick - previous_tick) / _TICKS_PER_BEAT * 60_000.0 / current_bpm
-        return elapsed_ms
+            current_bpm = _f32(event.bpm)
+        return _bpm_delta_ms(
+            previous_tick,
+            tick,
+            current_bpm,
+            elapsed_ms,
+        )
 
     def seconds_at_tick(self, tick: int) -> float:
         """tick 对应的秒数。"""
@@ -244,12 +281,17 @@ class _Cursor:
         text = self.next(what)
         if not text.isdigit():
             self.fail(f"{text!r} 不是 tick")
-        return int(text)
+        tick = int(text)
+        if tick // RESOLUTION > _MAX_INT32:
+            self.fail(f"tick {text} 越界")
+        return tick
 
     def until(self, start_tick: int, what: str) -> int:
         tick = self.tick(what)
         if tick < start_tick:
             self.fail(f"结束 tick {tick} 早于起点 {start_tick}")
+        if start_tick % RESOLUTION + (tick - start_tick) > _MAX_INT32:
+            self.fail(f"span {start_tick}..{tick} 过长")
         return tick
 
     def range(self) -> tuple[int, int]:
@@ -267,13 +309,22 @@ class _Cursor:
         text = self.next(what)
         if not re.fullmatch(r"-?\d+", text):
             self.fail(f"{text!r} 不是整数")
-        return int(text)
+        value = int(text)
+        if value < -_MAX_INT32 - 1 or value > _MAX_INT32:
+            self.fail(f"{text!r} 不是 32 位整数")
+        return value
 
     def decimal(self, what: str) -> float:
         text = self.next(what)
         if not re.fullmatch(r"-?\d+(?:\.\d+)?", text):
             self.fail(f"{text!r} 不是小数")
-        return float(text)
+        try:
+            value = _f32(float(text))
+        except (OverflowError, struct.error):
+            self.fail(f"{text!r} 超出范围")
+        if not float("-inf") < value < float("inf"):
+            self.fail(f"{text!r} 超出范围")
+        return value
 
     def lanes(self) -> tuple[int, int]:
         text = self.next("lane 范围")
@@ -283,6 +334,8 @@ class _Cursor:
         lane = int(match.group(1))
         end = int(match.group(2)) if match.group(2) is not None else lane
         width = end - lane + 1
+        if lane < -_MAX_INT32 - 1 or lane > _MAX_INT32:
+            self.fail(f"{text!r} 不是 1 到 16 lane")
         if width < 1 or width > 16:
             self.fail("lane 宽度必须在 1..16")
         return lane, width
@@ -293,6 +346,8 @@ class _Cursor:
         if not match:
             self.fail(f"{text!r} 不是高度")
         tenths = int(match.group(2)) * 10 + int(match.group(3) or 0)
+        if tenths > _MAX_INT32:
+            self.fail(f"{text!r} 不是高度")
         return -tenths if match.group(1) else tenths
 
     def word(self, allowed: frozenset[str], what: str, value: str | None = None) -> str:

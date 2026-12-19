@@ -223,12 +223,33 @@ class ChartResourceStore:
         except UnicodeDecodeError as exc:
             raise ChartVideoResourceError("谱面文件不是 UTF-8") from exc
 
+    def source_revision(self, music_id: int) -> str:
+        """谱面正文 ETag 变化与 engine release 的组合版本。
+
+        缓存命中前必须重新验证这两个远端输入：两者都会改变视频产物，但本地
+        规范表里的曲名/物量不一定变化。谱面请求保留条件请求语义。
+        """
+        manifest = self.manifest()
+        chart = self.fetch(
+            f"{CHART_BASE_URL}/{music_id}.txt",
+            suffix=".txt",
+            revalidate=True,
+        )
+        return f"{manifest.release}:{hashlib.sha256(chart).hexdigest()[:16]}"
+
     def chart_assets(
         self,
         music_id: int,
         *,
         we_origin: int | None = None,
+        chart_text: str | None = None,
     ) -> ChartAssets:
+        """抓取一首谱面的音频/曲绘。
+
+        ``chart_text`` 由调用方在解析头部后传入，避免为了取得 WE 的
+        ``we_origin`` 重复下载同一谱面。音频和曲绘始终使用 origin id，与页面
+        ``loadChartInput`` 的 ``we_origin ?? musicId`` 一致。
+        """
         origin = we_origin or music_id
         audio: bytes | None
         jacket: bytes | None
@@ -249,7 +270,7 @@ class ChartResourceStore:
         except ChartVideoResourceError:
             jacket = None
         return ChartAssets(
-            chart_text=self.chart(music_id),
+            chart_text=chart_text if chart_text is not None else self.chart(music_id),
             audio=audio,
             jacket=jacket,
         )

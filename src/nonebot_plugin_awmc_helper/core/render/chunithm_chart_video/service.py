@@ -6,6 +6,7 @@ headless GL → rawvideo 单 ffmpeg；音乐与自动播放音效先离线混音
 
 from __future__ import annotations
 
+import re
 import shutil
 import hashlib
 import tempfile
@@ -27,7 +28,6 @@ from .resources import EngineAssets, ChartResourceStore
 from .gl_renderer import ChunithmGlRenderer
 from ...games.chunithm.enums import ChuDifficulty
 from ...games.chunithm.chart_preview import (
-    MUSIC_PADDING_SECONDS,
     LxchuScore,
     LxchuLifecycle,
     JudgeTimingConfig,
@@ -74,6 +74,23 @@ class ChartVideoResult:
     fingerprint: str
     object_count: int
     judgment_count: int
+    source_revision: str = ""
+
+
+def _base_video_duration_ms(
+    music_duration_ms: float | None,
+    chart_end_ms: float,
+) -> float:
+    """有音乐取 music 时长；无音乐只使用显式产品 tail。"""
+    if music_duration_ms is not None:
+        return music_duration_ms
+    return chart_end_ms + 1000.0
+
+
+def _aligned_video_timing(duration_ms: float, fps: int) -> tuple[int, float]:
+    """把精确 duration 对齐到整数帧，并让编码/混音共享同一最终值。"""
+    frames = max(1, round(duration_ms / 1000.0 * fps))
+    return frames, frames / fps * 1000.0
 
 
 def _difficulty_number(difficulty: DifficultyLike | int) -> int:
@@ -95,11 +112,33 @@ def _hud_info(
     header = score.document.header
     level_key = "we_kanji" if difficulty == 5 else f"lv_{difficulty}"
     level = header.value(level_key) or ""
+    raw_level = 0
+    level_decimal = 0
+    ex_type = 0
+    star_dif_type: int | None = None
+    worlds_end_tag: str | None = None
+    if difficulty == 5:
+        ex_type = 2
+        worlds_end_tag = header.value("we_kanji")
+        stars_text = header.value("we_star")
+        stars = int(stars_text) if stars_text and stars_text.isdigit() else None
+        if stars is not None and stars >= 1:
+            star_dif_type = stars * 2 - 1
+    else:
+        level_match = re.fullmatch(r"(\d+)(\+?)", level)
+        if level_match:
+            raw_level = int(level_match.group(1))
+            level_decimal = 50 if level_match.group(2) else 0
     return HudChartInfo(
         title=header.title or "",
         artist=header.artist or "",
         difficulty=_difficulty_label(difficulty),
         level=level,
+        raw_level=raw_level,
+        level_decimal=level_decimal,
+        ex_type=ex_type,
+        star_dif_type=star_dif_type,
+        worlds_end_tag=worlds_end_tag,
     )
 
 
@@ -136,36 +175,24 @@ def prepare_mixed_audio(
     score: LxchuScore,
     lifecycle: LxchuLifecycle,
     assets: EngineAssets,
-    music: bytes | None,
+    music_wav: bytes | None,
     *,
     duration_ms: float,
     ffmpeg: str | None,
     options: ChartVideoOptions,
-    workspace: Path,
-    music_delay_ms: float = MUSIC_PADDING_SECONDS * 1000.0,
 ) -> bytes:
     """音乐与全部自动播放音效的离线 PCM16 混音。"""
-    if music is None:
-        music_wav = _silence_wav(duration_ms)
+    if music_wav is None:
+        music_source = _silence_wav(duration_ms)
         music_gain = 0.0
     else:
-        music_input = workspace / "music.input"
-        music_input.write_bytes(music)
-        music_wav_path = decode_audio_to_wav(
-            music_input,
-            workspace / "music.wav",
-            ffmpeg=ffmpeg,
-        )
-        music_wav = _pad_wav(
-            music_wav_path.read_bytes(),
-            music_delay_ms,
-        )
+        music_source = music_wav
         music_gain = options.music_gain
     library = SfxLibrary(assets.sfx, ffmpeg=ffmpeg or "ffmpeg")
     sfx = autoplay_sfx(score, lifecycle.judgments, library)
     return mix_audio_bytes(
-        music_wav,
-        tuple((event.time_ms + music_delay_ms, event.wav, event.gain) for event in sfx),
+        music_source,
+        tuple((event.time_ms, event.wav, event.gain) for event in sfx),
         duration_ms=duration_ms,
         music_gain=music_gain,
         sfx_gain=options.sfx_gain,
@@ -193,8 +220,19 @@ def render_chunithm_chart_video(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with ChartResourceStore(cache_dir) as store:
         assets = store.engine()
-        chart_assets = store.chart_assets(music_id)
-    document = parse_lxchu(chart_assets.chart_text, _difficulty_enum(difficulty))
+        chart_text = store.chart(music_id)
+        document = parse_lxchu(chart_text, _difficulty_enum(difficulty))
+        origin_text = document.header.value("we_origin")
+        we_origin = (
+            int(origin_text)
+            if origin_text is not None and origin_text.isdigit()
+            else None
+        )
+        chart_assets = store.chart_assets(
+            music_id,
+            we_origin=we_origin,
+            chart_text=chart_text,
+        )
     score = parse_lxchu_score(document)
     lifecycle = LxchuLifecycle(score)
     judge = JudgeTimingConfig.from_bytes(assets.judge_timing)
@@ -206,28 +244,40 @@ def render_chunithm_chart_video(
         (item.end_ms for item in lifecycle.timed),
         default=1000.0,
     )
-    duration_ms = (
-        chart_end_ms
-        + MUSIC_PADDING_SECONDS * 1000.0
-        + max(0.0, 1000.0 + judge.autoplay_threshold_ms)
-    )
-    if options.limit_seconds is not None:
-        duration_ms = min(duration_ms, options.limit_seconds * 1000.0)
-    total_frames = max(1, round(duration_ms / 1000.0 * options.fps))
-    duration_ms = total_frames / options.fps * 1000.0
     fingerprint = _score_cache_key(score, assets, options)
+    source_revision = (
+        f"{assets.manifest.release}:"
+        f"{hashlib.sha256(chart_text.encode()).hexdigest()[:16]}"
+    )
 
     with tempfile.TemporaryDirectory(prefix="awmc-chu-video-") as raw_workspace:
         workspace = Path(raw_workspace)
+        music_wav: bytes | None = None
+        music_duration_ms: float | None = None
+        if chart_assets.audio is not None:
+            music_input = workspace / "music.input"
+            music_input.write_bytes(chart_assets.audio)
+            music_path = decode_audio_to_wav(
+                music_input,
+                workspace / "music.wav",
+                ffmpeg=ffmpeg,
+            )
+            music_wav = music_path.read_bytes()
+            music_duration_ms = _wav_duration_ms(music_wav)
+        # 页面 transport 的 chart 0 就是音乐 0；AudioBuffer 两侧 padding 是内部
+        # seek 余量，不进入最终视频时间轴。无音乐是显式产品降级，另留 1s tail。
+        duration_ms = _base_video_duration_ms(music_duration_ms, chart_end_ms)
+        if options.limit_seconds is not None:
+            duration_ms = min(duration_ms, options.limit_seconds * 1000.0)
+        total_frames, duration_ms = _aligned_video_timing(duration_ms, options.fps)
         mixed = prepare_mixed_audio(
             score,
             lifecycle,
             assets,
-            chart_assets.audio,
+            music_wav,
             duration_ms=duration_ms,
             ffmpeg=ffmpeg,
             options=options,
-            workspace=workspace,
         )
         audio_path = workspace / "mix.wav"
         audio_path.write_bytes(mixed)
@@ -280,6 +330,7 @@ def render_chunithm_chart_video(
         fingerprint=fingerprint,
         object_count=len(score.notes),
         judgment_count=len(lifecycle.hud_judgments),
+        source_revision=source_revision,
     )
 
 
@@ -300,21 +351,12 @@ def _silence_wav(duration_ms: float) -> bytes:
     return buffer.getvalue()
 
 
-def _pad_wav(data: bytes, delay_ms: float) -> bytes:
+def _wav_duration_ms(data: bytes) -> float:
     import io
     import wave
 
-    if delay_ms <= 0:
-        return data
     with wave.open(io.BytesIO(data), "rb") as source:
-        params = source.getparams()
-        frames = source.readframes(source.getnframes())
-    silence = b"\0\0" * round(delay_ms / 1000.0 * params.framerate) * params.nchannels
-    output = io.BytesIO()
-    with wave.open(output, "wb") as target:
-        target.setparams(params)
-        target.writeframes(silence + frames)
-    return output.getvalue()
+        return source.getnframes() / source.getframerate() * 1000.0
 
 
 __all__ = [

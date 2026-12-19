@@ -1752,3 +1752,70 @@ async def test_command_utage_numeric_hit_no_utage_unified_text(
             bot=bot,
         )
         ctx.should_finished()
+
+
+def test_chu_video_cache_key_covers_full_note_distribution():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import (
+        ChuSongData,
+        ChuChartData,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.models import ChuNotes
+    from nonebot_plugin_awmc_helper.plugins.chart_preview.chu_video import _video_path
+
+    row = ChuSongData(
+        id=2862,
+        title="スパイダーダンス",
+        artist="Toby Fox [UNDERTALE]",
+        version_cn=24000,
+    )
+
+    def path(tap: int) -> str:
+        chart = ChuChartData(
+            song_id=row.id,
+            difficulty=ChuDifficulty.MASTER,
+            level="14",
+            level_value=14.0,
+            note_designer="designer",
+            notes=ChuNotes(total=10, tap=tap, hold=1, slide=1, air=1, flick=0),
+        )
+        return _video_path(row, chart, ChuDifficulty.MASTER, fps=60).name
+
+    assert path(7) != path(6)
+
+
+def test_chu_video_sidecar_persists_source_revision(tmp_path):
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import ChuChartData
+    from nonebot_plugin_awmc_helper.plugins.chart_preview.chu_video import (
+        _cached_result,
+        _write_sidecar,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        ChartVideoResult,
+    )
+
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"mp4")
+    result = ChartVideoResult(
+        path=video,
+        duration_seconds=1.0,
+        frames=60,
+        fingerprint="fingerprint",
+        object_count=10,
+        judgment_count=10,
+        source_revision="release:chart",
+    )
+    _write_sidecar(
+        result,
+        ChuChartData(
+            song_id=1,
+            difficulty=ChuDifficulty.MASTER,
+            level="14",
+            level_value=14.0,
+            note_designer="designer",
+        ),
+    )
+    cached = _cached_result(video, object_count=0, judgment_count=0)
+    assert cached is not None
+    assert cached.source_revision == "release:chart"

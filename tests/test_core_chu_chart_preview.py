@@ -125,6 +125,41 @@ bpm 0 150
     )
 
 
+def test_parse_lxchu_keeps_tutorial_and_combo_tempo_from_selected_body():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+
+    text = """\
+&format=lxchu/1
+&chart_2=
+bpm 0 120
+&tutorial_2=1
+&combo_bpm_2=1200
+&chart_3=
+bpm 0 240
+"""
+    document = parse_lxchu(text, ChuDifficulty.EXPERT)
+    assert document.tutorial is True
+    assert document.combo_bpm == pytest.approx(1200.0)
+    assert parse_lxchu_score(document).document.combo_bpm == pytest.approx(1200.0)
+    other = parse_lxchu(text, ChuDifficulty.MASTER)
+    assert other.tutorial is False
+    assert other.combo_bpm is None
+
+
+def test_lxchu_rejects_header_text_before_first_chart_marker():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuFormatError,
+        parse_lxchu_header,
+    )
+
+    with pytest.raises(LxchuFormatError, match="line 2"):
+        parse_lxchu_header("&format=lxchu/1\nstray\n&chart_3=\nbpm 0 120\n")
+
+
 @pytest.mark.parametrize(
     ("text", "message"),
     [

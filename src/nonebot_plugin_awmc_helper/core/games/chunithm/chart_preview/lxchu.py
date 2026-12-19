@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import struct
 from types import MappingProxyType
 from dataclasses import dataclass
 from collections.abc import Mapping
@@ -14,7 +15,7 @@ from collections.abc import Mapping
 from ..enums import ChuDifficulty
 
 _FORMAT_RE = re.compile(r"^&format=lxchu/(\d+)(?:\.(\d+))?$")
-_CHART_KEY_RE = re.compile(r"^chart_([0-5])$")
+_KEYED_RE = re.compile(r"^(chart|tutorial|combo_bpm)_(\d+)$")
 _DIFFICULTY_NAMES = {
     ChuDifficulty.BASIC: "BASIC",
     ChuDifficulty.ADVANCED: "ADVANCED",
@@ -45,6 +46,8 @@ class LxchuHeader:
     format_version: str
     values: Mapping[str, str]
     charts: tuple[LxchuChartInfo, ...]
+    tutorials: Mapping[int, bool]
+    combo_bpms: Mapping[int, float]
 
     def value(self, key: str) -> str | None:
         """读取原始头字段。"""
@@ -93,11 +96,18 @@ class LxchuDocument:
 
     header: LxchuHeader
     difficulty: ChuDifficulty
+    tutorial: bool
+    combo_bpm: float | None
     lines: tuple[LxchuLine, ...]
 
 
 def _lines(text: str) -> list[str]:
     return text.removeprefix("\ufeff").splitlines()
+
+
+def _f32(value: float) -> float:
+    """与上游 ``Math.fround`` 相同地舍入到 binary32。"""
+    return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
 def _parse_header(lines: list[str]) -> LxchuHeader:
@@ -112,22 +122,51 @@ def _parse_header(lines: list[str]) -> LxchuHeader:
 
     values: dict[str, str] = {}
     chart_keys: dict[ChuDifficulty, str] = {}
+    tutorials: dict[int, bool] = {}
+    combo_bpms: dict[int, float] = {}
+    seen_chart_key = False
     for number, raw in enumerate(lines[1:], start=2):
         line = raw.rstrip("\r")
         if not line.startswith("&"):
+            stripped = line.strip()
+            if not seen_chart_key and stripped and not stripped.startswith("#"):
+                raise LxchuFormatError(f"line {number}: 谱面正文必须在 chart_ 标记之后")
             continue
         if "=" not in line:
             raise LxchuFormatError(f"line {number}: 头字段缺少 '='")
         key, value = line[1:].split("=", 1)
-        chart_match = _CHART_KEY_RE.fullmatch(key)
-        if chart_match:
-            difficulty = ChuDifficulty(int(chart_match.group(1)))
+        values.setdefault(key, value)
+        keyed = _KEYED_RE.fullmatch(key)
+        if keyed:
+            kind, raw_difficulty = keyed.groups()
+            difficulty_number = int(raw_difficulty)
+        else:
+            continue
+        if kind == "chart":
+            seen_chart_key = True
+            try:
+                difficulty = ChuDifficulty(difficulty_number)
+            except ValueError:
+                continue
             if difficulty in chart_keys:
                 raise LxchuFormatError(
                     f"line {number}: chart_{int(difficulty)} 重复声明"
                 )
             chart_keys[difficulty] = value
-        values.setdefault(key, value)
+        elif kind == "tutorial":
+            if value not in {"0", "1"}:
+                raise LxchuFormatError(f"line {number}: tutorial 必须是 0 或 1")
+            tutorials[difficulty_number] = value == "1"
+        else:
+            if not re.fullmatch(r"-?\d+(?:\.\d+)?", value):
+                raise LxchuFormatError(f"line {number}: combo_bpm 不是小数")
+            try:
+                tempo = _f32(float(value))
+            except (OverflowError, struct.error) as exc:
+                raise LxchuFormatError(f"line {number}: combo_bpm 超出范围") from exc
+            if not 0 < tempo < float("inf"):
+                raise LxchuFormatError(f"line {number}: combo_bpm 必须为正")
+            combo_bpms[difficulty_number] = tempo
 
     charts: list[LxchuChartInfo] = []
     for difficulty, body in sorted(chart_keys.items()):
@@ -150,6 +189,8 @@ def _parse_header(lines: list[str]) -> LxchuHeader:
         format_version=format_version,
         values=MappingProxyType(values),
         charts=tuple(charts),
+        tutorials=MappingProxyType(tutorials),
+        combo_bpms=MappingProxyType(combo_bpms),
     )
     return header
 
@@ -182,7 +223,7 @@ def parse_lxchu(text: str, difficulty: ChuDifficulty) -> LxchuDocument:
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(line) - len(line.lstrip(" "))
-        tokens = tuple(stripped.split())
+        tokens = tuple(re.split(r" +", stripped))
         if not tokens:
             continue
         body.append(LxchuLine(number=number, indent=indent, words=tokens))
@@ -191,6 +232,8 @@ def parse_lxchu(text: str, difficulty: ChuDifficulty) -> LxchuDocument:
     return LxchuDocument(
         header=header,
         difficulty=difficulty,
+        tutorial=header.tutorials.get(int(difficulty), False),
+        combo_bpm=header.combo_bpms.get(int(difficulty)),
         lines=tuple(body),
     )
 

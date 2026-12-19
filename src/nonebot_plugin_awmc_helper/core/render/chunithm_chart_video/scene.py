@@ -39,6 +39,17 @@ class Mesh:
         attribute = self.attributes.get(name)
         if attribute is None:
             raise PackFormatError(f"mesh {self.name} 没有属性 {name}")
+        if self.layout is not None and name == "aColor" and "color" in self.layout:
+            if self.stride is None:
+                raise PackFormatError(f"压缩颜色 mesh {self.name} 缺少 stride")
+            color = np.ndarray(
+                shape=(self.vertex_count, 4),
+                dtype="u1",
+                buffer=self.vertex_data,
+                offset=attribute.offset,
+                strides=(self.stride, 1),
+            )
+            return color.astype("f4") / np.float32(255.0)
         if self.stride is None:
             values = np.frombuffer(
                 self.vertex_data,

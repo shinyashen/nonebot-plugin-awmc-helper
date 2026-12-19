@@ -51,6 +51,42 @@ def test_timeline_tick_time_and_events():
     assert score.timeline.scrolls[0].value == 2
 
 
+def test_timeline_bpm_values_and_accumulation_use_binary32():
+    score = _score("bpm 0 120.123456789", "tap 96 0-3")
+    assert score.timeline.bpms[0].bpm == pytest.approx(
+        120.123456789,
+        abs=1e-5,
+    )
+    assert score.timeline.ms_at_tick(96) == pytest.approx(
+        96 / 96 * 60_000.0 / score.timeline.bpms[0].bpm,
+        abs=0.001,
+    )
+
+
+def test_time_before_first_bpm_is_zero_like_position_lookup():
+    score = _score("bpm 384 120", "tap 768 0-3")
+    assert score.timeline.ms_at_tick(0) == 0
+    assert score.timeline.ms_at_tick(384) == 0
+    assert score.timeline.ms_at_tick(480) == pytest.approx(500.0)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (("tap 999999999999999999999 0-3",), "越界"),
+        (("tap 384 2147483648",), "lane"),
+        (("crush 384 0-3 h214748365 -> 480 0-3 h1",), "高度"),
+    ],
+)
+def test_tick_and_integer_domains_reject_reference_overflows(body, message):
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuFormatError,
+    )
+
+    with pytest.raises(LxchuFormatError, match=message):
+        _score(*body)
+
+
 def test_parse_notes_segments_and_attachments():
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
         LxchuAir,
