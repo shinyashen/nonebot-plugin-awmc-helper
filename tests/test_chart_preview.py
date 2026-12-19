@@ -1819,3 +1819,43 @@ def test_chu_video_sidecar_persists_source_revision(tmp_path):
     cached = _cached_result(video, object_count=0, judgment_count=0)
     assert cached is not None
     assert cached.source_revision == "release:chart"
+
+
+def test_chu_video_invalidates_cache_when_effects_manifest_changes(tmp_path):
+    from nonebot_plugin_awmc_helper.plugins.chart_preview.chu_video import (
+        _cache_result_for_revision,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        ChartVideoResult,
+    )
+
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"mp4")
+    sidecar = video.with_suffix(".json")
+    sidecar.write_text("{}", encoding="utf-8")
+    result = ChartVideoResult(
+        path=video,
+        duration_seconds=1.0,
+        frames=30,
+        fingerprint="fingerprint",
+        object_count=1,
+        judgment_count=1,
+        source_revision="release=engine:chart=chart:effects=old",
+    )
+
+    kept = _cache_result_for_revision(
+        video,
+        result,
+        "release=engine:chart=chart:effects=old",
+    )
+    assert kept == result
+    assert video.exists()
+
+    stale = _cache_result_for_revision(
+        video,
+        result,
+        "release=engine:chart=chart:effects=new",
+    )
+    assert stale is None
+    assert not video.exists()
+    assert not sidecar.exists()

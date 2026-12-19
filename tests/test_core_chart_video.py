@@ -428,9 +428,16 @@ def test_chu_source_revision_combines_release_and_conditional_chart(tmp_path: Pa
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
         ENGINE_MANIFEST_URL,
         ChartResourceStore,
+        effect_manifest_sha256,
+        build_video_source_revision,
     )
 
     chart = b"&format=lxchu/1\n&title=x\n"
+    effects = {
+        "schema": "web-autoplay-page-resources-v1",
+        "effects": [],
+        "bundles": {},
+    }
     calls: list[tuple[str, str | None]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -449,6 +456,8 @@ def test_chu_source_revision_combines_release_and_conditional_chart(tmp_path: Pa
             if request.headers.get("If-None-Match") == '"chart-v1"':
                 return httpx.Response(304)
             return httpx.Response(200, content=chart, headers={"etag": '"chart-v1"'})
+        if request.url.path.endswith("/effects/resources.json"):
+            return httpx.Response(200, json=effects)
         raise AssertionError(request.url)
 
     with ChartResourceStore(
@@ -458,7 +467,11 @@ def test_chu_source_revision_combines_release_and_conditional_chart(tmp_path: Pa
         first = store.source_revision(2862)
         second = store.source_revision(2862)
 
-    expected = f"r1:{hashlib.sha256(chart).hexdigest()[:16]}"
+    expected = build_video_source_revision(
+        engine_release="r1",
+        chart_sha256=hashlib.sha256(chart).hexdigest(),
+        effects_manifest_sha256=effect_manifest_sha256(effects),
+    )
     assert first == second == expected
     chart_calls = [item for item in calls if "/chart/2862.txt" in item[0]]
     assert [item[1] for item in chart_calls] == [None, '"chart-v1"']

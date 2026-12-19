@@ -11,7 +11,7 @@ import random
 from typing import Any
 from pathlib import Path
 from dataclasses import replace, dataclass
-from collections.abc import Mapping, Iterable
+from collections.abc import Mapping, Callable, Iterable
 from typing_extensions import Self
 
 import numpy as np
@@ -345,10 +345,13 @@ _WALL_DEFAULT_RAW_ID = 0
 
 _STATE_DEPTH_TEST = 7
 _STATE_DEPTH_WRITE = 14
+_STATE_ALPHA_TEST = 15
 _STATE_SRC_BLEND = 19
 _STATE_DST_BLEND = 20
 _STATE_CULL = 22
 _STATE_DEPTH_FUNC = 23
+_STATE_ALPHA_REF = 24
+_STATE_ALPHA_FUNC = 25
 _STATE_BLEND = 27
 _STATE_COLOR_MASK = 168
 _STATE_BLEND_OP = 171
@@ -356,6 +359,50 @@ _STATE_SEPARATE_ALPHA = 206
 _STATE_SRC_BLEND_ALPHA = 207
 _STATE_DST_BLEND_ALPHA = 208
 _STATE_BLEND_OP_ALPHA = 209
+
+
+def _alpha_test_state(
+    commands: Mapping[int, int] | None,
+    *,
+    present: Callable[[str], bool],
+) -> tuple[int, int, float]:
+    """把 device-state 15/24/25 转为 shader 的 alpha-test uniform。"""
+    values = commands or {}
+    enabled = values.get(_STATE_ALPHA_TEST, 0)
+    alpha_ref = values.get(_STATE_ALPHA_REF, 0)
+    alpha_func = values.get(_STATE_ALPHA_FUNC, 8)
+    if type(enabled) is not int or enabled not in {0, 1}:
+        raise RuntimeError(f"render state alpha test 不合法：{enabled}")
+    if type(alpha_ref) is not int or not 0 <= alpha_ref <= 255:
+        raise RuntimeError(f"render state alpha reference 不合法：{alpha_ref}")
+    if type(alpha_func) is not int or not 1 <= alpha_func <= 8:
+        raise RuntimeError(f"render state alpha function 不合法：{alpha_func}")
+    if enabled and not all(
+        present(name) for name in ("uAlphaTestEnabled", "uAlphaFunc", "uAlphaRef")
+    ):
+        raise RuntimeError("启用 alpha test 但 shader 缺少 required uniform")
+    return enabled, alpha_func, alpha_ref / 255.0
+
+
+def _color_mask_state(
+    commands: Mapping[int, int] | None,
+) -> tuple[bool, bool, bool, bool]:
+    """把 device-state 168 转为 GL colorMask。"""
+    value = (commands or {}).get(_STATE_COLOR_MASK, 15)
+    if type(value) is not int or not 0 <= value <= 15:
+        raise RuntimeError(f"render state color mask 不合法：{value}")
+    return (
+        bool(value & 1),
+        bool(value & 2),
+        bool(value & 4),
+        bool(value & 8),
+    )
+
+
+def _scene_effect_packets(packets: Iterable[Any]) -> tuple[Any, ...]:
+    """过滤只属于 Stage 背景通道的 field effects。"""
+    return tuple(packet for packet in packets if packet.order_key >= 0x100)
+
 
 # 仅供 `approximate_effects=True` 的诊断模式使用；正式 parity 路径不创建也不会绘制它。
 _APPROX_BAND_VERTEX = """
@@ -595,22 +642,19 @@ def field_draw_plan(
     field_mask_shown: bool,
     divider_row: int,
     divider_count: int,
-    field_background_shown: bool = False,
 ) -> FieldDrawPlan:
     """Field 的固定 draw producer 顺序与条件。
 
-    `session.ts` 的原生 producer 会保留 wall/track；本项目按用户指定的产品裁剪
-    关闭“显示谱面背景”，默认只保留 barline、divider 与 static，避免把黑色默认
-    画布重新铺成灰色轨道。需要逐位研究原始 Field 时可显式打开
-    `field_background_shown=True`。
+    `session.ts` 关闭 Stage 背景只停止 Stage renderer。wall/track/barline/
+    divider/static 仍由 Field 无条件提交，只有 Field mask 受 maskShown 控制。
     """
     if type(divider_row) is not int or not 0 <= divider_row <= divider_count:
         raise RuntimeError("Field dividerRow 超出 pack 提供的选项")
     return FieldDrawPlan(
         barline=True,
-        wall=field_background_shown,
-        track=field_background_shown,
-        mask=field_mask_shown and field_background_shown,
+        wall=True,
+        track=True,
+        mask=field_mask_shown,
         divider=divider_row > 0,
         statics=True,
     )
@@ -645,9 +689,9 @@ class ChunithmGlRenderer:
         approximate_effects: bool = False,
         line_color_id: int | None = None,
         field_mask_shown: bool = True,
-        field_background_shown: bool = False,
         effect_scene: EffectScene | None = None,
         effect_textures: EffectTexturePngSet | None = None,
+        lifecycle: LxchuLifecycle | None = None,
     ) -> None:
         try:
             import moderngl
@@ -696,7 +740,6 @@ class ChunithmGlRenderer:
                 color_count=color_count,
             )
             self._field_mask_shown = field_mask_shown
-            self._field_background_shown = field_background_shown
             self._field_camera = read_field_camera_frame(
                 self.assets.main,
                 width,
@@ -724,7 +767,9 @@ class ChunithmGlRenderer:
             self._hud_combo = 0
             self._effect_font_path = font_path
             self._approximate_effects = approximate_effects
-            self._lifecycle = LxchuLifecycle(score)
+            # HUD、Notes、AIR 与 Effects 必须消费同一次 lifecycle bake；否则
+            # judge timing 配置变化时各层会悄悄落在不同时间轴上。
+            self._lifecycle = lifecycle or LxchuLifecycle(score)
             score = self._lifecycle.score
             self.score = score
             self._note_runtime = NoteRuntime(
@@ -943,7 +988,10 @@ class ChunithmGlRenderer:
                 pass
 
     def _apply_material_uniforms(
-        self, program: Any, uniforms: Mapping[str, Any]
+        self,
+        program: Any,
+        uniforms: Mapping[str, Any],
+        commands: Mapping[int, int] | None = None,
     ) -> None:
         for name, raw in uniforms.items():
             if not isinstance(raw, Mapping):
@@ -954,9 +1002,13 @@ class ChunithmGlRenderer:
             self._set_uniform(program, name, value)
         if "uUvOffsetScale" not in uniforms:
             self._set_uniform(program, "uUvOffsetScale", (0.0, 0.0, 1.0, 1.0))
-        self._set_uniform(program, "uAlphaTestEnabled", False)
-        self._set_uniform(program, "uAlphaFunc", 8)
-        self._set_uniform(program, "uAlphaRef", 0.0)
+        enabled, alpha_func, alpha_ref = _alpha_test_state(
+            commands,
+            present=lambda name: program.get(name, None) is not None,
+        )
+        self._set_uniform(program, "uAlphaTestEnabled", enabled)
+        self._set_uniform(program, "uAlphaFunc", alpha_func)
+        self._set_uniform(program, "uAlphaRef", alpha_ref)
         self._set_uniform(program, "uDepthBias", 0.0)
 
     def _apply_render_state(
@@ -970,6 +1022,9 @@ class ChunithmGlRenderer:
     ) -> None:
         """按 pack 固定功能状态绘制，避免把任一单条命令当成整体语义。"""
         values = commands or {}
+        self.ctx.color_mask = _color_mask_state(  # pyright: ignore[reportAttributeAccessIssue]
+            commands
+        )
         depth_test = bool(values.get(_STATE_DEPTH_TEST, int(depth_test)))
         depth_write = bool(values.get(_STATE_DEPTH_WRITE, int(depth_write)))
         blending = bool(values.get(_STATE_BLEND, int(blending)))
@@ -1075,7 +1130,11 @@ class ChunithmGlRenderer:
             "uViewProjection",
             self._vp if view_projection is None else view_projection,
         )
-        self._apply_material_uniforms(drawable.program, drawable.uniforms)
+        self._apply_material_uniforms(
+            drawable.program,
+            drawable.uniforms,
+            drawable.commands,
+        )
         if drawable.uv_transform is not None:
             self._set_uniform(
                 drawable.program,
@@ -1200,7 +1259,6 @@ class ChunithmGlRenderer:
             field_mask_shown=self._field_mask_shown,
             divider_row=default_row,
             divider_count=len(divider_rows) - 1,
-            field_background_shown=self._field_background_shown,
         )
         entries: list[SceneDraw] = []
         if plan.barline:
@@ -1782,7 +1840,11 @@ class ChunithmGlRenderer:
             self._uniform_matrix(program, "uViewProjection", self._vp)
             self._set_uniform(program, "uTexture0", 0)
             self._set_uniform(program, "uScalar1d4", 1.0)
-            self._apply_material_uniforms(program, meta.get("uniforms", {}))
+            self._apply_material_uniforms(
+                program,
+                meta.get("uniforms", {}),
+                _commands(meta),
+            )
             self._apply_render_state(
                 _commands(meta),
                 depth_test=True,
@@ -1915,7 +1977,11 @@ class ChunithmGlRenderer:
             self._uniform_matrix(program, "uViewProjection", self._field_vp)
             self._set_uniform(program, "uTexture0", 0)
             self._set_uniform(program, "uScalar1d4", band.scalar)
-            self._apply_material_uniforms(program, meta.get("uniforms", {}))
+            self._apply_material_uniforms(
+                program,
+                meta.get("uniforms", {}),
+                _commands(meta),
+            )
             self._apply_render_state(
                 _commands(meta),
                 depth_test=True,
@@ -2006,6 +2072,9 @@ class ChunithmGlRenderer:
         packets = self._effect_scene.packets_at_fraction(
             self._frame_ms / 1000.0,
         )
+        # 上游 notes.ts 把 key < 0x100 的 packet 交给 Stage 的 fieldEffects
+        # 通道；本产品不创建 Stage，关闭谱面背景时该通道根本不会执行。
+        packets = _scene_effect_packets(packets)
         frame = EffectGlFrame(
             viewport=(self.width, self.height),
             camera=self._field_camera,

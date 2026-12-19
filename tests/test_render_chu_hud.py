@@ -39,6 +39,7 @@ def _hud_overlay():
             "MASTER",
             "14",
             28,
+            mirror=False,
         ),
         jacket=JACKET.read_bytes(),
         width=1920,
@@ -97,6 +98,7 @@ def test_hud_gauge_projection_matches_normal_play_rules():
 
 def test_hud_packed_player_texture_and_peak_parity():
     hud = _hud_overlay()
+    assert hud._choices["mirror"] == "false"
     packed = hud._textures[16]
     assert packed is not None
     assert packed.pixels.shape == (58, 226, 4)

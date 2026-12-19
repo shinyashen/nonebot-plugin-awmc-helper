@@ -26,10 +26,8 @@ from ...core.render.chunithm_chart_video import (
     render_chunithm_chart_video,
 )
 from ...core.games.chunithm.chart_preview import parse_static_chart_query
-from ...core.render.chunithm_chart_video.resources import (
-    ChartResourceStore,
-    ChartVideoResourceError,
-)
+from ...core.render.chunithm_chart_video.service import current_source_revision
+from ...core.render.chunithm_chart_video.resources import ChartVideoResourceError
 
 _CACHE_PREFIX = "chunithm"
 
@@ -169,6 +167,23 @@ def _write_sidecar(result: ChartVideoResult, chart: ChuChartData) -> None:
     )
 
 
+def _cache_result_for_revision(
+    path: Path,
+    result: ChartVideoResult | None,
+    current_revision: str | None,
+) -> ChartVideoResult | None:
+    """丢弃缺少 revision 或与当前远端输入不一致的缓存。"""
+    if result is None:
+        return None
+    if result.source_revision and (
+        current_revision is None or result.source_revision == current_revision
+    ):
+        return result
+    path.unlink(missing_ok=True)
+    _stats_path(path).unlink(missing_ok=True)
+    return None
+
+
 async def resolve_chu_video_target(text: str) -> ChuVideoTarget:
     """解析难度/曲目、计算缓存键并查询命中。"""
     difficulty, name = parse_static_chart_query(text)
@@ -189,6 +204,7 @@ async def resolve_chu_video_target(text: str) -> ChuVideoTarget:
             current_revision = await asyncio.to_thread(
                 _current_source_revision,
                 row.id,
+                difficulty.value,
             )
         except ChartVideoResourceError as exc:
             # Network failure is not evidence that the cached media is current.
@@ -196,12 +212,7 @@ async def resolve_chu_video_target(text: str) -> ChuVideoTarget:
             # serve offline.
             current_revision = None
             logger.warning(f"中二谱面视频缓存版本复核失败：{exc}")
-        if not result.source_revision or (
-            current_revision is not None and result.source_revision != current_revision
-        ):
-            out.unlink(missing_ok=True)
-            _stats_path(out).unlink(missing_ok=True)
-            result = None
+        result = _cache_result_for_revision(out, result, current_revision)
     return ChuVideoTarget(
         row=row,
         chart=chart,
@@ -211,9 +222,12 @@ async def resolve_chu_video_target(text: str) -> ChuVideoTarget:
     )
 
 
-def _current_source_revision(music_id: int) -> str:
-    with ChartResourceStore(cache_dir() / "chunithm-engine") as store:
-        return store.source_revision(music_id)
+def _current_source_revision(music_id: int, difficulty: int) -> str:
+    return current_source_revision(
+        music_id,
+        difficulty,
+        cache_dir() / "chunithm-engine",
+    )
 
 
 async def render_chu_video_target(target: ChuVideoTarget) -> ChuVideoPreview:

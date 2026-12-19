@@ -107,6 +107,32 @@ def test_render_state_map_keeps_last_command_for_each_state():
     ) == {20: 2, 14: 1}
 
 
+def test_alpha_test_and_color_mask_render_state_are_consumed():
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
+        _alpha_test_state,
+        _color_mask_state,
+        _scene_effect_packets,
+    )
+
+    assert _alpha_test_state(
+        {15: 1, 24: 25, 25: 5},
+        present=lambda _name: True,
+    ) == (1, 5, 25 / 255)
+    with pytest.raises(RuntimeError, match="required uniform"):
+        _alpha_test_state(
+            {15: 1, 24: 25, 25: 5},
+            present=lambda _name: False,
+        )
+    assert _color_mask_state({168: 0b1011}) == (True, True, False, True)
+    with pytest.raises(RuntimeError, match="color mask"):
+        _color_mask_state({168: 16})
+    scene_packet = SimpleNamespace(order_key=0x100)
+    field_packet = SimpleNamespace(order_key=0xFF)
+    assert _scene_effect_packets((field_packet, scene_packet)) == (scene_packet,)
+
+
 def test_stage_hidden_field_plan_matches_session_not_background_visibility():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
         FieldDrawPlan,
@@ -119,7 +145,6 @@ def test_stage_hidden_field_plan_matches_session_not_background_visibility():
         field_mask_shown=False,
         divider_row=2,
         divider_count=4,
-        field_background_shown=True,
     )
     assert stage_hidden == FieldDrawPlan(
         barline=True,
@@ -134,7 +159,6 @@ def test_stage_hidden_field_plan_matches_session_not_background_visibility():
         field_mask_shown=True,
         divider_row=2,
         divider_count=4,
-        field_background_shown=True,
     )
     assert no_stage == FieldDrawPlan(
         barline=True,
@@ -158,14 +182,14 @@ def test_stage_hidden_field_plan_matches_session_not_background_visibility():
     assert resolve_field_line_color(7, default=8, color_count=10) == 7
     assert resolve_field_line_color(None, default=8, color_count=10) == 8
     assert resolve_field_line_color(10, default=8, color_count=10) == 8
-    # CP1 产品裁剪：页面“显示谱面背景”关闭，默认画布只保留线和静态模型。
+    # “显示谱面背景”关闭不能裁掉 Field 本体，只关闭外部 Stage 和 Field mask。
     product = field_draw_plan(
         field_mask_shown=False,
         divider_row=2,
         divider_count=4,
     )
-    assert not product.wall
-    assert not product.track
+    assert product.wall
+    assert product.track
     assert not product.mask
 
 

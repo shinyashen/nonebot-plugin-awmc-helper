@@ -12,7 +12,7 @@ import hashlib
 import tempfile
 from typing import Protocol
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 from collections.abc import Callable
 
 from .hud import HudChartInfo
@@ -24,8 +24,12 @@ from .audio import (
     decode_audio_to_wav,
 )
 from .encoder import encode_rawvideo
-from .resources import EngineAssets, ChartResourceStore
-from .effects_gl import load_effect_texture_pngs
+from .resources import (
+    EngineAssets,
+    ChartResourceStore,
+    build_video_source_revision,
+)
+from .effects_gl import EffectTexturePngSet, load_effect_texture_pngs
 from .gl_renderer import ChunithmGlRenderer
 from .effect_scene import EffectScene, build_effect_scene_plan
 from .stage_metadata import StageFieldMetadata, StageMetadataStore
@@ -186,6 +190,44 @@ def _score_cache_key(
     return digest.hexdigest()[:16]
 
 
+def _source_revision(
+    *,
+    engine_release: str,
+    chart_text: str,
+    effects_manifest_sha256: str | None,
+    stage: StageFieldMetadata | None,
+) -> str:
+    """由已加载输入构造渲染与缓存验证共用的 revision。"""
+    return build_video_source_revision(
+        engine_release=engine_release,
+        chart_sha256=hashlib.sha256(chart_text.encode()).hexdigest(),
+        effects_manifest_sha256=effects_manifest_sha256,
+        stage_id=stage.stage_id if stage is not None else None,
+        line_color_id=stage.line_color_id if stage is not None else None,
+    )
+
+
+def _load_stage_metadata(
+    cache_dir: Path,
+    stage_url: str,
+    stage_id: int | None,
+) -> StageFieldMetadata | None:
+    if stage_id is None:
+        return None
+    with StageMetadataStore(cache_dir) as stage_store:
+        return stage_store.field_metadata(stage_url + "stages.json", stage_id)
+
+
+def current_source_revision(
+    music_id: int,
+    difficulty: int,
+    cache_dir: Path,
+) -> str:
+    """轻量复核远端输入；不下载 packs 或 effects bundle。"""
+    with ChartResourceStore(cache_dir) as store:
+        return store.source_revision(music_id, difficulty)
+
+
 def prepare_mixed_audio(
     score: LxchuScore,
     lifecycle: LxchuLifecycle,
@@ -234,7 +276,9 @@ def render_chunithm_chart_video(
         raise RuntimeError("找不到 ffmpeg")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with ChartResourceStore(cache_dir) as store:
-        assets = store.engine()
+        # 先只加载生命周期必需 pack；effects bundle 等 possibleResources
+        # 得出后再按需下载。
+        assets = store.engine(effect_ids=())
         chart_text = store.chart(music_id)
         document = parse_lxchu(chart_text, _difficulty_enum(difficulty))
         origin_text = document.header.value("we_origin")
@@ -248,54 +292,57 @@ def render_chunithm_chart_video(
             we_origin=we_origin,
             chart_text=chart_text,
         )
-        stage: StageFieldMetadata | None = None
-        stage_id = document.header.stage
-        if stage_id is not None:
-            with StageMetadataStore(cache_dir) as stage_store:
-                stage = stage_store.field_metadata(
-                    assets.manifest.stage_url + "stages.json",
-                    stage_id,
-                )
-    score = parse_lxchu_score(document)
-    judge = JudgeTimingConfig.from_bytes(assets.judge_timing)
-    lifecycle = LxchuLifecycle(
-        score,
-        LxchuRenderSettings(
-            judge_config=judge,
-            judge_lead_ms=judge.autoplay_threshold_ms,
-        ),
-    )
-    score = lifecycle.score
-    effect_plan = build_effect_scene_plan(score, lifecycle)
-    if effect_plan.requests.unsupported:
-        raise RuntimeError(
-            "中二 effect 请求存在未覆盖语义："
-            + "；".join(effect_plan.requests.unsupported)
+        stage = _load_stage_metadata(
+            cache_dir,
+            assets.manifest.stage_url,
+            document.header.stage,
         )
-    if assets.effects is None:
-        raise RuntimeError("引擎资源缺少 effect bundle 集合")
-    effect_resources = {
-        resource_id: assets.effects.effect(resource_id)
-        for resource_id in effect_plan.requests.possible_resources
-    }
-    effect_scene = EffectScene(effect_plan, effect_resources)
-    with ChartResourceStore(cache_dir) as effect_store:
-        effect_textures = load_effect_texture_pngs(
-            assets.effects,
-            effect_plan.requests.possible_resources,
-            fetch=effect_store.fetch,
+        score = parse_lxchu_score(document)
+        judge = JudgeTimingConfig.from_bytes(assets.judge_timing)
+        lifecycle = LxchuLifecycle(
+            score,
+            LxchuRenderSettings(
+                judge_config=judge,
+                judge_lead_ms=judge.autoplay_threshold_ms,
+            ),
         )
+        score = lifecycle.score
+        effect_plan = build_effect_scene_plan(score, lifecycle)
+        if effect_plan.requests.unsupported:
+            raise RuntimeError(
+                "中二 effect 请求存在未覆盖语义："
+                + "；".join(effect_plan.requests.unsupported)
+            )
+        effects_manifest_sha256 = (
+            assets.effects.manifest_sha256 if assets.effects is not None else None
+        )
+        source_revision = _source_revision(
+            engine_release=assets.manifest.release,
+            chart_text=chart_text,
+            effects_manifest_sha256=effects_manifest_sha256,
+            stage=stage,
+        )
+        effect_scene: EffectScene | None = None
+        effect_textures: EffectTexturePngSet | None = None
+        possible_resources = effect_plan.requests.possible_resources
+        if possible_resources:
+            effect_set = store.effect_bundles(assets, possible_resources)
+            assets = replace(assets, effects=effect_set)
+            effect_resources = {
+                resource_id: effect_set.effect(resource_id)
+                for resource_id in possible_resources
+            }
+            effect_scene = EffectScene(effect_plan, effect_resources)
+            effect_textures = load_effect_texture_pngs(
+                effect_set,
+                possible_resources,
+                fetch=store.fetch,
+            )
     chart_end_ms = max(
         (item.end_ms for item in lifecycle.timed),
         default=1000.0,
     )
     fingerprint = _score_cache_key(score, assets, options, stage=stage)
-    source_revision = (
-        f"{assets.manifest.release}:"
-        f"{hashlib.sha256(chart_text.encode()).hexdigest()[:16]}"
-    )
-    if stage is not None:
-        source_revision += f":stage={stage.stage_id}:line={stage.line_color_id}"
 
     with tempfile.TemporaryDirectory(prefix="awmc-chu-video-") as raw_workspace:
         workspace = Path(raw_workspace)
@@ -340,6 +387,7 @@ def render_chunithm_chart_video(
             field_mask_shown=stage.field_mask_shown if stage is not None else True,
             effect_scene=effect_scene,
             effect_textures=effect_textures,
+            lifecycle=lifecycle,
         )
 
         def frames():
@@ -413,6 +461,7 @@ def _wav_duration_ms(data: bytes) -> float:
 __all__ = [
     "ChartVideoOptions",
     "ChartVideoResult",
+    "current_source_revision",
     "prepare_mixed_audio",
     "render_chunithm_chart_video",
 ]

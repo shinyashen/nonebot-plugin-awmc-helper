@@ -664,7 +664,9 @@ class HudOverlay:
         self._level_mode, self._level_value = self._resolve_level()
         self._choices = {
             "difficulty": self.chart.difficulty.upper(),
-            "mirror": "true" if self.chart.mirror else "none",
+            # HudChartInfo 总会提供镜像开关；上游 String(false) 选择 "false"
+            # 并绘制 OFF，只有未提供开关时才选择 "none"。
+            "mirror": "true" if self.chart.mirror else "false",
             "speed": str(self.chart.speed_row),
             "level": self._level_mode,
             "jacket": "jacket" if jacket is not None else "none",

@@ -167,6 +167,35 @@ def _required_effect_entries(
     return tuple(manifest.entries[resource_id] for resource_id in requested)
 
 
+def effect_manifest_sha256(raw: Mapping[str, Any]) -> str:
+    """稳定序列化 effects manifest 后计算 SHA-256。"""
+    canonical = json.dumps(
+        raw,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def build_video_source_revision(
+    *,
+    engine_release: str,
+    chart_sha256: str,
+    effects_manifest_sha256: str | None,
+    stage_id: int | None = None,
+    line_color_id: int | None = None,
+) -> str:
+    """构造渲染与缓存验证共用的谱面视频 source revision。"""
+    revision = (
+        f"release={engine_release}:chart={chart_sha256}:"
+        f"effects={effects_manifest_sha256 or 'none'}"
+    )
+    if stage_id is not None:
+        revision += f":stage={stage_id}:line={line_color_id}"
+    return revision
+
+
 def select_effect_bundle_urls(
     manifest: EffectResourceManifest,
     effect_ids: Iterable[int] | None,
@@ -416,17 +445,10 @@ class ChartResourceStore:
         )
         judge = self.fetch(manifest.base_url + "judge-timing.bin")
         effect_manifest_url = manifest.base_url + "effects/resources.json"
-        effect_manifest_raw = self._json(effect_manifest_url)
+        effect_manifest_raw = self._json(effect_manifest_url, revalidate=True)
         try:
             effect_manifest = parse_effect_manifest(effect_manifest_raw)
-            manifest_sha256 = hashlib.sha256(
-                json.dumps(
-                    effect_manifest_raw,
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode()
-            ).hexdigest()
+            manifest_sha256 = effect_manifest_sha256(effect_manifest_raw)
             effects = load_effect_bundle_set(
                 effect_manifest,
                 effect_ids,
@@ -446,6 +468,32 @@ class ChartResourceStore:
             effects=effects,
         )
 
+    def effect_bundles(
+        self,
+        assets: EngineAssets,
+        effect_ids: Iterable[int],
+    ) -> EffectBundleSet:
+        """按 lifecycle 的 possibleResources 加载 effects bundle。"""
+        effects = assets.effects
+        if effects is None:
+            raise ChartVideoResourceError("引擎资源缺少 effects manifest")
+        manifest_url = assets.manifest.base_url + "effects/resources.json"
+        try:
+            return load_effect_bundle_set(
+                effects.manifest,
+                effect_ids,
+                manifest_url=manifest_url,
+                manifest_sha256=effects.manifest_sha256,
+                fetch=self.fetch,
+            )
+        except (EffectFormatError, ValueError) as exc:
+            raise ChartVideoResourceError(f"effect 资源格式不合法：{exc}") from exc
+
+    def effect_manifest_sha256(self, manifest: EngineManifest) -> str:
+        """只读取并哈希 effects manifest，不下载任何 effect bundle。"""
+        url = manifest.base_url + "effects/resources.json"
+        return effect_manifest_sha256(self._json(url, revalidate=True))
+
     def chart(self, music_id: int) -> str:
         data = self.fetch(
             f"{CHART_BASE_URL}/{music_id}.txt",
@@ -457,19 +505,43 @@ class ChartResourceStore:
         except UnicodeDecodeError as exc:
             raise ChartVideoResourceError("谱面文件不是 UTF-8") from exc
 
-    def source_revision(self, music_id: int) -> str:
-        """谱面正文 ETag 变化与 engine release 的组合版本。
+    def source_revision(
+        self,
+        music_id: int,
+        difficulty: int | None = None,
+    ) -> str:
+        """构造缓存验证使用的谱面视频 revision。
 
-        缓存命中前必须重新验证这两个远端输入：两者都会改变视频产物，但本地
-        规范表里的曲名/物量不一定变化。谱面请求保留条件请求语义。
+        传入难度时同时纳入该谱面的 Stage 元数据；effects manifest 每次都做
+        条件请求，确保同一 engine release 下清单内容变化也会使缓存失效。
         """
         manifest = self.manifest()
-        chart = self.fetch(
-            f"{CHART_BASE_URL}/{music_id}.txt",
-            suffix=".txt",
-            revalidate=True,
+        chart_text = self.chart(music_id)
+        stage = None
+        if difficulty is not None:
+            from .stage_metadata import StageMetadataError, StageMetadataStore
+            from ...games.chunithm.enums import ChuDifficulty
+            from ...games.chunithm.chart_preview import parse_lxchu
+
+            document = parse_lxchu(chart_text, ChuDifficulty(difficulty))
+            if document.header.stage is not None:
+                try:
+                    with StageMetadataStore(self.cache_dir) as stage_store:
+                        stage = stage_store.field_metadata(
+                            manifest.stage_url + "stages.json",
+                            document.header.stage,
+                        )
+                except StageMetadataError as exc:
+                    raise ChartVideoResourceError(
+                        f"Stage 元数据复核失败：{exc}"
+                    ) from exc
+        return build_video_source_revision(
+            engine_release=manifest.release,
+            chart_sha256=hashlib.sha256(chart_text.encode()).hexdigest(),
+            effects_manifest_sha256=self.effect_manifest_sha256(manifest),
+            stage_id=stage.stage_id if stage is not None else None,
+            line_color_id=stage.line_color_id if stage is not None else None,
         )
-        return f"{manifest.release}:{hashlib.sha256(chart).hexdigest()[:16]}"
 
     def chart_assets(
         self,
@@ -519,6 +591,8 @@ __all__ = [
     "EffectBundleSet",
     "EngineAssets",
     "EngineManifest",
+    "build_video_source_revision",
+    "effect_manifest_sha256",
     "load_effect_bundle_set",
     "select_effect_bundle_urls",
 ]

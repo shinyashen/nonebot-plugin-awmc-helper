@@ -41,6 +41,129 @@ def test_resource_store_rejects_empty_response(tmp_path):
     assert not list(tmp_path.glob("*.bin"))
 
 
+def test_video_source_revision_includes_effects_manifest_and_handles_none():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        effect_manifest_sha256,
+        build_video_source_revision,
+    )
+
+    first_manifest = {
+        "schema": "web-autoplay-page-resources-v1",
+        "effects": [{"id": 2, "runtimeGraph": {"url": "a"}}],
+    }
+    second_manifest = {
+        "effects": [{"id": 2, "runtimeGraph": {"url": "b"}}],
+        "schema": "web-autoplay-page-resources-v1",
+    }
+    first_sha = effect_manifest_sha256(first_manifest)
+    second_sha = effect_manifest_sha256(second_manifest)
+    assert first_sha != second_sha
+    assert first_sha == effect_manifest_sha256(
+        {
+            "effects": [{"runtimeGraph": {"url": "a"}, "id": 2}],
+            "schema": "web-autoplay-page-resources-v1",
+        }
+    )
+
+    base = build_video_source_revision(
+        engine_release="release",
+        chart_sha256="chart",
+        effects_manifest_sha256=first_sha,
+        stage_id=11,
+        line_color_id=7,
+    )
+    changed = build_video_source_revision(
+        engine_release="release",
+        chart_sha256="chart",
+        effects_manifest_sha256=second_sha,
+        stage_id=11,
+        line_color_id=7,
+    )
+    no_effects = build_video_source_revision(
+        engine_release="release",
+        chart_sha256="chart",
+        effects_manifest_sha256=None,
+    )
+    assert base != changed
+    assert first_sha in base
+    assert ":stage=11:line=7" in base
+    assert no_effects.endswith(":effects=none")
+
+
+def test_effect_manifest_revision_revalidates_same_release(tmp_path):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        EngineManifest,
+        ChartResourceStore,
+    )
+
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "schema": "web-autoplay-page-resources-v1",
+                "effects": [{"id": 2, "runtimeGraph": {"url": f"v{calls}"}}],
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    manifest = EngineManifest(
+        "https://example.test/release/",
+        "https://example.test/stages/",
+    )
+    with ChartResourceStore(tmp_path, client=client) as store:
+        first = store.effect_manifest_sha256(manifest)
+        second = store.effect_manifest_sha256(manifest)
+    assert first != second
+    assert calls == 2
+
+
+def test_no_possible_effects_downloads_no_bundles():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        load_effect_bundle_set,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_decoder import (  # noqa: E501
+        EffectResourceManifest,
+    )
+
+    manifest = EffectResourceManifest(entries={}, bundle_urls={})
+    effects = load_effect_bundle_set(
+        manifest,
+        (),
+        manifest_url="https://example.test/effects/resources.json",
+        manifest_sha256="manifest",
+        fetch=lambda url: pytest.fail(f"empty effects requested {url}"),
+    )
+    assert effects.bundles == {}
+    assert effects.bundle_sha256 == {}
+
+
+def test_engine_assets_without_effects_remains_fingerprintable():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import Pack
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        EngineAssets,
+        EngineManifest,
+    )
+
+    pack = Pack(1, "chunithm", {}, b"pack")
+    assets = EngineAssets(
+        EngineManifest(
+            "https://example.test/release/",
+            "https://example.test/stages/",
+        ),
+        pack,
+        pack,
+        pack,
+        pack,
+        b"judge",
+        effects=None,
+    )
+    assert len(assets.fingerprint) == 64
+
+
 def _pack(entries: dict[str, bytes]) -> bytes:
     """构造只满足 EffectBundle 索引契约的 CHUNPACK。"""
     offset = 12
