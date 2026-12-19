@@ -1,0 +1,865 @@
+"""AFB effect instance tree、playback、确定性 seek 与 draw packet。
+
+对应上游 ``effects/instance.ts`` 与 ``effects/schedule.ts``。一个动画 step 固定推进
+``delta=0.5``（120 Hz）。随机流由同一 step 内所有 live instance 按 player、
+creation 顺序共享，不能给每个实例独立种子；因此任意 seek 都从最早 creation step
+重建，确保与顺序播放一致。
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+from dataclasses import field, dataclass
+from collections.abc import Mapping, Sequence
+
+from .effects_math import f32, identity, request_matrix
+from .effects_decoder import EffectNode, EffectResource
+from .effects_program import (
+    NodeProgram,
+    ParticleDraw,
+    EffectProgram,
+    PrimitiveDraw,
+    TextureBinding,
+    EffectDrawPrograms,
+    UnsupportedEffectProgram,
+    read_effect_program,
+    effects_draw_programs,
+)
+from .effects_animation import (
+    EffectCamera,
+    EffectStreams,
+    ParticleState,
+    AnimationState,
+    ParticleProgram,
+    AnimationProgram,
+    advance_particle,
+    create_animation,
+    advance_animation,
+    particle_draw_range,
+    advance_effect_random,
+    create_particle_state,
+    read_particle_program,
+    particle_frame_parameters,
+)
+
+# 上游 effects/players.ts::PLAYER_ORDER。只影响 step 内实例和随机消耗顺序。
+PLAYER_ORDER = (
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    45,
+    60,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    48,
+    44,
+    50,
+    51,
+    62,
+    63,
+)
+_PLAYER_RANK = {resource_id: rank for rank, resource_id in enumerate(PLAYER_ORDER)}
+_FLAG_HIDDEN = 8
+_STEP_DELTA = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class EffectMove:
+    """实例从 ``step`` 起使用的新位置。"""
+
+    step: int
+    position: tuple[float, float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class EffectCreation:
+    instance_id: int
+    animation: int
+    display_state: int
+    position: tuple[float, float, float]
+    scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    mirror: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class EffectInstanceSpec:
+    """一个已通过 group admission 的 effect row。"""
+
+    resource_id: int
+    created_step: int
+    end_step: int
+    creation: EffectCreation
+    reveal_step: int | None = None
+    moves: tuple[EffectMove, ...] = ()
+    end_reason: int = 0
+
+    @property
+    def reveal(self) -> int:
+        return self.created_step if self.reveal_step is None else self.reveal_step
+
+
+@dataclass(frozen=True, slots=True)
+class PrimitivePacket:
+    resource_id: int
+    instance_id: int
+    node: NodeProgram
+    draw: PrimitiveDraw
+    """列优先转置后的 world matrix，和上游 packet 字段一致。"""
+    world_matrix: tuple[float, ...]
+    vertices: tuple[float, ...]
+    texture_offsets: tuple[float, ...]
+    secondary_uv: tuple[float, ...]
+    bindings: tuple[TextureBinding, ...]
+    layer: int
+    priority: int
+    order_key: int
+    pass_index: int
+
+
+@dataclass(frozen=True, slots=True)
+class ParticlePacket:
+    resource_id: int
+    instance_id: int
+    node: NodeProgram
+    draw: ParticleDraw
+    world_matrix: tuple[float, ...]
+    parameters: tuple[float, ...]
+    births: tuple[float, ...] | None
+    start: int
+    count: int
+    ring_index: int
+    layer: int
+    priority: int
+    order_key: int
+    pass_index: int
+
+
+EffectPacket = PrimitivePacket | ParticlePacket
+
+
+@dataclass(slots=True)
+class _RuntimeNode:
+    program: NodeProgram
+    ordinal: int
+    animation_program: AnimationProgram | None = None
+    state: AnimationState | None = None
+    particle_program: ParticleProgram | None = None
+    particle_state: ParticleState | None = None
+    age: float = 0.0
+    killed: bool = False
+    pending_children: bool = True
+    updated: bool = False
+    command_emitted: bool = False
+    has_vertices: bool = False
+    children: list[int] = field(default_factory=list)
+    schedule_started: list[bool] = field(default_factory=list)
+    schedule_remaining: list[int] = field(default_factory=list)
+    schedule_next_time: list[float] = field(default_factory=list)
+    schedule_ordinal: list[int] = field(default_factory=list)
+    matrix: list[float] = field(default_factory=identity)
+    vertices: list[float] | None = None
+    color: int = 0
+
+
+@dataclass(slots=True)
+class _RuntimeInstance:
+    spec: EffectInstanceSpec
+    resource: EffectResource
+    program: EffectProgram
+    draws: EffectDrawPrograms
+    display: Any
+    nodes: list[_RuntimeNode] = field(default_factory=list)
+    root: int = -1
+    built: bool = False
+    hidden: bool = False
+    move_cursor: int = 0
+    position: tuple[float, float, float] | None = None
+
+    @property
+    def instance_id(self) -> int:
+        return self.spec.creation.instance_id
+
+    @property
+    def order(self) -> int:
+        return _PLAYER_RANK.get(self.resource.id, 0xFFFF)
+
+
+class EffectRuntime:
+    """严格 effect runtime；任一资源或程序超出支持集时立即失败。"""
+
+    def __init__(
+        self,
+        resources: Mapping[int, EffectResource],
+        *,
+        maximum_particles: int = 10_000,
+        camera: EffectCamera | None = None,
+        layer_parameters: Mapping[int, int | None] | None = None,
+    ) -> None:
+        self.resources = dict(resources)
+        self.maximum_particles = maximum_particles
+        self.camera = camera or EffectCamera()
+        self.layer_parameters = dict(layer_parameters or {})
+        self._programs: dict[int, tuple[EffectProgram, EffectDrawPrograms]] = {}
+        for resource_id, resource in self.resources.items():
+            program = read_effect_program(resource)
+            self._programs[resource_id] = (program, effects_draw_programs(program))
+        self.last_step: int | None = None
+
+    def packets_at(
+        self,
+        step: int,
+        specs: Sequence[EffectInstanceSpec],
+    ) -> list[EffectPacket]:
+        return _ScheduleSimulation(self, specs).packets_at(step)
+
+    def playback(self, specs: Sequence[EffectInstanceSpec]) -> EffectPlayback:
+        return EffectPlayback(self, specs)
+
+    def _create_instance(self, spec: EffectInstanceSpec) -> _RuntimeInstance:
+        try:
+            program, draws = self._programs[spec.resource_id]
+        except KeyError as exc:
+            raise UnsupportedEffectProgram(
+                f"effect resource {spec.resource_id} 未加载"
+            ) from exc
+        display = program.display(
+            spec.creation.animation,
+            spec.creation.display_state,
+        )
+        return _RuntimeInstance(
+            spec=spec,
+            resource=program.resource,
+            program=program,
+            draws=draws,
+            display=display,
+            hidden=spec.created_step < spec.reveal,
+        )
+
+
+class EffectPlayback:
+    """顺序播放适配器；前进 1 step 复用状态，seek 自动重建。"""
+
+    def __init__(
+        self,
+        runtime: EffectRuntime,
+        specs: Sequence[EffectInstanceSpec],
+    ) -> None:
+        self.runtime = runtime
+        self.specs = tuple(specs)
+        self._simulation = _ScheduleSimulation(runtime, self.specs)
+
+    def advance_to(self, step: int) -> list[EffectPacket]:
+        if step < self._simulation.step:
+            self._simulation = _ScheduleSimulation(self.runtime, self.specs)
+        return self._simulation.packets_at(step)
+
+    def packets_at(self, step: int) -> list[EffectPacket]:
+        return self.advance_to(step)
+
+
+class _ScheduleSimulation:
+    def __init__(
+        self,
+        runtime: EffectRuntime,
+        specs: Sequence[EffectInstanceSpec],
+    ) -> None:
+        self.runtime = runtime
+        self.specs = tuple(specs)
+        self.live: dict[int, _RuntimeInstance] = {}
+        self.streams = EffectStreams()
+        self.step = min((spec.created_step for spec in self.specs), default=0) - 1
+
+    def packets_at(self, target: int) -> list[EffectPacket]:
+        if target < self.step:
+            raise ValueError("EffectPlayback 不能直接后退，请重建 simulation")
+        packets: list[EffectPacket] = []
+        for step in range(self.step + 1, target + 1):
+            packets = self._run_step(step)
+        self.step = target
+        packets.sort(
+            key=lambda packet: (
+                _PLAYER_RANK.get(packet.resource_id, 0xFFFF),
+                packet.instance_id,
+                packet.pass_index,
+                packet.order_key,
+            )
+        )
+        self.runtime.last_step = target
+        return packets
+
+    def _run_step(self, step: int) -> list[EffectPacket]:
+        for instance_id, instance in list(self.live.items()):
+            if instance.spec.end_step <= step:
+                del self.live[instance_id]
+        for spec in self.specs:
+            if (
+                spec.created_step == step
+                and spec.end_step > step
+                and spec.creation.instance_id not in self.live
+            ):
+                self.live[spec.creation.instance_id] = self.runtime._create_instance(
+                    spec
+                )
+        packets: list[EffectPacket] = []
+        for instance in sorted(
+            self.live.values(),
+            key=lambda item: (
+                item.order,
+                item.spec.created_step,
+                item.instance_id,
+            ),
+        ):
+            self._prepare(instance, step)
+            self._build(instance)
+            self._animate(instance)
+            packets.extend(self._collect(instance))
+            self._finish(instance)
+        return packets
+
+    def _prepare(self, instance: _RuntimeInstance, step: int) -> None:
+        spec = instance.spec
+        while (
+            instance.move_cursor < len(spec.moves)
+            and spec.moves[instance.move_cursor].step <= step
+        ):
+            position = spec.moves[instance.move_cursor].position
+            instance.position = position
+            instance.move_cursor += 1
+        instance.hidden = step > spec.created_step and step < spec.reveal
+        if step == spec.reveal and spec.reveal > spec.created_step:
+            self._set_display_state(instance, 0)
+
+    def _set_display_state(
+        self,
+        instance: _RuntimeInstance,
+        requested: int,
+    ) -> None:
+        if instance.root < 0:
+            return
+        source = next(
+            (
+                node
+                for node in instance.resource.nodes
+                if node.id == instance.spec.creation.animation
+            ),
+            None,
+        )
+        if source is None:
+            return
+        selected = next(
+            (state for state in source.states if state.id == requested),
+            next(
+                (state for state in source.states if state.id == source.default_state),
+                None,
+            ),
+        )
+        if selected is None:
+            return
+        instance.display = instance.program.display(
+            instance.spec.creation.animation,
+            selected.id,
+        )
+        instance.nodes[instance.root].command_emitted = False
+
+    def _bound_matrix(self, instance: _RuntimeInstance) -> list[float]:
+        position = instance.position or instance.spec.creation.position
+        return request_matrix(
+            position,
+            instance.spec.creation.scale,
+            instance.spec.creation.mirror,
+        )
+
+    def _build(self, instance: _RuntimeInstance) -> None:
+        if instance.hidden:
+            return
+        if not instance.built:
+            instance.root = self._new_node(
+                instance,
+                instance.display.root,
+                delta=_STEP_DELTA,
+                ordinal=0,
+            )
+            instance.built = True
+        if instance.root < 0:
+            return
+        stack = [instance.root]
+        while stack:
+            slot = stack.pop()
+            node = instance.nodes[slot]
+            if node.killed:
+                continue
+            if node.pending_children:
+                self._start_children(instance, slot)
+            stack.extend(reversed(node.children))
+
+    def _start_children(
+        self,
+        instance: _RuntimeInstance,
+        slot: int,
+    ) -> None:
+        node = instance.nodes[slot]
+        commanded = (
+            node.program.offset == instance.display.root.offset
+            and node.command_emitted
+            and instance.display.child is not None
+        )
+        definitions = (
+            (instance.display.child,)
+            if commanded and instance.display.child is not None
+            else node.program.auto_children
+        )
+        deferred = False
+        for definition_index, child_offset in enumerate(definitions):
+            child = (
+                child_offset
+                if isinstance(child_offset, NodeProgram)
+                else instance.program.node(child_offset)
+            )
+            interval = child.interval
+            emissions = 1
+            if not commanded and node.schedule_started[definition_index]:
+                if node.schedule_remaining[definition_index] == 0 or interval < 0:
+                    continue
+                if node.age <= node.schedule_next_time[definition_index]:
+                    deferred = True
+                    continue
+                emissions = min(
+                    node.schedule_remaining[definition_index],
+                    max(
+                        1,
+                        math.trunc(
+                            f32(
+                                f32(
+                                    node.age - node.schedule_next_time[definition_index]
+                                )
+                                / interval
+                            )
+                        )
+                        if interval > 0
+                        else 1,
+                    ),
+                )
+                advance_effect_random(self.streams)
+            if not commanded and node.age < child.start:
+                deferred = True
+                continue
+            count = 1 if commanded else child.count
+            for creation_index in range(count * emissions):
+                ordinal = (
+                    creation_index
+                    if commanded
+                    else node.schedule_ordinal[definition_index]
+                )
+                node.children.append(
+                    self._new_node(
+                        instance,
+                        child,
+                        delta=_STEP_DELTA,
+                        ordinal=ordinal,
+                    )
+                )
+                if not commanded:
+                    node.schedule_ordinal[definition_index] += 1
+            if not commanded:
+                node.schedule_next_time[definition_index] = f32(
+                    (
+                        child.start
+                        if not node.schedule_started[definition_index]
+                        and child.start > 0
+                        else node.age
+                    )
+                    + interval
+                )
+                node.schedule_started[definition_index] = True
+                node.schedule_remaining[definition_index] -= emissions
+                if node.schedule_remaining[definition_index] > 0 and interval >= 0:
+                    deferred = True
+        node.pending_children = deferred
+
+    def _new_node(
+        self,
+        instance: _RuntimeInstance,
+        definition: NodeProgram,
+        *,
+        delta: float,
+        ordinal: int,
+    ) -> int:
+        source: EffectNode = instance.resource.nodes[definition.index]
+        node = _RuntimeNode(
+            program=definition,
+            ordinal=ordinal,
+            color=definition.color if definition.has_color else 0,
+            schedule_started=[False] * len(definition.auto_children),
+            schedule_remaining=[
+                child.emissions
+                for child in (
+                    instance.program.node(offset) for offset in definition.auto_children
+                )
+            ],
+            schedule_next_time=[0.0] * len(definition.auto_children),
+            schedule_ordinal=[0] * len(definition.auto_children),
+        )
+        if definition.animated:
+            animation = instance.program.animation(source)
+            node.animation_program = animation
+            node.state = create_animation(animation, self.streams, delta)
+            if definition.type in {100, 204}:
+                size = (
+                    36
+                    if definition.type == 100
+                    else (animation.geometry.count * 6 if animation.geometry else 0)
+                )
+                node.vertices = [0.0] * size
+        if definition.type == 6_001_008:
+            if source.settings is None:
+                raise UnsupportedEffectProgram("particle settings 缺失")
+            particle_program = read_particle_program(
+                instance.resource,
+                source.settings,
+            )
+            particle_state, self.streams.crt = create_particle_state(
+                particle_program,
+                self.streams.crt,
+                self.runtime.maximum_particles,
+            )
+            node.particle_program = particle_program
+            node.particle_state = particle_state
+        instance.nodes.append(node)
+        return len(instance.nodes) - 1
+
+    def _animate(self, instance: _RuntimeInstance) -> None:
+        if instance.root < 0 or instance.hidden:
+            return
+        root_matrix = self._bound_matrix(instance)
+        stack = [(instance.root, root_matrix, 0xFFFFFFFF)]
+        while stack:
+            slot, parent_matrix, parent_color = stack.pop()
+            node = instance.nodes[slot]
+            if node.killed:
+                continue
+            source = parent_matrix
+            if node.program.translation_only:
+                source = identity()
+                source[12:15] = parent_matrix[12:15]
+            if (
+                node.program.offset == instance.display.root.offset
+                and instance.display.child is not None
+                and not node.command_emitted
+            ):
+                node.command_emitted = True
+                node.pending_children = True
+            matrix = list(source)
+            if node.state is not None and node.animation_program is not None:
+                node.state, matrix, vertices = advance_animation(
+                    node.animation_program,
+                    node.state,
+                    delta=_STEP_DELTA,
+                    parent_matrix=source,
+                    parent_color=parent_color,
+                    camera=self.runtime.camera,
+                    instance_ordinal=node.ordinal,
+                    streams=self.streams,
+                )
+                node.matrix = matrix
+                if node.program.has_color:
+                    node.color = node.state.color
+                if vertices is not None and node.vertices is not None:
+                    node.vertices = list(vertices)
+                    node.has_vertices = True
+            else:
+                node.matrix = matrix
+            if node.particle_state is not None and node.particle_program is not None:
+                advance_particle(
+                    node.particle_program,
+                    node.particle_state,
+                    node.age,
+                    node.matrix,
+                )
+            node.updated = True
+            next_color = node.color if node.program.has_color else parent_color
+            for child in reversed(node.children):
+                stack.append((child, node.matrix, next_color))
+
+    def _collect(self, instance: _RuntimeInstance) -> list[EffectPacket]:
+        if instance.root < 0 or instance.hidden:
+            return []
+        packets: list[EffectPacket] = []
+        stack = [instance.root]
+        while stack:
+            slot = stack.pop()
+            node = instance.nodes[slot]
+            if node.killed:
+                continue
+            if node.updated and not node.program.flags & _FLAG_HIDDEN:
+                if node.vertices is not None and node.has_vertices:
+                    packets.append(self._primitive_packet(instance, node))
+                if node.particle_state is not None:
+                    packet = self._particle_packet(instance, node)
+                    if packet is not None:
+                        packets.append(packet)
+            stack.extend(reversed(node.children))
+        return packets
+
+    def _order(
+        self, instance: _RuntimeInstance, node: NodeProgram
+    ) -> tuple[int, int, int]:
+        priority = (node.priority_source << 24) >> 24
+        layer_parameter = self.runtime.layer_parameters.get(instance.resource.id)
+        if layer_parameter is None:
+            draw = (
+                instance.draws.particle(node)
+                if node.type == 6_001_008
+                else instance.draws.primitive(node)
+            )
+            layer = draw.layer
+        else:
+            layer = instance.program.published_layers(layer_parameter)[node.index]
+        return layer, priority, _order_key(layer, priority)
+
+    def _selected_ordinal(
+        self,
+        node: _RuntimeNode,
+        element_offset: int,
+    ) -> int:
+        if node.animation_program is None or node.state is None:
+            return 0
+        for motion, state in zip(
+            reversed(node.animation_program.motions),
+            reversed(node.state.motions),
+            strict=False,
+        ):
+            if motion.type == 700 and motion.data["element_offset"] == element_offset:
+                return state.selection
+        return 0
+
+    def _primitive_packet(
+        self,
+        instance: _RuntimeInstance,
+        node: _RuntimeNode,
+    ) -> PrimitivePacket:
+        draw = instance.draws.primitive(node.program)
+        bindings: list[TextureBinding] = []
+        texture_offsets = [0.0] * 6
+        for unit, element_offset in enumerate(draw.element_offsets):
+            slot = draw.slots[unit]
+            ordinal = self._selected_ordinal(node, element_offset)
+            if not 0 <= ordinal < len(slot):
+                raise UnsupportedEffectProgram(
+                    f"texture {element_offset} reference {ordinal} 越界"
+                )
+            bindings.append(slot[ordinal])
+            if (
+                node.animation_program is not None
+                and node.state is not None
+                and node.state.texture_offsets is not None
+            ):
+                elements = node.animation_program.elements_300
+                if element_offset in elements:
+                    index = elements.index(element_offset)
+                    texture_offsets[unit * 2] = node.state.texture_offsets[index * 2]
+                    texture_offsets[unit * 2 + 1] = node.state.texture_offsets[
+                        index * 2 + 1
+                    ]
+        secondary_uv = [0.0] * 12
+        if draw.layout == 5:
+            if (
+                node.animation_program is None
+                or node.state is None
+                or node.state.texture_uvs is None
+            ):
+                raise UnsupportedEffectProgram("第二纹理 UV rectangle 缺失")
+            elements = node.animation_program.elements_300
+            if draw.element_offsets[1] not in elements:
+                raise UnsupportedEffectProgram("第二纹理 element 缺失")
+            index = elements.index(draw.element_offsets[1])
+            rect = node.state.texture_uvs[index * 4 : index * 4 + 4]
+            secondary_uv[:] = [
+                rect[0],
+                rect[1],
+                rect[0],
+                rect[3],
+                rect[2],
+                rect[1],
+                rect[2],
+                rect[1],
+                rect[0],
+                rect[3],
+                rect[2],
+                rect[3],
+            ]
+        layer, priority, order = self._order(instance, node.program)
+        if node.vertices is None:
+            raise UnsupportedEffectProgram("primitive vertices 缺失")
+        return PrimitivePacket(
+            resource_id=instance.resource.id,
+            instance_id=instance.instance_id,
+            node=node.program,
+            draw=draw,
+            world_matrix=_transpose(node.matrix),
+            vertices=tuple(node.vertices),
+            texture_offsets=tuple(texture_offsets),
+            secondary_uv=tuple(secondary_uv),
+            bindings=tuple(bindings),
+            layer=layer,
+            priority=priority,
+            order_key=order,
+            pass_index=_pass(
+                draw.material.feature_word96,
+                draw.material.feature_word100,
+                order,
+            ),
+        )
+
+    def _particle_packet(
+        self,
+        instance: _RuntimeInstance,
+        node: _RuntimeNode,
+    ) -> ParticlePacket | None:
+        if node.particle_program is None or node.particle_state is None:
+            return None
+        draw = instance.draws.particle(node.program)
+        start, count, ring, shader_time = particle_draw_range(
+            node.particle_program,
+            node.particle_state.time,
+            self.runtime.maximum_particles,
+        )
+        if count == 0:
+            return None
+        layer, priority, order = self._order(instance, node.program)
+        parameters = particle_frame_parameters(
+            node.particle_program,
+            node.particle_state,
+            shader_time,
+            node.color,
+        )
+        return ParticlePacket(
+            resource_id=instance.resource.id,
+            instance_id=instance.instance_id,
+            node=node.program,
+            draw=draw,
+            world_matrix=_transpose(node.particle_state.matrix),
+            parameters=tuple(parameters),
+            births=(
+                tuple(node.particle_state.births)
+                if node.particle_state.births is not None
+                else None
+            ),
+            start=start,
+            count=count,
+            ring_index=ring,
+            layer=layer,
+            priority=priority,
+            order_key=order,
+            pass_index=_particle_pass(draw.feature_word144, order),
+        )
+
+    def _finish(self, instance: _RuntimeInstance) -> None:
+        if instance.root < 0:
+            return
+        if not instance.hidden:
+            stack = [instance.root]
+            while stack:
+                slot = stack.pop()
+                node = instance.nodes[slot]
+                if node.killed:
+                    continue
+                node.age = f32(node.age + _STEP_DELTA)
+                if node.program.life >= 0 and node.age >= node.program.life:
+                    node.killed = True
+                stack.extend(node.children)
+        if instance.nodes[instance.root].killed:
+            instance.root = -1
+            return
+
+        def prune(slot: int) -> None:
+            node = instance.nodes[slot]
+            node.children = [
+                child for child in node.children if not instance.nodes[child].killed
+            ]
+            for child in node.children:
+                prune(child)
+
+        prune(instance.root)
+
+
+def _transpose(matrix: Sequence[float]) -> tuple[float, ...]:
+    return tuple(matrix[column * 4 + row] for row in range(4) for column in range(4))
+
+
+def _order_key(layer: int, priority: int) -> int:
+    return (
+        (0x8000 if layer != 0 else 0) | ((layer & 0x7F) << 8) | ((priority + 128) & 255)
+    )
+
+
+def _pass(feature96: int, feature100: int, key: int) -> int:
+    kind = 2 if feature96 & 0x20 else 1 if feature96 & 0x40 else 0
+    if feature96 & 0x80:
+        kind = 3
+    if feature96 & 0x2000:
+        kind = 4
+    user = (feature100 >> 25) & 15
+    if user == 0:
+        if kind < 3:
+            return (8, 12, 16)[kind]
+        if kind == 3:
+            return 4 if key < 0x8000 else 24
+    raise UnsupportedEffectProgram(f"primitive pass flags={feature96} user={user}")
+
+
+def _particle_pass(feature144: int, key: int) -> int:
+    kind = 2 if feature144 & 0x20 else 1 if feature144 & 0x40 else 0
+    if feature144 & 0x80:
+        kind = 3
+    if feature144 & 0x2000:
+        kind = 4
+    if kind < 3:
+        return (8, 12, 16)[kind]
+    if kind == 3:
+        return 4 if key < 0x8000 else 24
+    raise UnsupportedEffectProgram(f"particle pass {feature144}")
+
+
+__all__ = [
+    "PLAYER_ORDER",
+    "EffectCreation",
+    "EffectInstanceSpec",
+    "EffectMove",
+    "EffectPacket",
+    "EffectPlayback",
+    "EffectRuntime",
+    "ParticlePacket",
+    "PrimitivePacket",
+]
