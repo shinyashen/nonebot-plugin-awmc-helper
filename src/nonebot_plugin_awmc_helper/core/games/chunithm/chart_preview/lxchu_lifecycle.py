@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from math import ceil
 from bisect import bisect_right
 from dataclasses import dataclass
 
@@ -26,6 +27,7 @@ DEFAULT_PLAY_TIMING_ROW = 20
 DEFAULT_JUDGE_TIMING_ROW = 20
 DEFAULT_MUSIC_GAIN = 0.8
 DEFAULT_SFX_GAIN = 0.6
+DEFAULT_JUDGE_LEAD_MS = -1000.0 / STEPS_PER_SECOND
 
 # 6.4 流速下，未来音符从 depth=-550 进入窗口约需 50.5 个 60Hz frame。
 _DEFAULT_APPROACH_MS = 50.5 / 60 * 1000
@@ -52,6 +54,7 @@ class LxchuRenderSettings:
     music_gain: float = DEFAULT_MUSIC_GAIN
     sfx_gain: float = DEFAULT_SFX_GAIN
     approach_ms: float = _DEFAULT_APPROACH_MS
+    judge_lead_ms: float = DEFAULT_JUDGE_LEAD_MS
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,16 +244,25 @@ class LxchuLifecycle:
             for index, segment in enumerate(attachment.segments)
         ]
 
-    @staticmethod
+    def _judgment_step(self, time_ms: float, component: LxchuJudgeComponent) -> int:
+        lead_ms = (
+            0.0
+            if component is not LxchuJudgeComponent.NOTE
+            else self.settings.judge_lead_ms
+        )
+        return max(0, ceil((time_ms + lead_ms) * STEPS_PER_SECOND / 1000.0))
+
     def _judgment(
+        self,
         time_ms: float,
         note_index: int,
         component: LxchuJudgeComponent,
         phase: int,
     ) -> LxchuJudgment:
+        step = self._judgment_step(time_ms, component)
         return LxchuJudgment(
-            step=step_for_ms(time_ms),
-            time_ms=time_ms,
+            step=step,
+            time_ms=ms_for_step(step),
             note_index=note_index,
             component=component,
             phase=phase,
@@ -346,6 +358,7 @@ class LxchuLifecycle:
 
 
 __all__ = [
+    "DEFAULT_JUDGE_LEAD_MS",
     "DEFAULT_JUDGE_TIMING_ROW",
     "DEFAULT_MUSIC_GAIN",
     "DEFAULT_PLAY_TIMING_ROW",
