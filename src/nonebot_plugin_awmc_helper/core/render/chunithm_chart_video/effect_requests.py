@@ -14,7 +14,7 @@ from collections.abc import Mapping, Iterable
 
 from .effects_math import f32
 from .note_runtime import lane_position
-from .effects_schedule import EffectRequest
+from .effects_schedule import EffectRequest, chart_steps
 from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuAir,
     LxchuNote,
@@ -84,6 +84,7 @@ BURST_RESOURCES: dict[int, tuple[int, ...]] = {
 }
 REACTION_RESOURCES: dict[int, int] = {
     0: 24,
+    1: 24,
     2: 24,
     3: 24,
     4: 24,
@@ -206,6 +207,7 @@ class EffectRequestPlan:
     possible_resources: tuple[int, ...]
     unsupported: tuple[str, ...]
     chara_resources: Mapping[int, int]
+    steps: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +215,7 @@ class _EffectItem:
     """上游 ``sweep/effects.ts::Item`` 的 spawn 或 judgment 行。"""
 
     step: int
+    phase: int
     order: int
     sequence: int
     note: LxchuNote
@@ -234,7 +237,10 @@ class _Collector:
         self.chara_gate = _CharaGate.create()
         self.toggle = 0
         self.chara_resources: dict[int, int] = {}
+        self._slide_tick_lanes: dict[int, tuple[float, ...]] = {}
+        self._slide_tick_cursor: dict[int, int] = {}
         self._sequence = 0
+        self._phase = 0
 
     def _push(
         self,
@@ -260,9 +266,7 @@ class _Collector:
         self.requests.append(
             EffectRequest(
                 step=step,
-                # 上游 ``collectRequests`` 的所有 effect item 都位于 PHASE.tick；
-                # judgment phase 只决定生成哪种 effect，不参与请求排序。
-                phase=0,
+                phase=self._phase,
                 order=order,
                 sequence=self._sequence,
                 group=group,
@@ -422,6 +426,60 @@ class _Collector:
             now=now,
         )
 
+    def _slide_tick_lane_series(self, note: LxchuNote) -> tuple[float, ...]:
+        """复刻 ``c2s/score/postProcess.ts::slideTicks`` 写入的 tick lane。
+
+        结果 TAP 的 x 不是按秒重采样 band 路径，而是按 canonical tick 的整数
+        插值写入的 ``tick[0x18]``；两者在控制 tick 和变速边界会不同。
+        """
+
+        def centre(lane: int, width: int) -> float:
+            return float(f32(f32(f32(lane) + f32(f32(width) * f32(0.5)))))
+
+        result: list[float] = []
+        previous_tick = note.start_tick
+        current_tick = note.start_tick
+        previous_lane = note.lane
+        previous_width = note.width
+        for index, segment in enumerate(note.segments):
+            interval = self.lifecycle._judge_interval_at(  # pyright: ignore[reportPrivateUsage]
+                previous_tick
+            )
+            if index == 0:
+                current_tick = previous_tick + interval
+            elif note.segments[index - 1].shown:
+                result.append(centre(previous_lane, previous_width))
+                current_tick = previous_tick + interval
+            first_centre = centre(previous_lane, previous_width)
+            second_centre = centre(segment.lane, segment.width)
+            span = segment.end_tick - previous_tick
+            inverse = float(f32(f32(1.0) / f32(float(span))))
+            while current_tick < segment.end_tick:
+                a = float(f32(f32(f32(segment.end_tick - current_tick)) * first_centre))
+                b = float(f32(f32(f32(current_tick - previous_tick)) * second_centre))
+                result.append(float(f32(f32(f32(b + a)) * inverse)))
+                current_tick += self.lifecycle._judge_interval_at(  # pyright: ignore[reportPrivateUsage]
+                    current_tick
+                )
+            previous_tick = segment.end_tick
+            previous_lane = segment.lane
+            previous_width = segment.width
+        result.append(centre(previous_lane, previous_width))
+        if note.attachments:
+            result.pop()
+        return tuple(result)
+
+    def _slide_tick_lane(self, note: LxchuNote, order: int) -> float:
+        lanes = self._slide_tick_lanes.get(order)
+        if lanes is None:
+            lanes = self._slide_tick_lane_series(note)
+            self._slide_tick_lanes[order] = lanes
+        cursor = self._slide_tick_cursor.get(order, 0)
+        if cursor >= len(lanes):
+            raise ValueError(f"SLIDE {order} 的 tick lane 数量不足")
+        self._slide_tick_cursor[order] = cursor + 1
+        return lanes[cursor]
+
     def _segment_path(
         self,
         *,
@@ -507,6 +565,7 @@ class _Collector:
                 items.append(
                     _EffectItem(
                         step=timed.spawn_step,
+                        phase=2,
                         order=index,
                         sequence=0,
                         note=note,
@@ -518,6 +577,9 @@ class _Collector:
                 items.append(
                     _EffectItem(
                         step=judgment.step,
+                        # 判定 emission 统一属于 PHASE.tick；生命周期 phase 只决定
+                        # 选择哪种结果，不作为 effect request 的排序 phase。
+                        phase=0,
                         order=index,
                         sequence=sequence,
                         note=timed.note,
@@ -525,10 +587,17 @@ class _Collector:
                     )
                 )
 
-        # 上游所有 effect item 的 phase 都是 PHASE.tick(0)，再按 note order 和 run
-        # sequence 排序。list.sort 的稳定性同时保留 spawn 先于同一位置 judgment 的顺序。
-        items.sort(key=lambda item: (item.step, item.order, item.sequence))
+        # 上游 effects.ts::collectRequests 的精确顺序：step、phase、order、sequence。
+        items.sort(
+            key=lambda item: (
+                item.step,
+                item.phase,
+                item.order,
+                item.sequence,
+            )
+        )
         for item in items:
+            self._phase = item.phase
             if item.judgment is None:
                 self._write_spawn(item.note, item.step, item.order)
             else:
@@ -543,6 +612,7 @@ class _Collector:
             possible_resources=tuple(sorted(possible_resources)),
             unsupported=tuple(sorted(self.unsupported)),
             chara_resources=dict(self.chara_resources),
+            steps=self.steps,
         )
 
     def _write_spawn(self, note: LxchuNote, step: int, order: int) -> None:
@@ -639,12 +709,14 @@ class _Collector:
         elif kind is LxchuObjectKind.FLICK:
             side = 0 if self.toggle & 0xFF else 1
             self.toggle = side
+            result_kind = 14 + side
             self._result(
                 step=judgment.step,
                 order=order,
-                kind=14 + side,
+                kind=result_kind,
                 lane=note.lane,
                 width=note.width,
+                mirror=result_kind == 15,
             )
         elif kind is LxchuObjectKind.MINE:
             self._result(
@@ -684,14 +756,15 @@ class _Collector:
                         step=judgment.step,
                         order=order,
                     )
-            elif not judgment.control:
+            else:
+                lane = self._slide_tick_lane(note, order)
                 self._result(
                     step=judgment.step,
                     order=order,
                     kind=4,
-                    lane=note.lane,
+                    lane=min(15, math.floor(lane)),
                     width=note.width,
-                    x=self._slide_path(note, judgment.step * 0.5),
+                    x=effect_lane(lane),
                 )
         elif kind is LxchuObjectKind.CRUSH:
             sample = self._crush_sample(note, judgment)
@@ -829,11 +902,11 @@ def build_effect_requests(
     """为整首谱面生成 effect 请求；传入 seconds 时只覆盖到该时点。"""
     if seconds is None:
         end_ms = max((item.end_ms for item in lifecycle.timed), default=0.0)
-        steps = math.ceil(end_ms * STEP_HZ / 1000.0) + STEP_HZ
+        steps = chart_steps(end_ms)
     else:
         if not math.isfinite(seconds) or seconds < 0:
             raise ValueError("seconds 必须是非负有限数")
-        steps = max(1, math.ceil(seconds * STEP_HZ))
+        steps = chart_steps(seconds * 1000.0)
     return _Collector(score, lifecycle, steps).collect()
 
 

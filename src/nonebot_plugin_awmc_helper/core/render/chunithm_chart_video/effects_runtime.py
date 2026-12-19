@@ -91,8 +91,67 @@ PLAYER_ORDER = (
     63,
 )
 _PLAYER_RANK = {resource_id: rank for rank, resource_id in enumerate(PLAYER_ORDER)}
+# 上游 effects/players.ts::LAYERS。resource 的 layerParameter 决定
+# publishedLayers 从哪一层开始向子树继承，不能退化成 node 的静态 layer。
+EFFECT_PLAYER_LAYERS = {
+    14: 0,
+    15: 0,
+    16: 0,
+    17: 0,
+    18: 0,
+    19: 0,
+    20: 0,
+    21: 0,
+    51: 0,
+    43: 12,
+    2: 30,
+    3: 30,
+    4: 30,
+    5: 30,
+    6: 30,
+    7: 30,
+    8: 30,
+    45: 30,
+    48: 30,
+    60: 30,
+    23: 33,
+    24: 33,
+    25: 33,
+    26: 33,
+    27: 33,
+    28: 33,
+    29: 33,
+    30: 33,
+    31: 33,
+    32: 33,
+    33: 33,
+    34: 33,
+    35: 33,
+    36: 33,
+    37: 33,
+    38: 33,
+    39: 33,
+    40: 33,
+    41: 33,
+    42: 33,
+    62: 33,
+    63: 33,
+    22: 34,
+    44: 34,
+    50: 34,
+}
 _FLAG_HIDDEN = 8
 _STEP_DELTA = 0.5
+
+
+def effect_player_layer(resource_id: int) -> int:
+    """上游 ``effects/players.ts::effectPlayerLayer``。"""
+    try:
+        return EFFECT_PLAYER_LAYERS[resource_id]
+    except KeyError as exc:
+        raise UnsupportedEffectProgram(
+            f"effect resource {resource_id} 没有 player layer"
+        ) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +199,9 @@ class PrimitivePacket:
     """列优先转置后的 world matrix，和上游 packet 字段一致。"""
     world_matrix: tuple[float, ...]
     sort_position: tuple[float, float, float]
-    vertices: tuple[float, ...]
+    # 每顶点第 4 个值是上游 Float32Array 视图中的 packed RGBA word。Python
+    # float 会规范化 NaN payload，因此该位置必须保留原始 u32。
+    vertices: tuple[float | int, ...]
     texture_offsets: tuple[float, ...]
     secondary_uv: tuple[float, ...]
     bindings: tuple[TextureBinding, ...]
@@ -197,7 +258,7 @@ class _RuntimeNode:
     schedule_next_time: list[float] = field(default_factory=list)
     schedule_ordinal: list[int] = field(default_factory=list)
     matrix: list[float] = field(default_factory=identity)
-    vertices: list[float] | None = None
+    vertices: list[float | int] | None = None
     color: int = 0
 
 
@@ -878,6 +939,7 @@ def _particle_pass(feature144: int, key: int) -> int:
 
 
 __all__ = [
+    "EFFECT_PLAYER_LAYERS",
     "PLAYER_ORDER",
     "EffectCreation",
     "EffectInstanceSpec",
@@ -887,4 +949,5 @@ __all__ = [
     "EffectRuntime",
     "ParticlePacket",
     "PrimitivePacket",
+    "effect_player_layer",
 ]

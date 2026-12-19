@@ -143,6 +143,48 @@ def test_effect_scene_step_for_seconds_matches_upstream_boundaries():
     assert math.isclose(step_for_seconds(20.0 + 0.5 / 120), 2400)
 
 
+def test_scene_requests_and_sweep_share_upstream_chart_steps():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuLifecycle,
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effect_scene import (  # noqa: E501
+        build_effect_scene_plan,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effect_requests import (  # noqa: E501
+        build_effect_requests,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_schedule import (  # noqa: E501
+        chart_steps,
+    )
+
+    score = parse_lxchu_score(
+        parse_lxchu(
+            """
+&format=lxchu/1
+&title=TEST
+&artist=TEST
+&lv_3=1
+&chart_3=
+bpm 0 120
+tap 384 0-3
+""".lstrip(),
+            ChuDifficulty.MASTER,
+        )
+    )
+    lifecycle = LxchuLifecycle(score)
+    scene_plan = build_effect_scene_plan(lifecycle.score, lifecycle)
+    end_ms = max(item.end_ms for item in lifecycle.timed)
+    assert scene_plan.steps == chart_steps(end_ms)
+    assert scene_plan.requests.steps == scene_plan.steps
+
+    cutoff = end_ms / 1000.0
+    requests = build_effect_requests(lifecycle.score, lifecycle, seconds=cutoff)
+    assert requests.steps == chart_steps(cutoff * 1000.0)
+
+
 def test_effect_scene_rejects_an_unloaded_possible_resource():
     from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (

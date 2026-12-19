@@ -26,7 +26,7 @@ def _f32(value: float) -> float:
     return float(np.float32(value))
 
 
-_COLOR = tuple(_f32(byte * _f32(1.0 / 255.0)) for byte in range(256))
+EFFECT_COLOR = tuple(_f32(byte * _f32(1.0 / 255.0)) for byte in range(256))
 
 
 def _mix(start: float, end: float, fraction: float) -> float:
@@ -62,16 +62,18 @@ def _decode_primitive_attributes(
         color_at = at + (6 if draw.layout == 10 else 3)
         if normals is not None:
             normals.extend(packet.vertices[at + 3 : at + 6])
-        word = struct.unpack(
-            "<I",
-            struct.pack("<f", packet.vertices[color_at]),
-        )[0]
+        packed = packet.vertices[color_at]
+        word = (
+            packed
+            if isinstance(packed, int)
+            else struct.unpack("<I", struct.pack("<f", packed))[0]
+        )
         colors.extend(
             (
-                _COLOR[(word >> 16) & 255],
-                _COLOR[(word >> 8) & 255],
-                _COLOR[word & 255],
-                _COLOR[word >> 24],
+                EFFECT_COLOR[(word >> 16) & 255],
+                EFFECT_COLOR[(word >> 8) & 255],
+                EFFECT_COLOR[word & 255],
+                EFFECT_COLOR[word >> 24],
             )
         )
     return tuple(positions), tuple(colors), None if normals is None else tuple(normals)
@@ -329,6 +331,7 @@ def _context_offsets(context: bytes) -> tuple[float, ...]:
 
 
 __all__ = [
+    "EFFECT_COLOR",
     "PARTICLE_INTERPOLATION_INDICES",
     "EffectInterpolation",
 ]

@@ -1,0 +1,35 @@
+{
+  "source": {
+    "phase": "chart/sweep/effects.ts::PHASE/collectRequests",
+    "steps": "chart/lifecycle/nativeChart.ts::chartSteps",
+    "color": "effects/publish.ts::COLOR"
+  },
+  "sameStepPhaseOrder": [
+    {
+      "step": 24,
+      "phase": 0,
+      "order": 1,
+      "sequence": 0,
+      "resource": 18
+    },
+    {
+      "step": 24,
+      "phase": 2,
+      "order": 0,
+      "sequence": 0,
+      "resource": 14
+    }
+  ],
+  "admissionEviction": {
+    "group": 7,
+    "capacity": 4,
+    "acceptedResources": [14, 15, 16, 17, 18],
+    "evictedInstance": 1,
+    "evictedStep": 24
+  },
+  "chartSteps": {
+    "0": 240,
+    "4.166666666666667": 241,
+    "12.5": 242
+  }
+}

@@ -9,7 +9,6 @@ CP1 只实现 2862/当前 release 实际出现的 motion type：
 from __future__ import annotations
 
 import math
-import struct
 from dataclasses import dataclass
 
 from .effects_math import (
@@ -246,6 +245,8 @@ def create_animation(
             state.previous = (
                 keys[-1 if keys[0].duration >= EPSILON else 0].color if keys else 0
             )
+            if bool(data.get("has_oscillation")):
+                state.phase_time = delta
             keyed = data.get("keyed", False)
             if keyed:
                 if not keys:
@@ -391,8 +392,7 @@ def _primitive_center(
     )
     values = [f32(f32(f32(next31(streams) * 2) * RANDOM_SCALE) - 1) for _ in range(3)]
     squared = f32(
-        f32(values[0] * values[0])
-        + f32(values[1] * values[1])
+        f32(f32(values[0] * values[0]) + f32(values[1] * values[1]))
         + f32(values[2] * values[2])
     )
     if abs(squared) >= EPSILON and abs(f32(squared - 1)) >= EPSILON:
@@ -945,8 +945,10 @@ def advance_animation(
                     normalized.append(math.trunc(f32(value * DEGREES_TO_ANGLE_CODE)))
                 codes = (normalized[0], normalized[1], normalized[2])
                 rotate_codes(local, codes)
-                _scale(local, *rows[base + 6 : base + 9])
-                motion_state.instance_matrix = local
+                scale_matrix = _identity()
+                for axis in range(3):
+                    scale_matrix[axis * 5] = rows[base + 6 + axis]
+                motion_state.instance_matrix = multiply_affine(local, scale_matrix)
             if motion_state.instance_matrix is None:
                 raise UnsupportedEffectProgram("instance matrix 缺失")
             matrix = multiply_affine(matrix, motion_state.instance_matrix)
@@ -1054,7 +1056,7 @@ def advance_animation(
             _advance_material(motion, motion_state, state, delta, parent_color, streams)
         else:
             raise UnsupportedEffectProgram(f"motion {motion.type}")
-    vertices: tuple[float, ...] | None = None
+    vertices: tuple[float | int, ...] | None = None
     if program.node.type == 204 and program.geometry is not None:
         values: list[float] = []
         for index in range(program.geometry.count):
@@ -1078,7 +1080,7 @@ def advance_animation(
                     program.geometry.values[base + 2],
                     program.geometry.values[base + 3],
                     program.geometry.values[base + 4],
-                    struct.unpack("<f", struct.pack("<I", words_color))[0],
+                    words_color,
                     f32(program.geometry.values[base] + (uv[0] if has_uv else 0)),
                     f32(program.geometry.values[base + 1] + (uv[1] if has_uv else 0)),
                 )
@@ -1090,7 +1092,6 @@ def advance_animation(
             | ((state.color & 0xFF) << 16)
             | ((state.color >> 16) & 0xFF)
         ) & 0xFFFFFFFF
-        color_float = struct.unpack("<f", struct.pack("<I", packed))[0]
         positions = state.positions
         if positions is None:
             raise UnsupportedEffectProgram("primitive positions 缺失")
@@ -1101,7 +1102,7 @@ def advance_animation(
                     positions[index * 3],
                     positions[index * 3 + 1],
                     positions[index * 3 + 2],
-                    color_float,
+                    packed,
                     uv[0] if corner[2] == 0 else uv[2],
                     uv[1] if corner[3] == 1 else uv[3],
                 )

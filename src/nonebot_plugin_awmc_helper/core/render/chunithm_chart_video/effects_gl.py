@@ -42,6 +42,7 @@ from .field_camera import FieldCameraFrame
 from .effects_decoder import EffectFormatError
 from .effects_program import UnsupportedEffectProgram
 from .effects_runtime import EffectPacket, ParticlePacket, PrimitivePacket
+from .effect_interpolation import EFFECT_COLOR
 
 if TYPE_CHECKING:
     from .resources import EffectBundleSet
@@ -387,15 +388,17 @@ def _primitive_vertices(
         if packet.interpolated_positions is None:
             positions[index] = packet.vertices[at : at + 3]
         if packet.interpolated_colors is None:
-            word = struct.unpack(
-                "<I",
-                struct.pack("<f", packet.vertices[at + 3]),
-            )[0]
+            packed = packet.vertices[at + 3]
+            word = (
+                packed
+                if isinstance(packed, int)
+                else struct.unpack("<I", struct.pack("<f", packed))[0]
+            )
             colors[index] = (
-                ((word >> 16) & 255) / 255.0,
-                ((word >> 8) & 255) / 255.0,
-                (word & 255) / 255.0,
-                (word >> 24) / 255.0,
+                EFFECT_COLOR[(word >> 16) & 255],
+                EFFECT_COLOR[(word >> 8) & 255],
+                EFFECT_COLOR[word & 255],
+                EFFECT_COLOR[word >> 24],
             )
         uvs[index] = packet.vertices[at + 4 : at + 6]
     secondary = None

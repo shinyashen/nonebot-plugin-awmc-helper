@@ -12,16 +12,22 @@ from typing import Protocol
 from dataclasses import dataclass
 from collections.abc import Mapping, Sequence
 
+from .field_camera import FIELD_CAMERA_UP, FIELD_CAMERA_EYE
 from .effect_requests import EffectRequestPlan, build_effect_requests
 from .effects_decoder import EffectResource
-from .effects_runtime import EffectPacket, EffectRuntime, EffectPlayback
-from .effects_schedule import EffectSchedule, effect_sweep
+from .effects_runtime import (
+    EffectPacket,
+    EffectRuntime,
+    EffectPlayback,
+    effect_player_layer,
+)
+from .effects_schedule import EffectSchedule, chart_steps, effect_sweep
+from .effects_animation import EffectCamera
 from .effect_interpolation import EffectInterpolation
 from ...games.chunithm.chart_preview.lxchu_events import LxchuScore
 from ...games.chunithm.chart_preview.lxchu_lifecycle import LxchuLifecycle
 
 STEPS_PER_SECOND = 120
-TAIL_STEPS = STEPS_PER_SECOND * 2
 
 
 def step_for_seconds(seconds: float) -> int:
@@ -57,8 +63,10 @@ def build_effect_scene_plan(
 ) -> EffectScenePlan:
     """生成整曲 effect 请求与 admission 结果。"""
     end_ms = max((item.end_ms for item in lifecycle.timed), default=0.0)
-    steps = max(1, math.ceil(end_ms * STEPS_PER_SECOND / 1000.0) + TAIL_STEPS)
+    steps = chart_steps(end_ms)
     requests = build_effect_requests(score, lifecycle)
+    if requests.steps != steps:
+        raise RuntimeError("effect request 与 scene horizon 不一致")
     schedule = effect_sweep(requests.requests, steps)
     return EffectScenePlan(requests=requests, schedule=schedule, steps=steps)
 
@@ -70,6 +78,8 @@ class EffectScene:
         self,
         plan: EffectScenePlan,
         resources: Mapping[int, EffectResource],
+        *,
+        camera: EffectCamera | None = None,
     ) -> None:
         if plan.requests.unsupported:
             raise ValueError(
@@ -81,7 +91,18 @@ class EffectScene:
         if missing:
             raise ValueError("effect 资源未全部加载：" + ", ".join(map(str, missing)))
         self.plan = plan
-        self.runtime = EffectRuntime(resources)
+        # 上游 EffectHost 把 scene.readEffectCamera() 交给 scheduler。CP1 只接受
+        # 已验证的固定 play camera；不能退回 EffectRuntime 的通用占位相机，否则
+        # billboard/camera-facing 的 world matrix 会与落雪不同。
+        self.runtime = EffectRuntime(
+            resources,
+            camera=camera
+            or EffectCamera(position=FIELD_CAMERA_EYE, up=FIELD_CAMERA_UP),
+            layer_parameters={
+                resource_id: effect_player_layer(resource_id)
+                for resource_id in resources
+            },
+        )
         self.playback = self.runtime.playback(plan.schedule.specs)
         self._last_step = -1
         self._last_packets: tuple[EffectPacket, ...] = ()
@@ -144,5 +165,6 @@ __all__ = [
     "EffectScene",
     "EffectScenePlan",
     "build_effect_scene_plan",
+    "effect_player_layer",
     "step_for_seconds",
 ]

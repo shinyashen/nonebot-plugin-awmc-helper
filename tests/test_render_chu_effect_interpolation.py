@@ -110,7 +110,11 @@ def _particle_packet(
 
 
 def test_effect_interpolation_matches_typescript_golden():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_gl import (
+        _primitive_vertices,
+    )
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effect_interpolation import (  # noqa: E501
+        EFFECT_COLOR,
         EffectInterpolation,
     )
 
@@ -174,3 +178,31 @@ def test_effect_interpolation_matches_typescript_golden():
 
     assert removed_next is current_only
     assert removed_next.births == ("retained-births",)
+
+    for byte, expected in fixture["colorBits"].items():
+        assert (
+            struct.unpack("<I", struct.pack("<f", EFFECT_COLOR[int(byte)]))[0]
+            == expected
+        )
+
+    word = (3 << 16) | (64 << 8) | 128 | (255 << 24)
+    unlit = replace(
+        current_primitive,
+        draw=SimpleNamespace(
+            layout=4,
+            vertex_count=1,
+            material=current_primitive.draw.material,
+        ),
+        vertices=(0.0, 0.0, 0.0, _float_word(word), 0.0, 0.0),
+        interpolated_positions=None,
+        interpolated_colors=None,
+    )
+    _positions, colors, _uvs, _secondary = _primitive_vertices(unlit)
+    assert tuple(
+        struct.unpack("<I", struct.pack("<f", value))[0] for value in colors[0]
+    ) == (
+        fixture["colorBits"]["3"],
+        fixture["colorBits"]["64"],
+        fixture["colorBits"]["128"],
+        fixture["colorBits"]["255"],
+    )

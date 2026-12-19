@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .effects_math import f32
@@ -16,6 +17,7 @@ from .effects_runtime import (
 )
 
 STEP_HZ = 120
+TAIL_SECONDS = 2.0
 GROUP_CAPACITY: tuple[int, ...] = (24, 24, 24, 32, 16, 16, 16, 4, 48, 4)
 GROUP_INTERVAL_FRAMES: tuple[int, ...] = (0, 0, 0, 0, 0, 0, 0, 5, 0, 5)
 _INTERVAL_MS = tuple(
@@ -37,6 +39,14 @@ EFFECT_LIFE_FRAMES: dict[int, float] = {
     48: 25.0,
     60: 45.0,
 }
+
+
+def chart_steps(end_ms: float) -> int:
+    """上游 ``nativeChart.ts::chartSteps`` 的 120 Hz 总步数。"""
+    if not math.isfinite(end_ms) or end_ms < 0:
+        raise ValueError("effect chart end_ms 必须是非负有限数")
+    # JavaScript Math.round 对 .5 向正无穷，Python round 是 banker's rounding。
+    return math.floor((end_ms / 1000.0 + TAIL_SECONDS) * STEP_HZ + 0.5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,7 +219,9 @@ __all__ = [
     "GROUP_CAPACITY",
     "GROUP_INTERVAL_FRAMES",
     "STEP_HZ",
+    "TAIL_SECONDS",
     "EffectRequest",
     "EffectSchedule",
+    "chart_steps",
     "effect_sweep",
 ]

@@ -153,10 +153,41 @@ hold 384..1344 4-7
     }
     assert tick_burst_steps <= hud_steps
     assert any(item.phase == 1 for item in lifecycle.hud_judgments)
-    assert all(request.phase == 0 for request in plan.requests)
+    assert all(request.phase in {0, 2} for request in plan.requests)
 
 
-def test_slide_control_row_does_not_emit_result_effect():
+def test_slide_spawn_request_uses_spawn_phase():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effect_requests import (  # noqa: E501
+        EFFECT_GROUP,
+        build_effect_requests,
+    )
+
+    score = _score(
+        """
+&format=lxchu/1
+&title=TEST
+&artist=TEST
+&lv_3=1
+&chart_3=
+bpm 0 120
+slide 384 0-3 -> 576 4-7
+""".lstrip()
+    )
+    plan = build_effect_requests(score, _lifecycle(score))
+    spawn = next(
+        request
+        for request in plan.requests
+        if request.group == EFFECT_GROUP["slide_keep"]
+    )
+    assert spawn.phase == 2
+    assert all(
+        request.phase == 0
+        for request in plan.requests
+        if request.group != EFFECT_GROUP["slide_keep"]
+    )
+
+
+def test_slide_control_row_emits_result_effect_at_its_canonical_lane():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effect_requests import (  # noqa: E501
         EFFECT_GROUP,
         build_effect_requests,
@@ -190,14 +221,17 @@ slide 1536 0-3 -> 1728 4-7 -> 1920 8-11
         and request.resource_id == 25
         for request in plan.requests
     )
+    assert all(
+        any(
+            request.step == step
+            and request.group == EFFECT_GROUP["text"]
+            and request.resource_id == 25
+            for request in plan.requests
+        )
+        for step in control_steps
+    )
     assert not any(
-        request.step in control_steps
-        and request.group
-        in {
-            EFFECT_GROUP["text"],
-            EFFECT_GROUP["burst"],
-            EFFECT_GROUP["reaction"],
-        }
+        request.step in control_steps and request.group == EFFECT_GROUP["reaction"]
         for request in plan.requests
     )
 
