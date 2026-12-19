@@ -56,3 +56,18 @@ def test_mix_audio_bytes_duration_and_peak_clamping():
         data = np.frombuffer(result.readframes(result.getnframes()), dtype="<i2")
     assert data.size == 2400
     assert np.max(np.abs(data.astype(np.int32))) <= 32767
+
+
+def test_music_padding_keeps_samples_after_two_seconds():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.service import (
+        _pad_wav,
+    )
+
+    source = _wav(np.ones(480, dtype=np.float32) * 0.25)
+    padded = _pad_wav(source, 2000)
+    with wave.open(io.BytesIO(padded), "rb") as result:
+        data = np.frombuffer(result.readframes(result.getnframes()), dtype="<i2")
+        assert result.getframerate() == 48000
+    assert data.size == 48_000 * 2 + 480
+    assert np.all(data[: 48_000 * 2] == 0)
+    assert data[-1] == pytest.approx(0.25 * 32767, abs=10)

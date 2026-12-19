@@ -46,6 +46,7 @@ from .lxchu_events import (
 )
 from .lxchu_lifecycle import (
     STEPS_PER_SECOND,
+    MUSIC_PADDING_SECONDS,
     LxchuHudState,
     LxchuJudgment,
     LxchuSnapshot,
@@ -63,6 +64,7 @@ __all__ = [
     "CHART_PREVIEW_DIFFICULTY_LABELS",
     "FRAMES_PER_SECOND",
     "JUDGE_TIMING_SIZE",
+    "MUSIC_PADDING_SECONDS",
     "RESOLUTION",
     "STEPS_PER_SECOND",
     "JudgeTimingConfig",

@@ -27,6 +27,7 @@ from .resources import EngineAssets, ChartResourceStore
 from .gl_renderer import ChunithmGlRenderer
 from ...games.chunithm.enums import ChuDifficulty
 from ...games.chunithm.chart_preview import (
+    MUSIC_PADDING_SECONDS,
     LxchuScore,
     LxchuLifecycle,
     JudgeTimingConfig,
@@ -141,6 +142,7 @@ def prepare_mixed_audio(
     ffmpeg: str | None,
     options: ChartVideoOptions,
     workspace: Path,
+    music_delay_ms: float = MUSIC_PADDING_SECONDS * 1000.0,
 ) -> bytes:
     """音乐与全部自动播放音效的离线 PCM16 混音。"""
     if music is None:
@@ -154,13 +156,16 @@ def prepare_mixed_audio(
             workspace / "music.wav",
             ffmpeg=ffmpeg,
         )
-        music_wav = music_wav_path.read_bytes()
+        music_wav = _pad_wav(
+            music_wav_path.read_bytes(),
+            music_delay_ms,
+        )
         music_gain = options.music_gain
     library = SfxLibrary(assets.sfx, ffmpeg=ffmpeg or "ffmpeg")
     sfx = autoplay_sfx(score, lifecycle.judgments, library)
     return mix_audio_bytes(
         music_wav,
-        tuple((event.time_ms, event.wav, event.gain) for event in sfx),
+        tuple((event.time_ms + music_delay_ms, event.wav, event.gain) for event in sfx),
         duration_ms=duration_ms,
         music_gain=music_gain,
         sfx_gain=options.sfx_gain,
@@ -201,10 +206,11 @@ def render_chunithm_chart_video(
         (item.end_ms for item in lifecycle.timed),
         default=1000.0,
     )
-    chart_end_ms += sum(
-        event_wait for event_wait in (judge.autoplay_threshold_ms, 1000.0)
+    duration_ms = (
+        chart_end_ms
+        + MUSIC_PADDING_SECONDS * 1000.0
+        + max(0.0, 1000.0 + judge.autoplay_threshold_ms)
     )
-    duration_ms = chart_end_ms
     if options.limit_seconds is not None:
         duration_ms = min(duration_ms, options.limit_seconds * 1000.0)
     total_frames = max(1, round(duration_ms / 1000.0 * options.fps))
@@ -273,7 +279,7 @@ def render_chunithm_chart_video(
         frames=total_frames,
         fingerprint=fingerprint,
         object_count=len(score.notes),
-        judgment_count=len(lifecycle.judgments),
+        judgment_count=len(lifecycle.hud_judgments),
     )
 
 
@@ -292,6 +298,23 @@ def _silence_wav(duration_ms: float) -> bytes:
         target.setframerate(48_000)
         target.writeframes(b"\0\0" * round(duration_ms / 1000 * 48_000))
     return buffer.getvalue()
+
+
+def _pad_wav(data: bytes, delay_ms: float) -> bytes:
+    import io
+    import wave
+
+    if delay_ms <= 0:
+        return data
+    with wave.open(io.BytesIO(data), "rb") as source:
+        params = source.getparams()
+        frames = source.readframes(source.getnframes())
+    silence = b"\0\0" * round(delay_ms / 1000.0 * params.framerate) * params.nchannels
+    output = io.BytesIO()
+    with wave.open(output, "wb") as target:
+        target.setparams(params)
+        target.writeframes(silence + frames)
+    return output.getvalue()
 
 
 __all__ = [

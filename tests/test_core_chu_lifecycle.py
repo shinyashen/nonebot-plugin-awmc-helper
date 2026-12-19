@@ -56,6 +56,8 @@ def test_lifecycle_head_tail_and_hud_snapshots():
     assert at_tap.hud.judged >= 1
     assert any(item.index == 0 for item in at_tap.notes)
     assert lifecycle.judgments[0].step == 239
+    assert len(lifecycle.hud_judgments) == 3
+    assert all(item.phase == 0 for item in lifecycle.hud_judgments)
     assert lifecycle.judgments_between(0, 241)
 
 

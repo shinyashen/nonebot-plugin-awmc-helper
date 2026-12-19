@@ -29,6 +29,7 @@ DEFAULT_JUDGE_TIMING_ROW = 20
 DEFAULT_MUSIC_GAIN = 0.8
 DEFAULT_SFX_GAIN = 0.6
 DEFAULT_JUDGE_LEAD_MS = -1000.0 / STEPS_PER_SECOND
+MUSIC_PADDING_SECONDS = 2.0
 
 # 6.4 流速下，未来音符从 depth=-550 进入窗口约需 50.5 个 60Hz frame。
 _DEFAULT_APPROACH_MS = 50.5 / 60 * 1000
@@ -146,8 +147,12 @@ class LxchuLifecycle:
         judgments = self._judgments()
         judgments.sort(key=lambda item: (item.step, item.note_index, item.phase))
         self.judgments = tuple(judgments)
-        self._judgment_steps = tuple(item.step for item in judgments)
-        self._judgment_times = tuple(item.time_ms for item in judgments)
+        self._all_judgment_steps = tuple(item.step for item in judgments)
+        # HUD 的连击/分数只结算对象与 AIR 的“首次判定”；
+        # 长条中间 tick 和尾判定驱动音效/特效，但不重复计入 combo。
+        self.hud_judgments = tuple(item for item in judgments if item.phase == 0)
+        self._judgment_steps = tuple(item.step for item in self.hud_judgments)
+        self._judgment_times = tuple(item.time_ms for item in self.hud_judgments)
         self.last_step = (
             max(
                 (note.end_step for note in self.timed),
@@ -236,6 +241,12 @@ class LxchuLifecycle:
             ]
         if isinstance(attachment, LxchuAirHold):
             return [
+                self._judgment(
+                    self.score.timeline.ms_at_tick(attachment.start_tick),
+                    timed.index,
+                    LxchuJudgeComponent.AIR_HOLD,
+                    0,
+                ),
                 *self._tick_judgments(
                     attachment.start_tick,
                     attachment.end_tick,
@@ -250,6 +261,15 @@ class LxchuLifecycle:
                 ),
             ]
         result: list[LxchuJudgment] = []
+        if attachment.segments:
+            result.append(
+                self._judgment(
+                    self.score.timeline.ms_at_tick(attachment.segments[0].start_tick),
+                    timed.index,
+                    LxchuJudgeComponent.AIR_SLIDE,
+                    0,
+                )
+            )
         for index, segment in enumerate(attachment.segments):
             result.extend(
                 self._tick_judgments(
@@ -375,7 +395,7 @@ class LxchuLifecycle:
             if (state := self._visible_note(timed, time_ms)) is not None
         )
         judged = bisect_right(self._judgment_steps, step)
-        total = len(self.judgments)
+        total = len(self.hud_judgments)
         return LxchuSnapshot(
             step=step,
             time_ms=time_ms,
@@ -397,8 +417,8 @@ class LxchuLifecycle:
         """返回 ``[start_step, end_step)`` 内发生的判定。"""
         if end_step < start_step:
             raise ValueError("end_step 不能早于 start_step")
-        start = bisect_right(self._judgment_steps, start_step - 1)
-        end = bisect_right(self._judgment_steps, end_step - 1)
+        start = bisect_right(self._all_judgment_steps, start_step - 1)
+        end = bisect_right(self._all_judgment_steps, end_step - 1)
         return self.judgments[start:end]
 
 
@@ -410,6 +430,7 @@ __all__ = [
     "DEFAULT_SFX_GAIN",
     "DEFAULT_SPEED",
     "DEFAULT_SPEED_ROW",
+    "MUSIC_PADDING_SECONDS",
     "STEPS_PER_SECOND",
     "LxchuHudState",
     "LxchuJudgeComponent",

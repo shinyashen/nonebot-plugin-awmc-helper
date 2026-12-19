@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import math
+import random
 from typing import Any
 from pathlib import Path
 from dataclasses import dataclass
@@ -26,7 +28,11 @@ from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuAirSlide,
     LxchuObjectKind,
 )
-from ...games.chunithm.chart_preview.lxchu_lifecycle import LxchuLifecycle
+from ...games.chunithm.chart_preview.lxchu_lifecycle import (
+    MUSIC_PADDING_SECONDS,
+    LxchuLifecycle,
+    LxchuJudgeComponent,
+)
 
 NOTE_CAMERA_SQUARE = np.array(
     [
@@ -283,6 +289,8 @@ _AIR_DIRECTION = {
     "downright": 4,
     "downleft": 5,
 }
+# 关闭 Stage 时页面仍沿用主题的蓝色分隔线；与 barline 调色板第 1 项一致。
+_NO_STAGE_LINE_COLOR = 1
 
 _BAND_VERTEX = """
 #version 300 es
@@ -299,13 +307,14 @@ _BAND_FRAGMENT = """
 #version 300 es
 precision highp float;
 uniform sampler2D uTexture0;
-uniform vec4 uColor;
+uniform vec4 uColorNear;
+uniform vec4 uColorFar;
 in vec2 vUv;
 out vec4 color;
 void main() {
     vec4 texel = texture(uTexture0, vUv);
-    color = vec4(mix(vec3(1.0), texel.rgb, 0.35) * uColor.rgb,
-                 texel.a * uColor.a);
+    vec4 tint = mix(uColorNear, uColorFar, vUv.y);
+    color = vec4(tint.rgb, texel.a * tint.a);
 }
 """
 
@@ -481,7 +490,9 @@ class ChunithmGlRenderer:
             )
             self._hud_score = 0
             self._hud_combo = 0
-            self._judgments = LxchuLifecycle(score).judgments
+            self._effect_font_path = font_path
+            self._lifecycle = LxchuLifecycle(score)
+            self._judgments = self._lifecycle.judgments
         except Exception:
             self.close()
             raise
@@ -649,6 +660,8 @@ class ChunithmGlRenderer:
             if name in {"uTexture0", "uTexture1", "uTexture2"}:
                 continue
             self._set_uniform(program, name, value)
+        if "uUvOffsetScale" not in uniforms:
+            self._set_uniform(program, "uUvOffsetScale", (0.0, 0.0, 1.0, 1.0))
         self._set_uniform(program, "uAlphaTestEnabled", False)
         self._set_uniform(program, "uAlphaFunc", 8)
         self._set_uniform(program, "uAlphaRef", 0.0)
@@ -718,7 +731,9 @@ class ChunithmGlRenderer:
                     _meta(main, f"field/divider/{default_row}")["program"]
                 ),
                 texture_name=str(
-                    _meta(main, f"field/divider/{default_row}")["byColor"][default_row]
+                    _meta(main, f"field/divider/{default_row}")["byColor"][
+                        _NO_STAGE_LINE_COLOR
+                    ]
                 ),
                 uniforms=_meta(main, f"field/divider/{default_row}").get(
                     "uniforms", {}
@@ -737,7 +752,10 @@ class ChunithmGlRenderer:
         if not self.score.notes:
             return
         max_tick = max(note.end_tick for note in self.score.notes)
-        color_index = min(len(bar_meta["byColor"]) - 1, 8)
+        color_index = min(
+            len(bar_meta["byColor"]) - 1,
+            _NO_STAGE_LINE_COLOR,
+        )
         program = self._program(str(bar_meta["program"]))
         mesh = self._mesh(str(bar_meta["mesh"]), program)
         texture = self._texture(str(bar_meta["byColor"][color_index]))
@@ -829,7 +847,7 @@ class ChunithmGlRenderer:
         matrix = _world_matrix(x, 0.0, z, float(sx), 1.0, 1.0)
         self._render_note(model_id, matrix)
 
-    def _render_long(self, note: LxchuNote) -> None:
+    def _render_long_band(self, note: LxchuNote) -> None:
         head_ms = self.score.timeline.ms_at_tick(note.start_tick)
         end_ms = self.score.timeline.ms_at_tick(note.end_tick)
         head_z = depth_at(head_ms, self._frame_ms)
@@ -840,6 +858,12 @@ class ChunithmGlRenderer:
         clamped_tail = max(-550.0, tail_z)
         if clamped_head - clamped_tail > 0.25:
             self._render_band(note, clamped_tail, clamped_head)
+
+    def _render_long_markers(self, note: LxchuNote) -> None:
+        head_ms = self.score.timeline.ms_at_tick(note.start_tick)
+        end_ms = self.score.timeline.ms_at_tick(note.end_tick)
+        head_z = depth_at(head_ms, self._frame_ms)
+        tail_z = depth_at(end_ms, self._frame_ms)
         if head_z <= 40.0 and head_z >= -550.0:
             self._render_flat_note(note, head_ms)
         if tail_z <= 40.0 and tail_z >= -550.0:
@@ -857,11 +881,14 @@ class ChunithmGlRenderer:
         x = lane_position(note.lane, note.width)
         half_width = float(np.float32(note.width) * 2.0)
         if note.kind is LxchuObjectKind.CRUSH:
-            color = (1.0, 0.42, 0.16, 0.48)
+            near = (0.78, 0.08, 0.12, 0.96)
+            far = (1.0, 0.58, 0.08, 0.88)
         elif note.kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLA}:
-            color = (1.0, 0.78, 0.12, 0.48)
+            near = (0.46, 0.18, 0.72, 0.94)
+            far = (1.0, 0.82, 0.08, 0.92)
         else:
-            color = (0.22, 0.72, 1.0, 0.46)
+            near = (0.08, 0.36, 0.98, 0.82)
+            far = (0.10, 0.86, 0.92, 0.82)
         texture = self._texture("chu_notes_slide_line")
         vertices = np.array(
             [
@@ -907,7 +934,8 @@ class ChunithmGlRenderer:
             texture.use(0)
             self._uniform_matrix(self._band_program, "uViewProjection", self._vp)
             self._set_uniform(self._band_program, "uTexture0", 0)
-            self._set_uniform(self._band_program, "uColor", color)
+            self._set_uniform(self._band_program, "uColorNear", near)
+            self._set_uniform(self._band_program, "uColorFar", far)
             self.ctx.enable(self._mgl.BLEND)
             self.ctx.blend_func = self._mgl.SRC_ALPHA, self._mgl.ONE_MINUS_SRC_ALPHA
             self.ctx.enable(self._mgl.DEPTH_TEST)
@@ -953,9 +981,13 @@ class ChunithmGlRenderer:
             if -550.0 <= z <= 40.0:
                 visible.append((z, note, note_ms))
         visible.sort(key=lambda item: item[0])
+        # 所有 band 先画，再由音符头/尾/AIR 覆盖；否则同刻长条会吞掉 TAP。
+        for _z, note, _note_ms in visible:
+            if note.end_tick > note.start_tick:
+                self._render_long_band(note)
         for _z, note, note_ms in visible:
             if note.end_tick > note.start_tick:
-                self._render_long(note)
+                self._render_long_markers(note)
             else:
                 self._render_flat_note(note, note_ms)
             for attachment in note.attachments:
@@ -1024,7 +1056,12 @@ class ChunithmGlRenderer:
                 self._set_uniform(self._band_program, "uTexture0", 0)
                 self._set_uniform(
                     self._band_program,
-                    "uColor",
+                    "uColorNear",
+                    (1.0, 0.86, 0.2, alpha),
+                )
+                self._set_uniform(
+                    self._band_program,
+                    "uColorFar",
                     (1.0, 0.86, 0.2, alpha),
                 )
                 self.ctx.enable(self._mgl.BLEND)
@@ -1036,9 +1073,112 @@ class ChunithmGlRenderer:
                 vao.release()
                 buffer.release()
 
+    def _compose_judgment_overlay(self, frame: np.ndarray) -> np.ndarray:
+        """合成自动判定文字、火花与冲击环。
+
+        effect graph 尚未接入时，这一层仍完全由绝对判定事件决定，保证 seek 与
+        后续线程池分段可复现。
+        """
+        from PIL import Image, ImageDraw, ImageFont
+
+        recent = [
+            item
+            for item in self._judgments
+            if item.phase == 0 and -8.0 <= self._frame_ms - item.time_ms <= 520.0
+        ]
+        if not recent:
+            return frame
+        image = Image.fromarray(frame, "RGB").convert("RGBA")
+        draw = ImageDraw.Draw(image)
+        font_path = self._effect_font_path
+        title_font = (
+            ImageFont.truetype(str(font_path), max(20, round(self.height * 0.04)))
+            if font_path is not None and font_path.exists()
+            else ImageFont.load_default()
+        )
+        small_font = (
+            ImageFont.truetype(str(font_path), max(12, round(self.height * 0.021)))
+            if font_path is not None and font_path.exists()
+            else ImageFont.load_default()
+        )
+        view = self._vp.reshape(4, 4)
+        for item in recent[-6:]:
+            note = self.score.notes[item.note_index]
+            point = view @ np.array(
+                [lane_position(note.lane, note.width), 0.0, -65.0, 1.0],
+                dtype="f4",
+            )
+            center_x = float((point[0] / point[3] + 1.0) * 0.5 * self.width)
+            base_y = float((1.0 - point[1] / point[3]) * 0.5 * self.height)
+            age = self._frame_ms - item.time_ms
+            fade = max(0.0, 1.0 - age / 520.0)
+            alpha = round(230 * fade)
+            gold = (255, 214, 36, alpha)
+            outline = (94, 47, 0, alpha)
+            rng = random.Random(item.note_index * 1009 + item.step)
+            for ray in range(10):
+                angle = math.tau * ray / 10 + rng.random() * 0.28
+                inner = 18 + rng.random() * 16
+                outer = 52 + rng.random() * 120
+                draw.line(
+                    (
+                        center_x + math.cos(angle) * inner,
+                        base_y + math.sin(angle) * inner * 0.45,
+                        center_x + math.cos(angle) * outer,
+                        base_y + math.sin(angle) * outer * 0.45,
+                    ),
+                    fill=gold,
+                    width=2,
+                )
+            for radius in (24, 38, 56):
+                draw.ellipse(
+                    (
+                        center_x - radius,
+                        base_y - radius * 0.34,
+                        center_x + radius,
+                        base_y + radius * 0.34,
+                    ),
+                    outline=gold,
+                    width=2,
+                )
+            text_y = base_y - self.height * 0.24 - age / 520.0 * self.height * 0.05
+            if item.component is not LxchuJudgeComponent.NOTE:
+                draw.text(
+                    (center_x, text_y - 46),
+                    "AIR",
+                    font=small_font,
+                    anchor="mm",
+                    fill=gold,
+                    stroke_width=2,
+                    stroke_fill=outline,
+                )
+            draw.text(
+                (center_x, text_y),
+                "JUSTICE!",
+                font=title_font,
+                anchor="mm",
+                fill=gold,
+                stroke_width=2,
+                stroke_fill=outline,
+            )
+            draw.text(
+                (center_x, text_y + 30),
+                "CRITICAL",
+                font=small_font,
+                anchor="mm",
+                fill=gold,
+                stroke_width=1,
+                stroke_fill=outline,
+            )
+        return np.asarray(image.convert("RGB"))
+
     def render(self, seconds: float) -> bytes:
         """渲染一个 RGB24 帧。"""
         self._frame_ms = seconds * 1000.0
+        hud_seconds = max(0.0, seconds - MUSIC_PADDING_SECONDS)
+        snapshot = self._lifecycle.snapshot(round(hud_seconds * 120))
+        self._hud_score = snapshot.hud.score
+        self._hud_combo = snapshot.hud.combo
         self.fbo.use()
         self.ctx.viewport = (0, 0, self.width, self.height)
         self.ctx.clear(20 / 255, 20 / 255, 20 / 255, 1.0, depth=1.0)
@@ -1050,6 +1190,7 @@ class ChunithmGlRenderer:
         # GL 原点在左下，视频帧原点在左上。
         frame = np.frombuffer(data, dtype="u1").reshape(self.height, self.width, 3)
         frame = np.ascontiguousarray(frame[::-1])
+        frame = self._compose_judgment_overlay(frame)
         if self._hud is not None:
             from PIL import Image
 
@@ -1057,6 +1198,8 @@ class ChunithmGlRenderer:
             hud = self._hud.render(
                 score=max(0, self._hud_score),
                 combo=max(0, self._hud_combo),
+                counts=(max(0, self._hud_combo), 0, 0, 0),
+                total=len(self._lifecycle.hud_judgments),
             )
             image.alpha_composite(hud)
             frame = np.asarray(image.convert("RGB"))

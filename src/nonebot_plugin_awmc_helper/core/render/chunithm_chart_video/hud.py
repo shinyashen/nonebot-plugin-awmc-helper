@@ -262,8 +262,6 @@ class HudOverlay:
                     self._materials,
                     self._textures,
                 )
-        if self.width != HUD_VIEW_WIDTH or self.height != HUD_VIEW_HEIGHT:
-            base = base.resize((self.width, self.height), Image.Resampling.LANCZOS)
         return base
 
     def _font(self, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -274,53 +272,210 @@ class HudOverlay:
                 pass
         return ImageFont.load_default()
 
-    def render(self, *, score: int, combo: int) -> Image.Image:
+    def _cjk_font(self, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+        if self._font_path is not None:
+            candidate = self._font_path.with_name("ResourceHanRoundedCN-Bold.ttf")
+            if candidate.exists():
+                try:
+                    return ImageFont.truetype(str(candidate), size)
+                except OSError:
+                    pass
+        return self._font(size)
+
+    def render(
+        self,
+        *,
+        score: int,
+        combo: int,
+        counts: tuple[int, int, int, int] | None = None,
+        total: int = 0,
+    ) -> Image.Image:
         result = self._base.copy()
         layer = Image.new("RGBA", result.size)
         draw = ImageDraw.Draw(layer)
-        sx = self.width / HUD_VIEW_WIDTH
-        sy = self.height / HUD_VIEW_HEIGHT
-        title_font = self._font(max(10, round(22 * sy)))
-        artist_font = self._font(max(8, round(13 * sy)))
-        level_font = self._font(max(20, round(40 * sy)))
-        number_font = self._font(max(22, round(34 * sy)))
+        title_font = self._font(24)
+        artist_font = self._font(14)
+        slots = self._meta.get("slots")
+        if isinstance(slots, list):
+            counts = counts or (0, 0, 0, 0)
+            values = {
+                "score": score,
+                "combo": combo,
+                "level": int(self.chart.level) if self.chart.level.isdigit() else 0,
+                "justiceCritical": counts[0],
+                "justice": counts[1],
+                "attack": counts[2],
+                "miss": counts[3],
+            }
+            for slot in slots:
+                if not isinstance(slot, Mapping) or slot.get("type") != "number":
+                    continue
+                name = slot.get("value")
+                if isinstance(name, str) and name in values:
+                    self._draw_number(result, slot, values[name])
         draw.text(
-            (1502 * sx, 118 * sy),
+            (1502, 125),
             self.chart.title,
             font=title_font,
             fill=(40, 50, 50, 255),
         )
         draw.text(
-            (1502 * sx, 144 * sy),
+            (1502, 153),
             self.chart.artist,
             font=artist_font,
             fill=(70, 72, 68, 255),
         )
-        level_text = self.chart.level.strip()
-        if level_text:
-            draw.text(
-                (1827 * sx, 73 * sy),
-                level_text,
-                font=level_font,
-                anchor="ma",
-                fill=(255, 255, 255, 255),
-            )
+        # 页面未绑定玩家时使用固定游客卡；盖住 HUD pack 中不可解析的头像占位。
+        draw.rounded_rectangle((226, 70, 458, 146), radius=3, fill=(250, 250, 250, 255))
         draw.text(
-            (905 * sx, 29 * sy),
-            f"{combo:,}",
-            font=number_font,
-            anchor="ma",
-            fill=(255, 255, 255, 255),
+            (150, 104),
+            "Lv.**",
+            font=self._cjk_font(22),
+            fill=(25, 25, 25, 255),
         )
         draw.text(
-            (1150 * sx, 29 * sy),
-            f"{score:,}",
-            font=number_font,
-            anchor="ma",
-            fill=(255, 255, 255, 255),
+            (224, 104),
+            "落雪查分器",
+            font=self._cjk_font(20),
+            fill=(25, 25, 25, 255),
         )
+        if total > 0:
+            width = round(548 * min(1.0, combo / total))
+            if width > 0:
+                draw.rectangle(
+                    (685, 77, 685 + width, 102),
+                    fill=(69, 182, 255, 190),
+                )
         result.alpha_composite(layer)
+        if self.width != HUD_VIEW_WIDTH or self.height != HUD_VIEW_HEIGHT:
+            result = result.resize(
+                (self.width, self.height),
+                Image.Resampling.LANCZOS,
+            )
         return result
+
+    def _draw_number(
+        self,
+        target: Image.Image,
+        slot: Mapping[str, Any],
+        value: int,
+    ) -> None:
+        profile = slot.get("profile")
+        matrix = slot.get("matrix")
+        references = slot.get("references")
+        if (
+            not isinstance(profile, Mapping)
+            or not isinstance(matrix, list)
+            or len(matrix) != 12
+            or not isinstance(references, list)
+        ):
+            return
+        digits = profile.get("digits", 1)
+        flags = profile.get("flags", 0)
+        group_size = profile.get("groupSize", 0)
+        if (
+            type(digits) is not int
+            or type(flags) is not int
+            or not isinstance(group_size, int)
+        ):
+            return
+        shown = min(max(0, value), 10**digits - 1)
+        width_count = digits if flags & 4 else len(str(shown))
+        chars: list[int] = []
+        if flags & 2 and group_size > 0:
+            text = f"{shown:,}"
+            chars = [ord(char) - ord("0") if char.isdigit() else 10 for char in text]
+        else:
+            text = str(shown).rjust(width_count, "0" if flags & 4 else " ")
+            chars = [ord(char) - ord("0") if char.isdigit() else -1 for char in text]
+        digit_width = float(profile.get("digitWidth", 0))
+        punct_width = float(profile.get("punctuationWidth", 0))
+        spacing = float(profile.get("spacing", 0))
+        measured = 0.0
+        for char in chars:
+            measured += punct_width if char == 10 else digit_width
+            measured += spacing
+        measured = max(0.0, measured - spacing)
+        available = float(profile.get("width", 0)) - measured
+        layout_flags = int(profile.get("layoutFlags", 0))
+        x = -float(profile.get("pivotX", 0))
+        if (layout_flags & 12) == 4:
+            x += available * 0.5
+        elif (layout_flags & 12) == 8:
+            x += available
+        y = float(profile.get("pivotY", 0))
+        digit_height = float(profile.get("digitHeight", 0))
+        punct_height = float(profile.get("punctuationHeight", 0))
+        y_down = bool(slot.get("yDown"))
+        multiply = slot.get("multiply", [[255, 255, 255, 255]] * HUD_VERTICES)
+        add = slot.get("add", [[0, 0, 0, 255]] * HUD_VERTICES)
+        if not isinstance(multiply, list) or not isinstance(add, list):
+            return
+        for char in chars:
+            if char < 0 or char >= len(references):
+                x += digit_width + spacing
+                continue
+            reference = references[char]
+            if not isinstance(reference, Mapping):
+                continue
+            material = reference.get("material")
+            uvs = reference.get("uvs")
+            if type(material) is not int or not isinstance(uvs, list) or len(uvs) != 8:
+                continue
+            width = punct_width if char == 10 else digit_width
+            height = punct_height if char == 10 else digit_height
+            y_top = -y if y_down else y
+            y_bottom = y_top + height if y_down else y_top - height
+            local = np.array(
+                [
+                    x,
+                    y_top,
+                    0,
+                    x,
+                    y_bottom,
+                    0,
+                    x + width,
+                    y_top,
+                    0,
+                    x + width,
+                    y_bottom,
+                    0,
+                ],
+                dtype="f4",
+            )
+            transformed = np.empty((4, 3), dtype="f4")
+            for vertex in range(4):
+                lx, ly, lz = local[vertex * 3 : vertex * 3 + 3]
+                for row in range(3):
+                    offset = row * 4
+                    transformed[vertex, row] = np.float32(
+                        np.float32(
+                            np.float32(np.float32(ly) * np.float32(matrix[offset + 1]))
+                            + np.float32(np.float32(lx) * np.float32(matrix[offset]))
+                        )
+                        + np.float32(
+                            np.float32(np.float32(lz) * np.float32(matrix[offset + 2]))
+                            + np.float32(matrix[offset + 3])
+                        )
+                    )
+            transformed[:, 1] += 20.0
+            quad = np.array([0, 1, 2, 2, 1, 3])
+            positions = transformed[quad]
+            quad_uvs = np.asarray(uvs, dtype="f4").reshape(4, 2)[quad]
+            colors = np.asarray(multiply, dtype="f4")[quad]
+            adds = np.asarray(add, dtype="f4")[quad]
+            for first in (0, 3):
+                _draw_hud_triangle(
+                    target,
+                    positions[first : first + 3, :2],
+                    quad_uvs[first : first + 3],
+                    colors[first : first + 3],
+                    adds[first : first + 3],
+                    material,
+                    self._materials,
+                    self._textures,
+                )
+            x += width + spacing
 
 
 def _draw_hud_triangle(
