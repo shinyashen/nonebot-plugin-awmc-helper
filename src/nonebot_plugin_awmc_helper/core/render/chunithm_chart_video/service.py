@@ -25,7 +25,9 @@ from .audio import (
 )
 from .encoder import encode_rawvideo
 from .resources import EngineAssets, ChartResourceStore
+from .effects_gl import load_effect_texture_pngs
 from .gl_renderer import ChunithmGlRenderer
+from .effect_scene import EffectScene, build_effect_scene_plan
 from .stage_metadata import StageFieldMetadata, StageMetadataStore
 from ...games.chunithm.enums import ChuDifficulty
 from ...games.chunithm.chart_preview import (
@@ -34,6 +36,7 @@ from ...games.chunithm.chart_preview import (
     JudgeTimingConfig,
     LxchuRenderSettings,
     parse_lxchu,
+    step_for_ms,
     parse_lxchu_score,
 )
 
@@ -254,12 +257,34 @@ def render_chunithm_chart_video(
                     stage_id,
                 )
     score = parse_lxchu_score(document)
-    lifecycle = LxchuLifecycle(score)
     judge = JudgeTimingConfig.from_bytes(assets.judge_timing)
     lifecycle = LxchuLifecycle(
         score,
-        LxchuRenderSettings(judge_lead_ms=judge.autoplay_threshold_ms),
+        LxchuRenderSettings(
+            judge_config=judge,
+            judge_lead_ms=judge.autoplay_threshold_ms,
+        ),
     )
+    score = lifecycle.score
+    effect_plan = build_effect_scene_plan(score, lifecycle)
+    if effect_plan.requests.unsupported:
+        raise RuntimeError(
+            "中二 effect 请求存在未覆盖语义："
+            + "；".join(effect_plan.requests.unsupported)
+        )
+    if assets.effects is None:
+        raise RuntimeError("引擎资源缺少 effect bundle 集合")
+    effect_resources = {
+        resource_id: assets.effects.effect(resource_id)
+        for resource_id in effect_plan.requests.possible_resources
+    }
+    effect_scene = EffectScene(effect_plan, effect_resources)
+    with ChartResourceStore(cache_dir) as effect_store:
+        effect_textures = load_effect_texture_pngs(
+            assets.effects,
+            effect_plan.requests.possible_resources,
+            fetch=effect_store.fetch,
+        )
     chart_end_ms = max(
         (item.end_ms for item in lifecycle.timed),
         default=1000.0,
@@ -313,6 +338,8 @@ def render_chunithm_chart_video(
             font_path=font_path,
             line_color_id=stage.line_color_id if stage is not None else None,
             field_mask_shown=stage.field_mask_shown if stage is not None else True,
+            effect_scene=effect_scene,
+            effect_textures=effect_textures,
         )
 
         def frames():
@@ -321,7 +348,7 @@ def render_chunithm_chart_video(
                     if should_cancel is not None and should_cancel():
                         raise RuntimeError("中二谱面视频渲染已取消")
                     seconds = index / options.fps
-                    step = round(seconds * 120)
+                    step = step_for_ms(seconds * 1000.0)
                     snapshot = lifecycle.snapshot(step)
                     renderer.set_hud(
                         score=snapshot.hud.score,

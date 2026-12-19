@@ -7,8 +7,10 @@ Field/HUD/音符结构整体带偏。
 
 from __future__ import annotations
 
+import os
 import json
 import shutil
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -23,10 +25,6 @@ GOLDEN = SCRATCH / "ref/golden_2862"
 TIMES = (2.0, 8.5, 20.0, 35.0, 50.0, 70.0, 95.0, 102.0)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CP1 P0：真实 AFB 特效、完整 Note render-state 与 AIR band 尚未接入",
-)
 def test_chu_2862_master_eight_frame_parity():
     required = (
         CACHE / "2832637f19cb453bb6b218e02f9d3d0dcca386708ea6fd0ada0f8bf9993f7eb0.bin",
@@ -43,6 +41,7 @@ def test_chu_2862_master_eight_frame_parity():
 
     from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuLifecycle,
         parse_lxchu,
         parse_lxchu_score,
     )
@@ -55,30 +54,80 @@ def test_chu_2862_master_eight_frame_parity():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
         EngineAssets,
         EngineManifest,
+        ChartResourceStore,
+        load_effect_bundle_set,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_gl import (
+        load_effect_texture_pngs,
     )
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
         ChunithmGlRenderer,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effect_scene import (  # noqa: E501
+        EffectScene,
+        build_effect_scene_plan,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_decoder import (  # noqa: E501
+        parse_effect_manifest,
     )
 
     manifest = json.loads((GOLDEN / "manifest.json").read_text(encoding="utf-8"))
     golden = {
         float(item["time"]): GOLDEN / Path(item["path"]).name for item in manifest
     }
-    assets = EngineAssets(
-        EngineManifest(
-            "https://assets2.lxns.net/chunithm/engine/releases/20261121-tap-miss/",
-            "https://assets2.lxns.net/chunithm/engine/stages/",
-        ),
-        read_pack(required[0].read_bytes()),
-        read_pack(required[1].read_bytes()),
-        read_pack(required[2].read_bytes()),
-        read_pack(required[3].read_bytes(), expected_engine="chunithm-sfx"),
-        required[4].read_bytes(),
+    engine_manifest = EngineManifest(
+        "https://assets2.lxns.net/chunithm/engine/releases/20261121-tap-miss/",
+        "https://assets2.lxns.net/chunithm/engine/stages/",
     )
     chart_text = (
         CACHE / "f4cc741ce5670109746f659a113a7865552c6d97c5275fd1a9485a808e02da33.txt"
     ).read_text(encoding="utf-8")
     score = parse_lxchu_score(parse_lxchu(chart_text, ChuDifficulty.MASTER))
+    lifecycle = LxchuLifecycle(score)
+    score = lifecycle.score
+    effect_plan = build_effect_scene_plan(score, lifecycle)
+    effect_manifest_url = engine_manifest.base_url + "effects/resources.json"
+    effect_manifest_raw = json.loads(
+        (PACKS / "resources.json").read_text(encoding="utf-8")
+    )
+    effect_manifest = parse_effect_manifest(effect_manifest_raw)
+    effect_manifest_sha = hashlib.sha256(
+        json.dumps(
+            effect_manifest_raw,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    with ChartResourceStore(CACHE) as resource_store:
+        effect_set = load_effect_bundle_set(
+            effect_manifest,
+            effect_plan.requests.possible_resources,
+            manifest_url=effect_manifest_url,
+            manifest_sha256=effect_manifest_sha,
+            fetch=resource_store.fetch,
+        )
+        effect_textures = load_effect_texture_pngs(
+            effect_set,
+            effect_plan.requests.possible_resources,
+            fetch=resource_store.fetch,
+        )
+    assets = EngineAssets(
+        manifest=engine_manifest,
+        main=read_pack(required[0].read_bytes()),
+        textures=read_pack(required[1].read_bytes()),
+        hud=read_pack(required[2].read_bytes()),
+        sfx=read_pack(required[3].read_bytes(), expected_engine="chunithm-sfx"),
+        judge_timing=required[4].read_bytes(),
+        effects=effect_set,
+    )
+    effect_scene = EffectScene(
+        effect_plan,
+        {
+            resource_id: effect_set.effect(resource_id)
+            for resource_id in effect_plan.requests.possible_resources
+        },
+    )
     renderer = ChunithmGlRenderer(
         assets,
         score,
@@ -96,18 +145,25 @@ def test_chu_2862_master_eight_frame_parity():
             / "82508c13202717aa17885d2011d4ea6ab5b847ae71e263bfa46fa949b6eb95b6.png"
         ).read_bytes(),
         font_path=ROOT / "static/chu/font/FOT-RodinNTLGPro-B.otf",
+        line_color_id=7,
+        field_mask_shown=False,
+        effect_scene=effect_scene,
+        effect_textures=effect_textures,
     )
     metrics: list[tuple[float, float, float]] = []
+    dump_dir = os.environ.get("AWMC_CHU_GOLDEN_OUT")
+    if dump_dir:
+        Path(dump_dir).mkdir(parents=True, exist_ok=True)
     try:
         for seconds in TIMES:
-            actual = np.asarray(
-                Image.frombytes(
-                    "RGB",
-                    (1920, 1080),
-                    renderer.render(seconds),
-                ),
-                dtype="f4",
+            actual_image = Image.frombytes(
+                "RGB",
+                (1920, 1080),
+                renderer.render(seconds),
             )
+            if dump_dir:
+                actual_image.save(Path(dump_dir) / f"2862_master_t{seconds:g}.png")
+            actual = np.asarray(actual_image, dtype="f4")
             expected = np.asarray(
                 Image.open(golden[seconds]).convert("RGB").crop((0, 0, 1920, 1080)),
                 dtype="f4",
@@ -127,7 +183,15 @@ def test_chu_2862_master_eight_frame_parity():
     finally:
         renderer.close()
 
-    assert max(item[1] for item in metrics) < 35.0
-    assert min(item[2] for item in metrics) > 0.43
-    assert sum(item[1] for item in metrics) / len(metrics) < 22.0
-    assert sum(item[2] for item in metrics) / len(metrics) > 0.60
+    metrics_path = os.environ.get("AWMC_CHU_GOLDEN_METRICS")
+    if metrics_path:
+        Path(metrics_path).write_text(
+            json.dumps(metrics, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    # CP1 closure gate: the old xfail-era bounds stay as regression rails, while
+    # these tighter bounds require semantic HUD/lifecycle/effect integration.
+    assert max(item[1] for item in metrics) < 11.0
+    assert min(item[2] for item in metrics) > 0.74
+    assert sum(item[1] for item in metrics) / len(metrics) < 7.0
+    assert sum(item[2] for item in metrics) / len(metrics) > 0.85

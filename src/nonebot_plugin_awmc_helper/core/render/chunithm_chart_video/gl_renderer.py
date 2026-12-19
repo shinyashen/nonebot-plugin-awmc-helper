@@ -10,7 +10,7 @@ import math
 import random
 from typing import Any
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 from collections.abc import Mapping, Iterable
 from typing_extensions import Self
 
@@ -20,6 +20,19 @@ from .hud import HudOverlay, HudChartInfo
 from .pack import Pack, Ktx2Image, PackFormatError, parse_ktx2
 from .scene import read_mesh
 from .resources import EngineAssets
+from .draw_queue import SceneDraw, scene_draw, order_draws
+from .effects_gl import (
+    EffectGlFrame,
+    EffectGlRenderer,
+    EffectTexturePngSet,
+    upload_effect_texture_pngs,
+)
+from .air_runtime import AirRuntime
+from .effect_scene import EffectScene
+from .field_camera import read_field_camera_frame
+from .note_runtime import NoteRuntime, NoteInstance
+from .bands_runtime import BandDraw
+from .note_gl_bindings import NoteGlBinding, build_note_gl_binding
 from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuAir,
     LxchuNote,
@@ -543,6 +556,76 @@ class _Drawable:
     color: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     commands: Mapping[int, int] | None = None
     textures: tuple[Any, ...] = ()
+    texture_units: tuple[int, ...] = ()
+    samplers: tuple[Any, ...] = ()
+    uv_transform: tuple[float, float, float, float] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _FieldStaticDraw:
+    drawable: _Drawable
+    pass_index: int
+    key: int
+    sort_world3x4: tuple[float, ...]
+    sort_distance_offset: float
+
+
+@dataclass(frozen=True, slots=True)
+class _FieldOrder:
+    pass_index: int
+    key: int
+    sort_distance_offset: float
+    sort_world3x4: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FieldDrawPlan:
+    """参考 `field/draw.ts` 在一个 Field frame 上提交的绘制集合。"""
+
+    barline: bool
+    wall: bool
+    track: bool
+    mask: bool
+    divider: bool
+    statics: bool
+
+
+def field_draw_plan(
+    *,
+    field_mask_shown: bool,
+    divider_row: int,
+    divider_count: int,
+    field_background_shown: bool = False,
+) -> FieldDrawPlan:
+    """Field 的固定 draw producer 顺序与条件。
+
+    `session.ts` 的原生 producer 会保留 wall/track；本项目按用户指定的产品裁剪
+    关闭“显示谱面背景”，默认只保留 barline、divider 与 static，避免把黑色默认
+    画布重新铺成灰色轨道。需要逐位研究原始 Field 时可显式打开
+    `field_background_shown=True`。
+    """
+    if type(divider_row) is not int or not 0 <= divider_row <= divider_count:
+        raise RuntimeError("Field dividerRow 超出 pack 提供的选项")
+    return FieldDrawPlan(
+        barline=True,
+        wall=field_background_shown,
+        track=field_background_shown,
+        mask=field_mask_shown and field_background_shown,
+        divider=divider_row > 0,
+        statics=True,
+    )
+
+
+def resolve_field_line_color(
+    requested: int | None,
+    *,
+    default: int,
+    color_count: int,
+) -> int:
+    """`draw.ts` 对非法 Stage line id 回退 Field pack 默认色。"""
+    if requested is not None and 0 <= requested < color_count:
+        return requested
+    return default
 
 
 class ChunithmGlRenderer:
@@ -562,6 +645,9 @@ class ChunithmGlRenderer:
         approximate_effects: bool = False,
         line_color_id: int | None = None,
         field_mask_shown: bool = True,
+        field_background_shown: bool = False,
+        effect_scene: EffectScene | None = None,
+        effect_textures: EffectTexturePngSet | None = None,
     ) -> None:
         try:
             import moderngl
@@ -579,6 +665,7 @@ class ChunithmGlRenderer:
             backend=backend,  # type: ignore[arg-type]
         )
         self._owned: list[Any] = []
+        self._effect_gl: EffectGlRenderer | None = None
         try:
             self.ctx.enable(moderngl.BLEND | moderngl.DEPTH_TEST)
             self.ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
@@ -589,6 +676,7 @@ class ChunithmGlRenderer:
             self._owned.append(self.fbo)
             self._programs: dict[str, Any] = {}
             self._textures: dict[str, Any] = {}
+            self._samplers: dict[tuple[int, ...], Any] = {}
             self._meshes: dict[tuple[str, str], _UploadedMesh] = {}
             self._upload_textures()
             self._field_programs()
@@ -600,12 +688,25 @@ class ChunithmGlRenderer:
                 )
                 self._owned.append(self._approx_band_program)
             divider_options = _meta(self.assets.main, "field/divider-options")
-            self._line_color = (
-                line_color_id
-                if line_color_id is not None
-                else int(divider_options.get("defaultColor", 8))
+            default_line_color = int(divider_options.get("defaultColor", 8))
+            color_count = int(divider_options.get("colors", 0))
+            self._line_color = resolve_field_line_color(
+                line_color_id,
+                default=default_line_color,
+                color_count=color_count,
             )
             self._field_mask_shown = field_mask_shown
+            self._field_background_shown = field_background_shown
+            self._field_camera = read_field_camera_frame(
+                self.assets.main,
+                width,
+                height,
+            )
+            self._field_sort_depth = self._field_camera.sort_depth_camera()
+            self._field_vp = np.asarray(
+                self._field_camera.view_projection,
+                dtype="f4",
+            )
             self._vp = camera_view_projection(width, height)
             self._vp_upload = np.ascontiguousarray(self._vp.reshape(4, 4).T)
             self._hud = (
@@ -624,6 +725,32 @@ class ChunithmGlRenderer:
             self._effect_font_path = font_path
             self._approximate_effects = approximate_effects
             self._lifecycle = LxchuLifecycle(score)
+            score = self._lifecycle.score
+            self.score = score
+            self._note_runtime = NoteRuntime(
+                assets.main,
+                score,
+                self._lifecycle,
+                sort_depth_camera=self._field_sort_depth,
+            )
+            self._air_runtime = AirRuntime(
+                assets.main,
+                score,
+                self._lifecycle,
+                sort_depth_camera=self._field_sort_depth,
+            )
+            self._effect_scene = effect_scene
+            if effect_scene is not None:
+                self._effect_gl = EffectGlRenderer(
+                    self.ctx,
+                    framebuffer=self.fbo,
+                )
+                if effect_textures is not None:
+                    upload_effect_texture_pngs(self._effect_gl, effect_textures)
+            elif effect_textures is not None:
+                raise RuntimeError("提供了 effect 纹理但没有配置 EffectScene")
+            self.note_unsupported: tuple[str, ...] = ()
+            self.air_unsupported: tuple[str, ...] = ()
             self._judgments = self._lifecycle.judgments
             self._note_variant, self._note_alternate = _note_model_flags(score.notes)
         except Exception:
@@ -631,6 +758,9 @@ class ChunithmGlRenderer:
             raise
 
     def close(self) -> None:
+        if self._effect_gl is not None:
+            self._effect_gl.close()
+            self._effect_gl = None
         for resource in reversed(self._owned):
             try:
                 resource.release()
@@ -686,6 +816,36 @@ class ChunithmGlRenderer:
             return self._textures[_texture_key(name)]
         except KeyError as exc:
             raise RuntimeError(f"缺少纹理 {name}") from exc
+
+    def _sampler(self, key: tuple[int, ...]) -> Any:
+        known = self._samplers.get(key)
+        if known is not None:
+            return known
+        address_u, address_v, min_filter, mag_filter, mip_filter, _, _ = key
+        if address_u == 2 or address_v == 2:
+            raise RuntimeError("Notes GL 的 mirrored repeat sampler 尚未实现")
+        filters = {
+            (1, 0): self._mgl.NEAREST,
+            (1, 1): self._mgl.NEAREST_MIPMAP_NEAREST,
+            (1, 2): self._mgl.NEAREST_MIPMAP_LINEAR,
+            (2, 0): self._mgl.LINEAR,
+            (2, 1): self._mgl.LINEAR_MIPMAP_NEAREST,
+            (2, 2): self._mgl.LINEAR_MIPMAP_LINEAR,
+        }
+        try:
+            minimum = filters[(min_filter, mip_filter)]
+        except KeyError as exc:
+            raise RuntimeError("Notes GL sampler filter 不受支持") from exc
+        maximum = self._mgl.NEAREST if mag_filter == 1 else self._mgl.LINEAR
+        sampler = self.ctx.sampler(
+            repeat_x=address_u == 1,
+            repeat_y=address_v == 1,
+            filter=(minimum, maximum),
+            anisotropy=1.0,
+        )
+        self._owned.append(sampler)
+        self._samplers[key] = sampler
+        return sampler
 
     def _program(self, name: str, pack: Pack | None = None) -> Any:
         if name in self._programs:
@@ -817,7 +977,7 @@ class ChunithmGlRenderer:
             self.ctx.enable(self._mgl.DEPTH_TEST)
         else:
             self.ctx.disable(self._mgl.DEPTH_TEST)
-        self.ctx.depth_mask = depth_write  # type: ignore[attr-defined]
+        self.fbo.depth_mask = depth_write
         depth_functions = (
             "never",
             "<",
@@ -900,6 +1060,7 @@ class ChunithmGlRenderer:
         additive: bool = False,
         depth_test: bool = True,
         depth_write: bool = False,
+        view_projection: np.ndarray | None = None,
     ) -> None:
         self._apply_render_state(
             drawable.commands,
@@ -909,18 +1070,38 @@ class ChunithmGlRenderer:
             additive=additive,
         )
         self._uniform_matrix(drawable.program, "uWorld", drawable.world)
-        self._uniform_matrix(drawable.program, "uViewProjection", self._vp)
+        self._uniform_matrix(
+            drawable.program,
+            "uViewProjection",
+            self._vp if view_projection is None else view_projection,
+        )
         self._apply_material_uniforms(drawable.program, drawable.uniforms)
+        if drawable.uv_transform is not None:
+            self._set_uniform(
+                drawable.program,
+                "uUvOffsetScale",
+                drawable.uv_transform,
+            )
         textures = drawable.textures
         if not textures and drawable.texture is not None:
             textures = (drawable.texture,)
-        for unit, texture in enumerate(textures):
+        units = drawable.texture_units or tuple(range(len(textures)))
+        if len(units) != len(textures):
+            raise RuntimeError("纹理 unit 数量与纹理数量不一致")
+        for unit, texture in zip(units, textures, strict=True):
             texture.use(unit)
             self._set_uniform(drawable.program, f"uTexture{unit}", unit)
+        if drawable.samplers:
+            if len(drawable.samplers) != len(units):
+                raise RuntimeError("sampler 数量与纹理 unit 数量不一致")
+            for unit, sampler in zip(units, drawable.samplers, strict=True):
+                sampler.use(unit)
         drawable.mesh.vao.render(
             self._mgl.TRIANGLES,
             vertices=drawable.mesh.index_count,
         )
+        if drawable.samplers:
+            self.ctx.clear_samplers(0, max(units, default=-1) + 1)
 
     def _field_drawable(
         self,
@@ -1007,75 +1188,170 @@ class ChunithmGlRenderer:
             commands=_commands(meta),
         )
 
-    def _render_field(self) -> None:
+    def _field_draws(self) -> list[SceneDraw]:
         main = self.assets.main
         static = _field_static_drawables(self, main)
-        self._render_barlines()
-        self._draw_mesh(
-            self._wall_drawable(),
-            blending=True,
-            depth_test=True,
-            depth_write=False,
+        divider_options = _meta(main, "field/divider-options")
+        divider_rows = divider_options.get("rows")
+        default_row = divider_options.get("defaultRow")
+        if not isinstance(divider_rows, list) or type(default_row) is not int:
+            raise RuntimeError("field/divider-options 元数据不合法")
+        plan = field_draw_plan(
+            field_mask_shown=self._field_mask_shown,
+            divider_row=default_row,
+            divider_count=len(divider_rows) - 1,
+            field_background_shown=self._field_background_shown,
         )
-        track_meta = _meta(main, "field/track/meta")
-        self._draw_mesh(
-            self._field_drawable(
-                mesh_name=str(track_meta["mesh"]),
-                program_name="track",
-                texture_name=None,
-                world=np.asarray(track_meta["world4x4"], dtype="f4").reshape(4, 4),
-                commands=_commands(track_meta),
-            ),
-            blending=True,
-            depth_test=True,
-            depth_write=False,
-        )
-        mask_meta = _meta(main, "field/mask/meta")
-        if self._field_mask_shown:
-            self._draw_mesh(
-                self._field_drawable(
-                    mesh_name=str(mask_meta["mesh"]),
-                    program_name=str(mask_meta["program"]),
-                    texture_name=None,
-                    uniforms={
-                        "uScalar": {"value": float(mask_meta.get("scalar", 1.0))}
-                    },
-                    world=np.asarray(mask_meta["worldMatrix4x4"], dtype="f4").reshape(
-                        4, 4
+        entries: list[SceneDraw] = []
+        if plan.barline:
+            entries.extend(self._barline_draws())
+        if plan.wall:
+            wall_meta = _meta(main, "field/wall/meta")
+            entries.append(
+                self._field_primitive_draw(
+                    self._wall_drawable(),
+                    wall_meta,
+                )
+            )
+        if plan.track:
+            track_meta = _meta(main, "field/track/meta")
+            entries.append(
+                self._field_primitive_draw(
+                    self._field_drawable(
+                        mesh_name=str(track_meta["mesh"]),
+                        program_name="track",
+                        texture_name=None,
+                        world=_field_matrix4(track_meta, "world4x4", "field track"),
+                        commands=_commands(track_meta),
                     ),
-                    commands=_commands(mask_meta),
-                ),
+                    track_meta,
+                )
+            )
+        if plan.mask:
+            mask_meta = _meta(main, "field/mask/meta")
+            entries.append(
+                self._field_primitive_draw(
+                    self._field_drawable(
+                        mesh_name=str(mask_meta["mesh"]),
+                        program_name=str(mask_meta["program"]),
+                        texture_name=None,
+                        uniforms={
+                            "uScalar": {"value": float(mask_meta.get("scalar", 1.0))}
+                        },
+                        world=_field_matrix4(
+                            mask_meta,
+                            "worldMatrix4x4",
+                            "field mask",
+                        ),
+                        commands=_commands(mask_meta),
+                    ),
+                    mask_meta,
+                )
+            )
+        if plan.statics:
+            for static_draw in static:
+                entries.append(
+                    self._field_model_draw(
+                        static_draw.drawable,
+                        pass_index=static_draw.pass_index,
+                        key=static_draw.key,
+                        sort_world3x4=static_draw.sort_world3x4,
+                        sort_distance_offset=static_draw.sort_distance_offset,
+                    )
+                )
+        if plan.divider:
+            divider_meta = _meta(main, f"field/divider/{default_row}")
+            order = _field_order(divider_meta, f"field/divider/{default_row}")
+            entries.append(
+                self._field_model_draw(
+                    self._field_drawable(
+                        mesh_name=str(divider_meta["mesh"]),
+                        program_name=str(divider_meta["program"]),
+                        texture_name=str(divider_meta["byColor"][self._line_color]),
+                        uniforms=divider_meta.get("uniforms", {}),
+                        world=_field_affine(
+                            divider_meta,
+                            "world3x4",
+                            f"field/divider/{default_row}",
+                        ),
+                        commands=_commands(divider_meta),
+                    ),
+                    pass_index=order.pass_index,
+                    key=order.key,
+                    sort_world3x4=order.sort_world3x4,
+                    sort_distance_offset=order.sort_distance_offset,
+                )
+            )
+        return entries
+
+    def _field_primitive_draw(
+        self,
+        drawable: _Drawable,
+        meta: Mapping[str, Any],
+    ) -> SceneDraw:
+        pass_index, key, sort_distance_offset = _field_head(meta, "Field primitive")
+        sort_position = _field_sort_numbers(
+            meta.get("sortPosition"),
+            3,
+            "Field primitive sortPosition",
+        )
+        depth = self._field_sort_depth.primitive(
+            sort_position,
+            sort_distance_offset,
+        )
+        return scene_draw(
+            pass_index=pass_index,
+            key=key,
+            depth=depth,
+            action=lambda: self._draw_mesh(
+                drawable,
                 blending=True,
                 depth_test=True,
                 depth_write=False,
-            )
-        divider_options = _meta(main, "field/divider-options")
-        default_row = int(divider_options.get("defaultRow", 0))
-        if default_row > 0:
-            divider_meta = _meta(main, f"field/divider/{default_row}")
-            divider = self._field_drawable(
-                mesh_name=str(divider_meta["mesh"]),
-                program_name=str(divider_meta["program"]),
-                texture_name=str(divider_meta["byColor"][self._line_color]),
-                uniforms=divider_meta.get("uniforms", {}),
-                world=_affine_matrix(divider_meta.get("world3x4", ())),
-                commands=_commands(divider_meta),
-            )
-            self._draw_mesh(divider, blending=True, depth_test=True, depth_write=False)
-        for item in static:
-            self._draw_mesh(item, blending=True, depth_test=True, depth_write=False)
+                view_projection=self._field_vp,
+            ),
+        )
 
-    def _render_barlines(self) -> None:
+    def _field_model_draw(
+        self,
+        drawable: _Drawable,
+        *,
+        pass_index: int,
+        key: int,
+        sort_world3x4: tuple[float, ...],
+        sort_distance_offset: float,
+    ) -> SceneDraw:
+        depth = self._field_sort_depth.model(
+            sort_world3x4,
+            sort_distance_offset,
+        )
+        return scene_draw(
+            pass_index=pass_index,
+            key=key,
+            depth=depth,
+            action=lambda: self._draw_mesh(
+                drawable,
+                blending=True,
+                depth_test=True,
+                depth_write=False,
+                view_projection=self._field_vp,
+            ),
+        )
+
+    def _barline_draws(self) -> list[SceneDraw]:
         bar_meta = _meta(self.assets.main, "field/barline")
         if not self.score.notes:
-            return
+            return []
         max_tick = max(note.end_tick for note in self.score.notes)
         color_index = min(len(bar_meta["byColor"]) - 1, self._line_color)
         program = self._program(str(bar_meta["program"]))
         mesh = self._mesh(str(bar_meta["mesh"]), program)
         texture = self._texture(str(bar_meta["byColor"][color_index]))
         uniforms = bar_meta.get("uniforms", {})
-        base_world = _affine_matrix(bar_meta.get("world3x4", ()))
+        order = _field_order(bar_meta, "field/barline")
+        base_world = _field_affine(bar_meta, "world3x4", "field/barline")
+        base_sort_world3x4 = order.sort_world3x4
+        result: list[SceneDraw] = []
         for tick in range(384, max_tick + 384, 384):
             note_ms = self.score.timeline.ms_at_tick(tick)
             z = depth_at(note_ms, self._frame_ms)
@@ -1085,19 +1361,26 @@ class ChunithmGlRenderer:
             world = base_world.copy()
             world[2, 2] = scale
             world[2, 3] = z
-            self._draw_mesh(
-                _Drawable(
-                    program=program,
-                    mesh=mesh,
-                    texture=texture,
-                    uniforms=uniforms,
-                    world=world,
-                    commands=_commands(bar_meta),
-                ),
-                blending=True,
-                depth_test=True,
-                depth_write=False,
+            sort_world3x4 = list(base_sort_world3x4)
+            sort_world3x4[10] = float(np.float32(scale))
+            sort_world3x4[11] = float(np.float32(z))
+            result.append(
+                self._field_model_draw(
+                    _Drawable(
+                        program=program,
+                        mesh=mesh,
+                        texture=texture,
+                        uniforms=uniforms,
+                        world=world,
+                        commands=_commands(bar_meta),
+                    ),
+                    pass_index=order.pass_index,
+                    key=order.key,
+                    sort_world3x4=tuple(sort_world3x4),
+                    sort_distance_offset=order.sort_distance_offset,
+                )
             )
+        return result
 
     def _render_note(
         self,
@@ -1544,7 +1827,203 @@ class ChunithmGlRenderer:
             _world_matrix(x, 0.0, z, float(sx), 1.0, 1.2999999523162842),
         )
 
-    def _render_notes(self) -> None:
+    def _render_note_instance(
+        self,
+        packet: NoteInstance,
+        binding: NoteGlBinding,
+    ) -> None:
+        """按已验证 material binding 消费 canonical note packet。"""
+        model = self.assets.main.entries.get(packet.model)
+        if model is None:
+            raise RuntimeError(f"缺少模型 {packet.model}")
+        del model
+        program = self._program(binding.program)
+        textures = tuple(self._texture(name) for name in binding.texture_names)
+        samplers = tuple(self._sampler(key) for key in binding.sampler_keys)
+        world = np.eye(4, dtype="f4")
+        world[:3, :4] = np.asarray(packet.world, dtype="f4").reshape(3, 4)
+        self._draw_mesh(
+            _Drawable(
+                program=program,
+                mesh=self._mesh(packet.mesh, program),
+                texture=textures[0] if textures else None,
+                uniforms=binding.uniforms,
+                world=world,
+                commands=dict(binding.commands),
+                textures=tuple(textures),
+                texture_units=binding.units,
+                samplers=samplers,
+                uv_transform=binding.uv_transform(),
+            ),
+            blending=True,
+            depth_test=True,
+            depth_write=False,
+            view_projection=self._field_vp,
+        )
+
+    def _render_band_draw(self, band: BandDraw) -> None:
+        """消费 ``bands_runtime`` 的 24-byte 顶点与真实 pack profile。"""
+        meta = _meta(self.assets.main, band.profile)
+        texture_name = meta.get("texture")
+        program_name = meta.get("program")
+        if not isinstance(texture_name, str) or not isinstance(program_name, str):
+            raise RuntimeError(f"band {band.profile} 元数据不完整")
+        program = self._program(program_name)
+        texture = self._texture(texture_name)
+        sampler_state = meta.get("sampler")
+        if not isinstance(sampler_state, Mapping):
+            raise RuntimeError(f"band {band.profile} 缺少 sampler")
+        try:
+            sampler_key = (
+                int(sampler_state["addressU"]),
+                int(sampler_state["addressV"]),
+                int(sampler_state["minFilter"]),
+                int(sampler_state["magFilter"]),
+                int(sampler_state["mipFilter"]),
+                int(sampler_state["maxMipLevel"]),
+                int(sampler_state["maxAnisotropy"]),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError(f"band {band.profile} sampler 不合法") from exc
+        sampler = self._sampler(sampler_key)
+        positions = np.asarray(
+            [(item.x, item.y, item.z) for item in band.vertices],
+            dtype="f4",
+        )
+        uvs = np.asarray([(item.u, item.v) for item in band.vertices], dtype="f4")
+        colors = np.asarray(
+            [
+                np.frombuffer(item.color.to_bytes(4, "little"), dtype="u1")
+                for item in band.vertices
+            ],
+            dtype="u1",
+        ).astype("f4") / np.float32(255.0)
+        position_buffer = self.ctx.buffer(positions.tobytes())
+        uv_buffer = self.ctx.buffer(uvs.tobytes())
+        color_buffer = self.ctx.buffer(colors.tobytes())
+        vao = self.ctx.vertex_array(
+            program,
+            [
+                (position_buffer, "3f", "aPosition"),
+                (uv_buffer, "2f", "aUv0"),
+                (color_buffer, "4f", "aColor"),
+            ],
+        )
+        try:
+            texture.use(0)
+            sampler.use(0)
+            self._uniform_matrix(program, "uViewProjection", self._field_vp)
+            self._set_uniform(program, "uTexture0", 0)
+            self._set_uniform(program, "uScalar1d4", band.scalar)
+            self._apply_material_uniforms(program, meta.get("uniforms", {}))
+            self._apply_render_state(
+                _commands(meta),
+                depth_test=True,
+                depth_write=False,
+                blending=True,
+                additive=False,
+            )
+            vao.render(self._mgl.TRIANGLES, vertices=len(band.vertices))
+        finally:
+            vao.release()
+            position_buffer.release()
+            uv_buffer.release()
+            color_buffer.release()
+            self.ctx.clear_samplers(0, 1)
+
+    def _note_draws(self) -> list[SceneDraw]:
+        if not self._approximate_effects:
+            result = self._note_runtime.evaluate(self._frame_ms / 1000.0)
+            air = self._air_runtime.evaluate(self._frame_ms / 1000.0)
+            unsupported = result.unsupported + air.unsupported
+            if unsupported:
+                raise RuntimeError(
+                    "中二谱面正式渲染存在未覆盖语义："
+                    + "；".join(dict.fromkeys(unsupported))
+                )
+            entries: list[SceneDraw] = []
+            for band in (*result.bands, *air.bands):
+                if band.pass_index is None or band.key is None or band.depth is None:
+                    raise RuntimeError(f"band {band.profile} 缺少最终排序字段")
+                if band.pass_index == 0:
+                    raise RuntimeError(
+                        f"band {band.profile} 位于按 depth 排序的 pass 0"
+                    )
+                entries.append(
+                    scene_draw(
+                        pass_index=_scene_note_pass(band.pass_index, band.key),
+                        key=band.key,
+                        depth=band.depth,
+                        action=lambda band=band: self._render_band_draw(band),
+                    )
+                )
+            for packet in (*result.instances, *air.instances):
+                material = self._note_runtime.material_for(
+                    packet.model,
+                    packet.mesh,
+                )
+                packet = replace(
+                    packet,
+                    pass_index=material.pass_index,
+                    depth=self._field_sort_depth.model(
+                        packet.sort_joint,
+                        material.sort_distance_offset,
+                    ),
+                    sort_distance_offset=material.sort_distance_offset,
+                    material_order=material.order,
+                )
+                if material.uv is not None and packet.frame is None:
+                    packet = replace(
+                        packet,
+                        frame=self._note_runtime.animation_frame_for(
+                            packet.model,
+                            packet.mesh,
+                            self._frame_ms / 1000.0,
+                        ),
+                    )
+                binding = build_note_gl_binding(packet, material)
+                entries.append(
+                    scene_draw(
+                        pass_index=binding.scene_pass,
+                        key=packet.key,
+                        depth=packet.depth,
+                        action=lambda packet=packet, binding=binding: (
+                            self._render_note_instance(packet, binding)
+                        ),
+                    )
+                )
+            self.note_unsupported = ()
+            self.air_unsupported = ()
+            return entries
+        self._render_approximate_notes()
+        return []
+
+    def _effect_draws(self) -> list[SceneDraw]:
+        if self._effect_scene is None:
+            return []
+        if self._effect_gl is None:
+            raise RuntimeError("effect scene 已配置但 GL renderer 未初始化")
+        packets = self._effect_scene.packets_at_fraction(
+            self._frame_ms / 1000.0,
+        )
+        frame = EffectGlFrame(
+            viewport=(self.width, self.height),
+            camera=self._field_camera,
+            depth=self._field_sort_depth,
+        )
+        entries = self._effect_gl.prepare(packets, frame)
+        return [
+            scene_draw(
+                pass_index=entry.pass_index,
+                key=entry.key,
+                depth=entry.depth,
+                action=lambda entry=entry: (entry.draw(), None)[1],
+            )
+            for entry in entries
+        ]
+
+    def _render_approximate_notes(self) -> None:
+        """显式诊断模式；不得用于一比一产物。"""
         visible: list[tuple[float, int, LxchuNote, float]] = []
         for index, note in enumerate(self.score.notes):
             note_ms = self.score.timeline.ms_at_tick(note.start_tick)
@@ -1648,7 +2127,7 @@ class ChunithmGlRenderer:
                 self.ctx.enable(self._mgl.BLEND)
                 self.ctx.blend_func = self._mgl.SRC_ALPHA, self._mgl.ONE
                 self.ctx.enable(self._mgl.DEPTH_TEST)
-                self.ctx.depth_mask = False  # type: ignore[attr-defined]
+                self.fbo.depth_mask = False
                 vao.render(self._mgl.TRIANGLES, vertices=6)
             finally:
                 vao.release()
@@ -1796,15 +2275,20 @@ class ChunithmGlRenderer:
     def render(self, seconds: float) -> bytes:
         """渲染一个 RGB24 帧。"""
         self._frame_ms = seconds * 1000.0
-        snapshot = self._lifecycle.snapshot(round(seconds * 120))
+        snapshot = self._lifecycle.snapshot(_step_for_seconds(seconds))
         self._hud_score = snapshot.hud.score
         self._hud_combo = snapshot.hud.combo
         self.fbo.use()
         self.ctx.viewport = (0, 0, self.width, self.height)
         # 关闭背景并隐藏 Stage 后，画布基准仍是纯黑；轨道/墙体自己提供所有层次。
         self.ctx.clear(0.0, 0.0, 0.0, 1.0, depth=1.0)
-        self._render_field()
-        self._render_notes()
+        entries = [
+            *self._field_draws(),
+            *self._note_draws(),
+            *self._effect_draws(),
+        ]
+        for draw in order_draws(entries):
+            draw.draw()
         if self._approximate_effects:
             self._render_effects()
         self.ctx.finish()
@@ -1843,11 +2327,123 @@ def _attribute_location(program: Any, name: str) -> int:
         return -1
 
 
+def _scene_note_pass(raw_pass: int, key: int) -> int:
+    """把 Note pack 的 model pass 映射到 scene pass。
+
+    对应落雪 ``Chart/chunithm/rendering/notes.ts`` 对 note frame entries 的映射：
+    0→8、1→12、2→16、3 按 key bit15 分到 4 或 24。
+    """
+    if raw_pass == 0:
+        return 8
+    if raw_pass == 1:
+        return 12
+    if raw_pass == 2:
+        return 16
+    if raw_pass == 3:
+        return 4 if key < 0x8000 else 24
+    raise RuntimeError(f"不支持的 note pass {raw_pass}")
+
+
+def _step_for_seconds(seconds: float) -> int:
+    """对应落雪 ``audioClock.ts::stepForSeconds``。"""
+    if not math.isfinite(seconds) or seconds <= 0:
+        return 0
+    step = math.floor(seconds * 120)
+    if seconds < step / 120.0:
+        step -= 1
+    if seconds >= (step + 1) / 120.0:
+        step += 1
+    return max(0, step)
+
+
 def _meta(pack: Pack, name: str) -> Mapping[str, Any]:
     entry = pack.entries.get(name)
     if entry is None or not isinstance(entry.meta, Mapping):
         raise RuntimeError(f"缺少资源表 {name}")
     return entry.meta
+
+
+def _field_finite_numbers(value: object, length: int, owner: str) -> tuple[float, ...]:
+    if not isinstance(value, (list, tuple)) or len(value) != length:
+        raise RuntimeError(f"{owner} 必须是 {length} 个有限数")
+    result: list[float] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise RuntimeError(f"{owner} 必须是 {length} 个有限数")
+        number = float(item)
+        if not math.isfinite(number):
+            raise RuntimeError(f"{owner} 必须是 {length} 个有限数")
+        result.append(number)
+    return tuple(result)
+
+
+def _field_sort_numbers(value: object, length: int, owner: str) -> tuple[float, ...]:
+    values = _field_finite_numbers(value, length, owner)
+    for number in values:
+        if float(np.float32(number)) != number:
+            raise RuntimeError(f"{owner} 必须由 binary32 值组成")
+    return values
+
+
+def _field_render_numbers(value: object, length: int, owner: str) -> tuple[float, ...]:
+    result: list[float] = []
+    for number in _field_finite_numbers(value, length, owner):
+        rounded = float(np.float32(number))
+        if not math.isfinite(rounded):
+            raise RuntimeError(f"{owner} 转成 binary32 后必须有限")
+        result.append(rounded)
+    return tuple(result)
+
+
+def _field_head(
+    meta: Mapping[str, Any],
+    owner: str,
+    *,
+    key_override: int | None = None,
+) -> tuple[int, int, float]:
+    pass_index = meta.get("passIndex")
+    key = meta.get("key") if key_override is None else key_override
+    offset = meta.get("sortDistanceOffset")
+    if type(pass_index) is not int:
+        raise RuntimeError(f"{owner} passIndex 不合法")
+    if type(key) is not int or not 0 <= key <= 0xFFFF:
+        raise RuntimeError(f"{owner} key 不合法")
+    if isinstance(offset, bool) or not isinstance(offset, (int, float)):
+        raise RuntimeError(f"{owner} sortDistanceOffset 不合法")
+    return pass_index, key, float(offset)
+
+
+def _field_order(meta: Mapping[str, Any], owner: str) -> _FieldOrder:
+    pass_index, key, offset = _field_head(meta, owner)
+    return _FieldOrder(
+        pass_index=pass_index,
+        key=key,
+        sort_distance_offset=offset,
+        sort_world3x4=_field_sort_numbers(
+            meta.get("world3x4"),
+            12,
+            f"{owner} world3x4",
+        ),
+    )
+
+
+def _field_affine(
+    meta: Mapping[str, Any],
+    key: str,
+    owner: str,
+) -> np.ndarray:
+    return _affine_matrix(_field_render_numbers(meta.get(key), 12, f"{owner} {key}"))
+
+
+def _field_matrix4(
+    meta: Mapping[str, Any],
+    key: str,
+    owner: str,
+) -> np.ndarray:
+    return np.asarray(
+        _field_render_numbers(meta.get(key), 16, f"{owner} {key}"),
+        dtype="f4",
+    ).reshape(4, 4)
 
 
 def _commands(source: Mapping[str, Any]) -> dict[int, int]:
@@ -1874,31 +2470,50 @@ def _commands(source: Mapping[str, Any]) -> dict[int, int]:
 
 def _field_static_drawables(
     renderer: ChunithmGlRenderer, pack: Pack
-) -> list[_Drawable]:
-    result: list[_Drawable] = []
+) -> list[_FieldStaticDraw]:
+    result: list[_FieldStaticDraw] = []
     for entry in pack.entries.values():
         if not entry.name.startswith("field/static/"):
             continue
+        model_key = entry.meta.get("key")
+        if type(model_key) is not int or not 0 <= model_key <= 0xFFFF:
+            raise RuntimeError(f"{entry.name} key 不合法")
         meshes = entry.meta.get("meshes")
         if not isinstance(meshes, list):
-            continue
+            raise RuntimeError(f"{entry.name} 缺少 meshes")
         for raw in meshes:
             if not isinstance(raw, Mapping):
-                continue
+                raise RuntimeError(f"{entry.name} mesh 元数据不合法")
             textures = raw.get("textures")
             texture_name: str | None = None
             if isinstance(textures, list) and textures:
                 first = textures[0]
                 if isinstance(first, Mapping) and isinstance(first.get("id"), str):
                     texture_name = str(first["id"])
+            drawable = renderer._field_drawable(
+                mesh_name=str(raw["mesh"]),
+                program_name=str(raw["program"]),
+                texture_name=texture_name,
+                uniforms=raw.get("uniforms", {}),
+                world=_field_affine(raw, "world3x4", entry.name),
+                commands=_commands(raw),
+            )
+            pass_index, _, offset = _field_head(
+                raw,
+                entry.name,
+                key_override=model_key,
+            )
             result.append(
-                renderer._field_drawable(
-                    mesh_name=str(raw["mesh"]),
-                    program_name=str(raw["program"]),
-                    texture_name=texture_name,
-                    uniforms=raw.get("uniforms", {}),
-                    world=_affine_matrix(raw.get("world3x4", ())),
-                    commands=_commands(raw),
+                _FieldStaticDraw(
+                    drawable=drawable,
+                    pass_index=pass_index,
+                    key=model_key,
+                    sort_world3x4=_field_sort_numbers(
+                        raw.get("world3x4"),
+                        12,
+                        f"{entry.name} world3x4",
+                    ),
+                    sort_distance_offset=offset,
                 )
             )
     return result
