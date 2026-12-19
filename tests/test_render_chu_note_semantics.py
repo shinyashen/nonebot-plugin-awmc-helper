@@ -115,6 +115,41 @@ def test_real_motion_supply_covers_clock_and_shared_frame_models():
     assert frame_of("note/model/133") is None
 
 
+def test_recorded_motion_clock_does_not_fall_back_to_shared_frame():
+    pack = _real_pack()
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_runtime import (  # noqa: E501
+        NoteRuntime,
+        NoteRuntimeError,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_material import (  # noqa: E501
+        read_note_model_materials,
+    )
+
+    material = read_note_model_materials(pack, "note/model/133").materials[0]
+    score = parse_lxchu_score(
+        parse_lxchu(
+            """
+&format=lxchu/1
+&title=TEST
+&artist=TEST
+&lv_3=1
+&chart_3=
+bpm 0 120
+tap 384 0-3
+""".lstrip(),
+            ChuDifficulty.MASTER,
+        )
+    )
+    runtime = NoteRuntime(pack, score)
+    with pytest.raises(NoteRuntimeError, match="recorded motion"):
+        runtime.animation_frame_for(material.model, material.mesh, 1.0)
+
+
 def test_material_pass_belongs_to_each_mesh_not_the_model():
     pack = _real_pack()
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_material import (  # noqa: E501
@@ -159,6 +194,23 @@ def test_real_2862_note_gl_bindings_use_material_pass_and_scene_pass():
         material.program for material in model.materials
     ]
     assert all(item.texture_names and item.sampler_keys for item in bindings)
+
+    tap_material = read_note_model_materials(pack, "note/model/66").materials[0]
+    tap_packet = NoteInstance(
+        record=4,
+        model=tap_material.model,
+        mesh=tap_material.mesh,
+        pass_index=tap_material.pass_index,
+        key=0x8000,
+        depth=0.0,
+        world=(1.0,) * 12,
+        sort_joint=(1.0,) * 12,
+    )
+    commands = dict(build_note_gl_binding(tap_packet, tap_material).commands)
+    assert commands[15] == 1
+    assert commands[24] == 25
+    assert commands[25] == 5
+    assert commands[168] == 15
 
 
 def test_real_exap_instance_uv_bytes_match_upstream_quantization():

@@ -22,6 +22,10 @@ import numpy as np
 
 from .pack import Pack
 from .sort_depth import SortDepthCamera
+from ...games.chunithm.chart_preview.lxchu_events import (
+    LxchuTimeline,
+    timeline_frames_at,
+)
 
 DEPTH_NEAR = np.float32(-600.0)
 DEPTH_FAR = np.float32(50.0)
@@ -31,7 +35,7 @@ WIDTH_EPS = np.float32(1.1920928955078125e-7)
 INTERNAL_WIDTH = np.float32(0.699999988079071)
 
 BAND_WHITE = 0xFFFFFFFF
-BAND_GREY = 0x20666666
+BAND_GREY = 0xFF666666
 SLIDE_PULSE_COLOUR = 0x20FFFFFF
 
 _FLAT_UP = (0, 2, 3, 0, 3, 1)
@@ -71,6 +75,13 @@ class BandDraw:
     pass_index: int
     key: int
     depth: float
+
+
+@dataclass(slots=True)
+class HoldBandStatics:
+    """单个 HOLD record 跨帧保留的 zero-depth 参考值。"""
+
+    zero_depth: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,8 +174,18 @@ def band_pulse(phase: float) -> float:
         return _f32(_f32(q) + np.float32(1.5))
     hi = 1.5 + q
     lo = q - (hi - 1.5)
-    # 输出 vertex scalar 最终仍是 binary32；保留 double 中间和后再舍入。
-    return _f32(hi + lo)
+    if not 1.0 <= hi < 2.0:
+        raise BandGeometryError("pulse sum 超出 [1,2)")
+    encoded = lo * 2.0**63
+    integer = math.floor(encoded)
+    fraction = encoded - integer
+    if fraction > 0.5 or (fraction == 0.5 and integer % 2 != 0):
+        integer += 1
+    residual = integer * 2.0**-63
+    rounded = _f32(hi)
+    if residual != 0.0 and abs(hi - rounded) == 2.0**-24:
+        return _f32(hi + (2.0**-24 if residual > 0 else -(2.0**-24)))
+    return rounded
 
 
 def _vertex(x: float, z: float, color: int, u: float, v: float) -> BandVertex:
@@ -236,6 +257,12 @@ def hold_band(
     mode: int,
     phase: float,
     profile: str,
+    head_frames_delta: float | None = None,
+    tail_frames_delta: float | None = None,
+    zero_depth: float | None = None,
+    statics: HoldBandStatics | None = None,
+    timeline: LxchuTimeline | None = None,
+    now_ms: float | None = None,
 ) -> BandDraw | None:
     """生成一条 HOLD band，语义对应 ``writeHoldBand``。
 
@@ -244,8 +271,25 @@ def hold_band(
     """
     if mode not in (0, 1, 2):
         raise BandGeometryError(f"未知 HOLD band mode {mode}")
-    a = _f32(start_z)
-    b = _f32(end_z)
+    z_a = _f32(start_z)
+    z_b = _f32(end_z)
+    carried = statics or HoldBandStatics()
+    if carried.zero_depth is None:
+        carried.zero_depth = _f32(zero_depth if zero_depth is not None else -65.0)
+    static_depth = _f32(carried.zero_depth)
+    tiny = False
+    p8 = 0.0
+    p10 = 0.0
+    if head_frames_delta is not None and tail_frames_delta is not None:
+        p8 = _f32(head_frames_delta)
+        p10 = _f32(tail_frames_delta)
+        tiny = DEPTH_EPS > _f32(p8 * p10)
+
+    a = z_a
+    b = z_b
+    if tiny and _f32(b - static_depth) > -DEPTH_EPS:
+        a = static_depth
+
     if DEPTH_NEAR > a and DEPTH_NEAR > b:
         return None
     if a > DEPTH_FAR and b > DEPTH_FAR:
@@ -257,16 +301,28 @@ def hold_band(
     half = _f32(_f32(width) * np.float32(0.5))
     x_left = lane_x(_f32(lane - half))
     x_right = lane_x(_f32(lane + half))
-    a_clipped = min(_f32(start_z), DEPTH_FAR)
+    a_clipped = min(_f32(z_a), DEPTH_FAR)
     a_clipped = max(a_clipped, DEPTH_NEAR)
-    b_clipped = min(_f32(end_z), DEPTH_FAR)
+    b_clipped = min(_f32(z_b), DEPTH_FAR)
     b_clipped = max(b_clipped, DEPTH_NEAR)
     inverse = _f32(1.0 / distance)
-    u_a = _f32(1.0 - _f32(inverse * abs(_f32(start_z - a_clipped))))
-    u_b = _f32(inverse * abs(_f32(b_clipped - end_z)))
+    u_a = _f32(1.0 - _f32(inverse * abs(_f32(z_a - a_clipped))))
+    u_b = _f32(inverse * abs(_f32(b_clipped - z_b)))
+    if tiny:
+        gap = _f32(z_b - static_depth)
+        if -DEPTH_EPS < gap or math.isnan(gap) or mode == 1:
+            a_clipped = static_depth
+            denominator = _f32(p10 - p8)
+            if not (denominator < DEPTH_EPS or math.isnan(denominator)):
+                u_a = _f32(p10 / denominator)
 
     color = BAND_GREY if mode == 2 else BAND_WHITE
-    scalar = band_pulse(phase) if mode == 1 else 1.0
+    pulse_clock = (
+        timeline_frames_at(timeline, now_ms)
+        if timeline is not None and now_ms is not None
+        else _f32(phase + np.float32(216_000.0))
+    )
+    scalar = band_pulse(pulse_clock) if mode == 1 else 1.0
     pass_index, key, depth = _band_packet(
         pack=pack,
         profile=profile,
@@ -698,6 +754,7 @@ __all__ = [
     "BandDraw",
     "BandGeometryError",
     "BandVertex",
+    "HoldBandStatics",
     "SlidePoint",
     "band_pulse",
     "half_width",
