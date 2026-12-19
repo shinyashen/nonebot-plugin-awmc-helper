@@ -1,5 +1,8 @@
 """中二运行时资源缓存测试。"""
 
+import json
+import hashlib
+
 import httpx
 import pytest
 
@@ -35,3 +38,213 @@ def test_resource_store_rejects_empty_response(tmp_path):
     with ChartResourceStore(tmp_path, client=client) as store:
         with pytest.raises(ChartVideoResourceError, match="资源为空"):
             store.fetch("https://example.invalid/empty")
+    assert not list(tmp_path.glob("*.bin"))
+
+
+def _pack(entries: dict[str, bytes]) -> bytes:
+    """构造只满足 EffectBundle 索引契约的 CHUNPACK。"""
+    offset = 12
+    while True:
+        records = []
+        cursor = offset
+        for name in sorted(entries):
+            data = entries[name]
+            records.append(
+                {"name": name, "offset": cursor, "length": len(data), "meta": {}}
+            )
+            cursor += len(data)
+        index = json.dumps({"entries": records}).encode()
+        next_offset = 12 + len(index)
+        if next_offset == offset:
+            break
+        offset = next_offset
+    payload = b"".join(entries[name] for name in sorted(entries))
+    return b"CHUNPACK" + len(index).to_bytes(4, "little") + index + payload
+
+
+def test_effect_bundles_follow_graph_mapping_and_texture_sha_contract():
+    from dataclasses import replace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import Pack
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        EngineAssets,
+        EngineManifest,
+        load_effect_bundle_set,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_decoder import (  # noqa: E501
+        EffectManifestEntry,
+        EffectResourceManifest,
+    )
+
+    png = b"published-png"
+    texture = {
+        "schema": "web-autoplay-effect-png-v1",
+        "textures": [
+            {
+                "resourceIndex": 0,
+                "levels": [
+                    {
+                        "width": 128,
+                        "height": 128,
+                        "asset": {
+                            "url": "images/a.png",
+                            "sha256": hashlib.sha256(png).hexdigest(),
+                        },
+                    }
+                ],
+                "tiers": {},
+            }
+        ],
+    }
+    graph = b"graph"
+    metadata_url = "https://example.test/effects/bundles/metadata.bin"
+    images_url = "https://example.test/effects/bundles/images.bin"
+    manifest = EffectResourceManifest(
+        entries={
+            7: EffectManifestEntry(
+                id=7,
+                graph_url="graphs/a.bin",
+                graph_sha256=hashlib.sha256(graph).hexdigest(),
+                textures_url="textures/a.json",
+                textures_sha256=hashlib.sha256(
+                    json.dumps(texture, separators=(",", ":")).encode()
+                ).hexdigest(),
+            )
+        },
+        bundle_urls={
+            "graphs/a.bin": "bundles/metadata.bin",
+            "textures/a.json": "bundles/metadata.bin",
+            "textures/images/a.png": "bundles/images.bin",
+        },
+    )
+    metadata = _pack(
+        {
+            "graphs/a.bin": graph,
+            "textures/a.json": json.dumps(texture, separators=(",", ":")).encode(),
+        }
+    )
+    images = _pack({"textures/images/a.png": png})
+    calls: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        calls.append(url)
+        return {metadata_url: metadata, images_url: images}[url]
+
+    effects = load_effect_bundle_set(
+        manifest,
+        [7],
+        manifest_url="https://example.test/effects/resources.json",
+        manifest_sha256="manifest",
+        fetch=fetch,
+    )
+    assert effects.graph_bundle_urls == {7: metadata_url}
+    assert effects.texture_bundle_urls == {7: metadata_url}
+    assert calls == [metadata_url]
+    texture_manifest = effects.textures(7)
+    assert texture_manifest is not None
+    level = texture_manifest.textures[0].levels[0]
+    assert level.asset_url == "textures/images/a.png"
+    assert level.asset_sha256 == hashlib.sha256(png).hexdigest()
+    assert effects.texture_asset_bundle_url(level.asset_url) == images_url
+    assert (
+        effects.read_texture_asset(
+            level.asset_url,
+            level.asset_sha256,
+            fetch=fetch,
+        )
+        == png
+    )
+    with pytest.raises(ValueError, match="SHA-256"):
+        effects.read_texture_asset(level.asset_url, "0" * 64, fetch=fetch)
+    assert (
+        replace(
+            effects,
+            bundle_sha256={metadata_url: "0" * 64},
+        ).fingerprint
+        != effects.fingerprint
+    )
+    pack = Pack(1, "chunithm", {}, b"pack")
+    base = EngineAssets(
+        EngineManifest("https://example.test/release/", "https://example.test/stages/"),
+        pack,
+        pack,
+        pack,
+        pack,
+        b"judge",
+        effects,
+    )
+    changed = replace(
+        base,
+        effects=replace(
+            effects,
+            bundle_sha256={metadata_url: "0" * 64},
+        ),
+    )
+    assert base.fingerprint != changed.fingerprint
+
+
+def test_effect_bundle_selection_rejects_unbundled_required_graph():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        select_effect_bundle_urls,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_decoder import (  # noqa: E501
+        EffectFormatError,
+        EffectManifestEntry,
+        EffectResourceManifest,
+    )
+
+    manifest = EffectResourceManifest(
+        entries={
+            1: EffectManifestEntry(1, "graphs/one.bin", "a", None, None),
+            2: EffectManifestEntry(2, "graphs/two.bin", "b", None, None),
+        },
+        bundle_urls={"graphs/one.bin": "bundles/one.bin"},
+    )
+    with pytest.raises(EffectFormatError, match="effect 2 graph"):
+        select_effect_bundle_urls(
+            manifest,
+            [2],
+            manifest_url="https://example.test/effects/resources.json",
+        )
+
+
+def test_effect_bundle_selection_is_driven_by_requested_resource_mapping():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        select_effect_bundle_urls,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_decoder import (  # noqa: E501
+        EffectManifestEntry,
+        EffectResourceManifest,
+    )
+
+    manifest = EffectResourceManifest(
+        entries={
+            1: EffectManifestEntry(
+                1,
+                "graphs/one.bin",
+                "one",
+                "textures/one.json",
+                "one-texture",
+            ),
+            2: EffectManifestEntry(
+                2,
+                "graphs/two.bin",
+                "two",
+                "textures/two.json",
+                "two-texture",
+            ),
+        },
+        bundle_urls={
+            "graphs/one.bin": "bundles/one.bin",
+            "textures/one.json": "bundles/one.bin",
+            "graphs/two.bin": "bundles/two.bin",
+            "textures/two.json": "bundles/two.bin",
+        },
+    )
+    graphs, textures, _resolved = select_effect_bundle_urls(
+        manifest,
+        [2],
+        manifest_url="https://example.test/effects/resources.json",
+    )
+    assert graphs == {2: "https://example.test/effects/bundles/two.bin"}
+    assert textures == {2: "https://example.test/effects/bundles/two.bin"}

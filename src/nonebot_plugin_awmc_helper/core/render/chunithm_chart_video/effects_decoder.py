@@ -17,6 +17,7 @@ import hashlib
 from typing import Any
 from pathlib import Path
 from dataclasses import dataclass
+from urllib.parse import urljoin
 from collections.abc import Mapping
 
 import brotli
@@ -347,6 +348,7 @@ class EffectTextureLevel:
     width: int
     height: int
     asset_url: str
+    asset_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -419,8 +421,14 @@ def decode_bundle(data: bytes) -> bytes:
 
 def parse_effect_texture_manifest(
     raw: Mapping[str, Any],
+    *,
+    manifest_url: str,
 ) -> EffectTextureManifest:
-    """解析 ``web-autoplay-effect-png-v1``；只保留 image/mip 描述，不解码 PNG。"""
+    """解析 ``web-autoplay-effect-png-v1``；只保留 image/mip 描述，不解码 PNG。
+
+    纹理清单中的 ``levels[].asset.url`` 相对于清单自身，而不是 effects 根目录。
+    这里立即转成与 ``resources.json.bundles`` key 一致的 canonical URL。
+    """
     if raw.get("schema") != EFFECT_TEXTURE_SCHEMA:
         raise EffectFormatError("不支持的 effect texture manifest schema")
     textures: list[EffectTextureSpec] = []
@@ -433,11 +441,21 @@ def parse_effect_texture_manifest(
             url = asset.get("url")
             if not isinstance(url, str):
                 raise EffectFormatError("texture level asset URL 缺失")
+            sha256 = asset.get("sha256")
+            if not isinstance(sha256, str):
+                raise EffectFormatError("texture level asset SHA-256 缺失")
             width = _integer(level.get("width"), "texture.level.width")
             height = _integer(level.get("height"), "texture.level.height")
             if width <= 0 or height <= 0:
                 raise EffectFormatError("texture level 尺寸必须为正")
-            levels.append(EffectTextureLevel(width, height, url))
+            levels.append(
+                EffectTextureLevel(
+                    width,
+                    height,
+                    urljoin(manifest_url, url),
+                    sha256,
+                )
+            )
         if not levels:
             raise EffectFormatError("effect texture 没有 mip levels")
         raw_tiers = texture.get("tiers", {})
@@ -451,7 +469,7 @@ def parse_effect_texture_manifest(
             url = tier.get("url")
             if not isinstance(url, str):
                 raise EffectFormatError(f"texture tier {name} URL 缺失")
-            tiers[name] = url
+            tiers[name] = urljoin(manifest_url, url)
         textures.append(
             EffectTextureSpec(
                 resource_index=_integer(
@@ -552,7 +570,10 @@ class EffectBundle:
             raise EffectFormatError(
                 f"effect texture {entry.textures_url} 不是 JSON"
             ) from exc
-        return parse_effect_texture_manifest(_object(raw, entry.textures_url))
+        return parse_effect_texture_manifest(
+            _object(raw, entry.textures_url),
+            manifest_url=entry.textures_url,
+        )
 
 
 def effect_id_for_graph(manifest: EffectResourceManifest, graph_url: str) -> int:

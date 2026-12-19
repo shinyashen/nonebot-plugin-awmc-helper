@@ -7,26 +7,38 @@
 - ``drawGroups.ts``：pass 内 key/depth 排序与稳定 tie-break；
 - ``slideBand.ts`` / ``holdBand.ts``：band 顶点由 ``bands_runtime`` 生成。
 
-尚未完整覆盖的 AIR-HOLD/AIR-SLIDE body 与 ladder state 会进入 ``unsupported``，调用方
-不得静默把它们当作 parity 完成。
+本模块只拥有 ground note 主模型与 HOLD/SLIDE/CRUSH band。普通 AIR、AIR-HOLD 与
+AIR-SLIDE 由 ``air_runtime`` 单独生产，避免同一条挂接被两个 runtime 重复绘制。
 """
 
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from typing import Any, cast
 from dataclasses import dataclass
 
 import numpy as np
 
 from .pack import Pack
+from .sort_depth import SortDepthCamera
+from .motion_clock import (
+    TIMELINE_ORIGIN,
+    MotionTick,
+    MotionSupply,
+    extap_frame,
+    create_motion_supply,
+)
 from .bands_runtime import BandDraw, SlidePoint, hold_band, slide_bands
+from .note_material import (
+    NoteMaterial,
+    NoteMaterialError,
+    NoteModelMaterials,
+    read_note_model_materials,
+)
 from ...games.chunithm.chart_preview.lxchu_events import (
-    LxchuAir,
     LxchuNote,
     LxchuScore,
-    LxchuAirHold,
-    LxchuAirSlide,
     LxchuTimeline,
     LxchuObjectKind,
 )
@@ -157,151 +169,6 @@ CRUSH_REST_MODELS = (
     375,
     374,
 )
-AIR_MODELS = (
-    161,
-    160,
-    159,
-    158,
-    157,
-    156,
-    155,
-    154,
-    153,
-    152,
-    151,
-    150,
-    149,
-    148,
-    147,
-    146,
-    177,
-    176,
-    175,
-    174,
-    173,
-    172,
-    171,
-    170,
-    169,
-    168,
-    167,
-    166,
-    165,
-    164,
-    163,
-    162,
-    177,
-    176,
-    175,
-    174,
-    173,
-    172,
-    171,
-    170,
-    169,
-    168,
-    167,
-    166,
-    165,
-    164,
-    163,
-    162,
-    193,
-    192,
-    191,
-    190,
-    189,
-    188,
-    187,
-    186,
-    185,
-    184,
-    183,
-    182,
-    181,
-    180,
-    179,
-    178,
-    209,
-    208,
-    207,
-    206,
-    205,
-    204,
-    203,
-    202,
-    201,
-    200,
-    199,
-    198,
-    197,
-    196,
-    195,
-    194,
-    209,
-    208,
-    207,
-    206,
-    205,
-    204,
-    203,
-    202,
-    201,
-    200,
-    199,
-    198,
-    197,
-    196,
-    195,
-    194,
-)
-AIR_DIRECTION = {
-    "up": 0,
-    "upright": 1,
-    "upleft": 2,
-    "down": 3,
-    "downright": 4,
-    "downleft": 5,
-}
-AIR_HOLD_ELEMENT_FIRST = (
-    357,
-    356,
-    355,
-    354,
-    353,
-    352,
-    351,
-    350,
-    349,
-    348,
-    347,
-    346,
-    345,
-    344,
-    343,
-    342,
-)
-AIR_HOLD_ELEMENT_SECOND = (
-    373,
-    372,
-    371,
-    370,
-    369,
-    368,
-    367,
-    366,
-    365,
-    364,
-    363,
-    362,
-    361,
-    360,
-    359,
-    358,
-)
-AIR_SLIDE_NODE_FIRST = AIR_HOLD_ELEMENT_FIRST
-AIR_SLIDE_NODE_SECOND = AIR_HOLD_ELEMENT_SECOND
-
 SLIDE_BODY_PROFILE = "note/band/slide/4/1"
 SLIDE_CENTRE_PROFILE = "note/band/slide/3/2"
 SLIDE_PULSE_PROFILE = "note/band/slide/3/3"
@@ -323,10 +190,11 @@ class ModelPlan:
     width_step: int
     units: float | None
     meshes: tuple[str, ...]
+    suffix: str = ""
 
     @property
     def entry_name(self) -> str:
-        return f"note/model/{self.id}"
+        return f"note/model/{self.id}{self.suffix}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,6 +209,10 @@ class NoteInstance:
     depth: float
     world: tuple[float, ...]
     sort_joint: tuple[float, ...]
+    sort_distance_offset: float = 0.0
+    material_order: int = 0
+    uv_clocked: bool = False
+    uv_bytes: bool = False
     frame: float | None = None
 
 
@@ -389,16 +261,27 @@ def width_priority(width: int, base: int, step: int) -> int:
     return 0 if signed < 0 else 255 if signed > 255 else signed
 
 
-def _model_plan(pack: Pack, model_id: int) -> ModelPlan:
-    entry = pack.entries.get(f"note/model/{model_id}")
+def _model_plan(pack: Pack, model_id: int | str) -> ModelPlan:
+    entry_name = f"note/model/{model_id}" if isinstance(model_id, int) else model_id
+    entry = pack.entries.get(entry_name)
     if entry is None:
-        raise NoteRuntimeError(f"缺少模型 note/model/{model_id}")
+        raise NoteRuntimeError(f"缺少模型 {entry_name}")
+    prefix = "note/model/"
+    base_name = entry_name.removeprefix(prefix)
+    numeric, separator, suffix = base_name.partition("~")
+    if not entry_name.startswith(prefix):
+        raise NoteRuntimeError(f"模型名不属于 note/model：{entry_name}")
+    try:
+        numeric_id = int(numeric)
+    except ValueError as exc:
+        raise NoteRuntimeError(f"模型名不合法：{entry_name}") from exc
+    model_suffix = f"~{suffix}" if separator else ""
     meta = entry.meta
     meshes = meta.get("meshes")
     if not isinstance(meshes, list) or not all(
         isinstance(mesh, str) for mesh in meshes
     ):
-        raise NoteRuntimeError(f"模型 {model_id} 缺少 meshes")
+        raise NoteRuntimeError(f"模型 {entry_name} 缺少 meshes")
     initial_key = meta.get("initialKey", 0)
     layer = meta.get("layer", 0)
     pass_index = meta.get("pass", 0)
@@ -409,9 +292,9 @@ def _model_plan(pack: Pack, model_id: int) -> ModelPlan:
         type(value) is int
         for value in (initial_key, layer, pass_index, width_base, width_step)
     ):
-        raise NoteRuntimeError(f"模型 {model_id} 排序元数据不合法")
+        raise NoteRuntimeError(f"模型 {entry_name} 排序元数据不合法")
     return ModelPlan(
-        id=model_id,
+        id=numeric_id,
         initial_key=cast(int, initial_key),
         layer=cast(int, layer),
         pass_index=cast(int, pass_index),
@@ -419,6 +302,7 @@ def _model_plan(pack: Pack, model_id: int) -> ModelPlan:
         width_step=cast(int, width_step),
         units=float(units) if isinstance(units, (int, float)) and units > 0 else None,
         meshes=tuple(meshes),
+        suffix=model_suffix,
     )
 
 
@@ -569,24 +453,33 @@ def note_depth(
     )
 
 
+def timeline_frames_at(timeline: LxchuTimeline, now_ms: float) -> float:
+    """复刻 ``extapClock.ts::timelineFramesAt`` 的 DCM scroll 积分。"""
+    position = _f32(now_ms)
+    for event in timeline.scrolls:
+        start = _f32(timeline.ms_at_tick(event.start_tick))
+        if start >= _f32(now_ms):
+            break
+        end = _f32(timeline.ms_at_tick(event.end_tick))
+        position = _f32(
+            position
+            + _f32(_f32(min(_f32(now_ms), end) - start) * _f32(event.value - 1.0))
+        )
+        if _f32(now_ms) < end:
+            break
+    return float(_f32(_f32(position * np.float32(0.06)) + np.float32(TIMELINE_ORIGIN)))
+
+
 def _sort_instances(instances: list[NoteInstance]) -> tuple[NoteInstance, ...]:
-    # pass 3 按 key bit15 映射到 4/24；其余 model pass 直接使用。
-    pass_map = {0: 8, 1: 12, 2: 16, 3: 4}
+    """复刻 NoteRenderer 在 raw pass 内的提交顺序；不改写 raw pass。"""
     buckets: dict[int, list[NoteInstance]] = {}
     for instance in instances:
-        pass_index = pass_map.get(instance.pass_index, instance.pass_index)
-        if instance.pass_index == 3 and instance.key >= 0x8000:
-            pass_index = 24
-        buckets.setdefault(pass_index, []).append(instance)
+        buckets.setdefault(instance.pass_index, []).append(instance)
     result: list[NoteInstance] = []
     for pass_index in sorted(buckets):
         items = buckets[pass_index]
-        if pass_index in {8, 12}:
-            items.sort(key=lambda item: item.depth)
-        elif pass_index == 4:
-            items.sort(key=lambda item: (item.key, -item.depth))
-        elif pass_index == 24:
-            items.sort(key=lambda item: (-item.key, -item.depth))
+        if pass_index == 0:
+            items.sort(key=lambda item: item.depth, reverse=True)
         else:
             items.sort(key=lambda item: (item.key, -item.depth))
         result.extend(items)
@@ -597,12 +490,93 @@ class NoteRuntime:
     """一张谱面的模型计划与逐帧 packet evaluator。"""
 
     def __init__(
-        self, pack: Pack, score: LxchuScore, lifecycle: LxchuLifecycle | None = None
+        self,
+        pack: Pack,
+        score: LxchuScore,
+        lifecycle: LxchuLifecycle | None = None,
+        *,
+        sort_depth_camera: SortDepthCamera | None = None,
     ):
         self.pack = pack
         self.score = score
         self.lifecycle = lifecycle or LxchuLifecycle(score)
         self.variant, self.alternate = _note_flags(score.notes)
+        self._materials: dict[str, NoteModelMaterials] = {}
+        self._uv_animations: dict[str, Any] = {}
+        self._motion: MotionSupply = create_motion_supply(pack)
+        self.sort_depth_camera = sort_depth_camera
+        slide_events: dict[int, list[tuple[float, int]]] = {}
+        for event in score.slide_events:
+            slide_events.setdefault(event.note, []).append(
+                (event.time_seconds, event.mode)
+            )
+        self._slide_events = slide_events
+
+    def _sort_depth(self) -> SortDepthCamera:
+        if self.sort_depth_camera is None:
+            from .field_camera import read_field_camera_frame
+
+            self.sort_depth_camera = read_field_camera_frame(
+                self.pack,
+                1280,
+                720,
+            ).sort_depth_camera()
+        return self.sort_depth_camera
+
+    def _model_materials(self, model: str) -> NoteModelMaterials:
+        known = self._materials.get(model)
+        if known is not None:
+            return known
+        try:
+            materials = read_note_model_materials(
+                self.pack,
+                model,
+                animations=self._uv_animations,
+            )
+        except NoteMaterialError as exc:
+            raise NoteRuntimeError(str(exc)) from exc
+        self._materials[model] = materials
+        return materials
+
+    def material_for(self, model: str, mesh: str) -> NoteMaterial:
+        """供 GL 层读取同一份已校验的 material binding。"""
+        return self._model_materials(model).by_mesh(mesh)
+
+    def animation_frame_for(
+        self,
+        model: str,
+        mesh: str,
+        seconds: float,
+    ) -> float | None:
+        """为 AIR 等另一 producer 求 material 的 canonical 动画 frame。"""
+        if not math.isfinite(seconds) or seconds < 0:
+            raise NoteRuntimeError("seconds 必须是非负有限数")
+        material = self.material_for(model, mesh)
+        if material.uv is None:
+            return None
+        timeline_frames = timeline_frames_at(
+            self.score.timeline,
+            seconds * 1000.0,
+        )
+        tick = MotionTick(0.5, False)
+        frame = (
+            self._motion.at(timeline_frames, tick)(model)
+            if material.uv.clocked
+            else extap_frame(timeline_frames, tick)
+        )
+        if frame is None:
+            raise NoteRuntimeError(
+                f"{model} {mesh} 缺 recorded motion frame，不能猜 shared frame"
+            )
+        return frame
+
+    def _slide_mode_at(self, record: int, step: int) -> int | None:
+        values = self._slide_events.get(record)
+        if not values:
+            return None
+        times = [value[0] for value in values]
+        index = bisect_right(times, step / 120.0) - 1
+        return values[index][1] if index >= 0 else None
 
     def _instances_for_model(
         self,
@@ -612,23 +586,47 @@ class NoteRuntime:
         world: tuple[float, ...],
         depth: float,
         width: int,
+        frame_of: Any,
+        shared_frame: float,
     ) -> list[NoteInstance]:
         priority = width_priority(width, model.width_base, model.width_step)
         key = sort_key(model.initial_key, model.layer, priority)
+        materials = self._model_materials(model.entry_name)
         instances: list[NoteInstance] = []
         for mesh in model.meshes:
             mesh_matrix = _mesh_matrix(self.pack, mesh)
             composed = _multiply_affine(world, mesh_matrix)
+            material = materials.by_mesh(mesh)
+            scene_depth = self._sort_depth().model(
+                mesh_matrix,
+                material.sort_distance_offset,
+            )
+            frame = None
+            if material.uv is not None:
+                frame = (
+                    frame_of(model.entry_name) if material.uv.clocked else shared_frame
+                )
             instances.append(
                 NoteInstance(
                     record=record,
                     model=model.entry_name,
                     mesh=mesh,
-                    pass_index=model.pass_index,
+                    pass_index=material.pass_index,
                     key=key,
-                    depth=depth,
+                    depth=scene_depth,
                     world=composed,
                     sort_joint=mesh_matrix,
+                    sort_distance_offset=material.sort_distance_offset,
+                    material_order=material.order,
+                    uv_clocked=(
+                        material.uv.clocked if material.uv is not None else False
+                    ),
+                    uv_bytes=(
+                        material.uv.instance_uv_bytes
+                        if material.uv is not None
+                        else False
+                    ),
+                    frame=frame,
                 )
             )
         return instances
@@ -674,13 +672,20 @@ class NoteRuntime:
         return tuple(points)
 
     def _bands(
-        self, state: LxchuVisibleNote, *, now_ms: float, speed: float
+        self,
+        state: LxchuVisibleNote,
+        *,
+        now_ms: float,
+        speed: float,
+        step: int,
     ) -> list[BandDraw]:
         note = state.note
         if note.kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLA}:
             start = self.score.timeline.ms_at_tick(note.start_tick)
             end = self.score.timeline.ms_at_tick(note.end_tick)
             draw = hold_band(
+                pack=self.pack,
+                sort_depth_camera=self._sort_depth(),
                 lane=float(note.lane) + note.width * 0.5,
                 width=float(note.width),
                 start_z=note_depth(self.score.timeline, start, now_ms, speed=speed),
@@ -691,12 +696,18 @@ class NoteRuntime:
             )
             return [draw] if draw is not None else []
         if note.kind is LxchuObjectKind.SLIDE:
+            mode = self._slide_mode_at(state.index, step)
+            if mode is None or mode == 3:
+                return []
             return list(
                 slide_bands(
+                    pack=self.pack,
+                    sort_depth_camera=self._sort_depth(),
+                    priority_width=note.width,
                     points=self._points(note, now_ms=now_ms, speed=speed),
                     now_ms=now_ms,
-                    mode=0,
-                    phase=now_ms * 0.06,
+                    mode=mode,
+                    phase=timeline_frames_at(self.score.timeline, now_ms),
                     body_profile=SLIDE_BODY_PROFILE,
                     centre_profile=SLIDE_CENTRE_PROFILE,
                     pulse_profile=SLIDE_PULSE_PROFILE,
@@ -705,6 +716,9 @@ class NoteRuntime:
         if note.kind is LxchuObjectKind.CRUSH:
             return list(
                 slide_bands(
+                    pack=self.pack,
+                    sort_depth_camera=self._sort_depth(),
+                    priority_width=note.width,
                     points=self._points(note, now_ms=now_ms, speed=speed),
                     now_ms=now_ms,
                     mode=0,
@@ -721,6 +735,10 @@ class NoteRuntime:
             raise NoteRuntimeError("seconds 必须是有限数")
         now_ms = seconds * 1000.0
         step = round(seconds * 120)
+        tick = MotionTick(0.5, False)
+        timeline_frames = timeline_frames_at(self.score.timeline, now_ms)
+        frame_of = self._motion.at(timeline_frames, tick)
+        shared_frame = extap_frame(timeline_frames, tick)
         snapshot = self.lifecycle.snapshot(step)
         instances: list[NoteInstance] = []
         bands: list[BandDraw] = []
@@ -760,6 +778,8 @@ class NoteRuntime:
                             world=world,
                             depth=head_z,
                             width=note.width,
+                            frame_of=frame_of,
+                            shared_frame=shared_frame,
                         )
                     )
 
@@ -791,6 +811,8 @@ class NoteRuntime:
                             world=world,
                             depth=tail_z,
                             width=note.width,
+                            frame_of=frame_of,
+                            shared_frame=shared_frame,
                         )
                     )
             elif note.kind is LxchuObjectKind.SLIDE:
@@ -824,6 +846,8 @@ class NoteRuntime:
                             world=world,
                             depth=end_z,
                             width=segment.width,
+                            frame_of=frame_of,
+                            shared_frame=shared_frame,
                         )
                     )
             elif note.kind is LxchuObjectKind.CRUSH:
@@ -866,108 +890,18 @@ class NoteRuntime:
                                 world=world,
                                 depth=end_z,
                                 width=segment.width,
+                                frame_of=frame_of,
+                                shared_frame=shared_frame,
                             )
                         )
-            for attachment in note.attachments:
-                if isinstance(attachment, LxchuAir):
-                    tick = note.end_tick
-                    direction = attachment.direction
-                    model_id = AIR_MODELS[
-                        AIR_DIRECTION.get(direction, 0) * 16 + width_index(note.width)
-                    ]
-                    model = _model_plan(self.pack, model_id)
-                    air_ms = self.score.timeline.ms_at_tick(tick)
-                    air_z = note_depth(self.score.timeline, air_ms, now_ms)
-                    sx = (
-                        1.0
-                        if not model.units
-                        else float(_f32(note.width) / _f32(model.units))
-                    )
-                    if direction in {"upleft", "downright"}:
-                        sx = -sx
-                    world = _write_matrix(
-                        lane_position(note.lane, note.width),
-                        0.0,
-                        air_z,
-                        sx,
-                        1.0,
-                        float(MODEL_SCALE_Z),
-                    )
-                    instances.extend(
-                        self._instances_for_model(
-                            record=index,
-                            model=model,
-                            world=world,
-                            depth=air_z,
-                            width=note.width,
-                        )
-                    )
-                elif isinstance(attachment, LxchuAirHold):
-                    unsupported.add("AIR-HOLD body/tail band")
-                    for segment in note.segments:
-                        end_ms = self.score.timeline.ms_at_tick(
-                            attachment.end_tick
-                            if segment is note.segments[-1]
-                            else segment.end_tick
-                        )
-                        end_z = note_depth(self.score.timeline, end_ms, now_ms)
-                        for ids in (AIR_HOLD_ELEMENT_FIRST, AIR_HOLD_ELEMENT_SECOND):
-                            model = _template_model(
-                                self.pack, ids, width_index(note.width)
-                            )
-                            world = _write_matrix(
-                                lane_position(note.lane, note.width),
-                                15.723999977111816,
-                                end_z,
-                                1.0,
-                                1.0,
-                                1.0,
-                            )
-                            instances.extend(
-                                self._instances_for_model(
-                                    record=index,
-                                    model=model,
-                                    world=world,
-                                    depth=end_z,
-                                    width=note.width,
-                                )
-                            )
-                elif isinstance(attachment, LxchuAirSlide):
-                    unsupported.add("AIR-SLIDE three-layer band")
-                    for segment in attachment.segments:
-                        end_ms = self.score.timeline.ms_at_tick(segment.end_tick)
-                        end_z = note_depth(self.score.timeline, end_ms, now_ms)
-                        height = _f32(segment.height_tenths * 0.1)
-                        y = _f32(
-                            _f32(
-                                _f32(height - np.float32(1.0))
-                                * np.float32(3.8934998512268066)
-                            )
-                            + np.float32(0.14999961853027344)
-                        )
-                        for ids in (AIR_SLIDE_NODE_FIRST, AIR_SLIDE_NODE_SECOND):
-                            model = _template_model(
-                                self.pack, ids, width_index(segment.width)
-                            )
-                            world = _write_matrix(
-                                lane_position(segment.lane, segment.width),
-                                float(y),
-                                end_z,
-                                1.0,
-                                1.0,
-                                1.0,
-                            )
-                            instances.extend(
-                                self._instances_for_model(
-                                    record=index,
-                                    model=model,
-                                    world=world,
-                                    depth=end_z,
-                                    width=segment.width,
-                                )
-                            )
-
-            bands.extend(self._bands(state, now_ms=now_ms, speed=float(SPEED)))
+            bands.extend(
+                self._bands(
+                    state,
+                    now_ms=now_ms,
+                    speed=float(SPEED),
+                    step=step,
+                )
+            )
         return NoteEvaluateResult(
             instances=_sort_instances(instances),
             bands=tuple(bands),
@@ -991,5 +925,6 @@ __all__ = [
     "lane_position",
     "note_depth",
     "sort_key",
+    "timeline_frames_at",
     "width_priority",
 ]

@@ -230,6 +230,8 @@ class LxchuNote:
     end_tick: int
     lane: int
     width: int
+    # 主对象自身的尾 tick；``end_tick`` 在挂接 AIR 后可能扩展到整条对象链。
+    body_end_tick: int | None = None
     ex_effect: str | None = None
     sla_count: int | None = None
     crush_height_tenths: int | None = None
@@ -240,12 +242,57 @@ class LxchuNote:
 
 
 @dataclass(frozen=True, slots=True)
+class LxchuAirModelEvent:
+    """lifecycle bake 观测到的 AIR 部件显隐状态。"""
+
+    time_seconds: float
+    note: int
+    part: int
+    shown: bool
+
+
+@dataclass(frozen=True, slots=True)
+class LxchuAirBandEvent:
+    """lifecycle bake 观测到的 AIR band 模式变更。"""
+
+    time_seconds: float
+    note: int
+    mode: int
+
+
+@dataclass(frozen=True, slots=True)
+class LxchuBandEvent:
+    """HOLD/SLIDE 主 band 的状态变更。"""
+
+    time_seconds: float
+    note: int
+    state: int
+
+
+@dataclass(frozen=True, slots=True)
+class LxchuSlideEvent:
+    """SLIDE band 的状态变更。"""
+
+    time_seconds: float
+    note: int
+    mode: int
+
+
+@dataclass(frozen=True, slots=True)
 class LxchuScore:
-    """文档、时间轴与对象的组合。"""
+    """文档、时间轴、对象与可选 bake 观测事件的组合。
+
+    当前 ``lxchu/1`` 正文不直接携带 ``airmodel``/``airband``；这两列由生命周期
+    bake 生成。离线器尚未重放完整生命周期时保持为空，AIR 渲染必须显式失败。
+    """
 
     document: LxchuDocument
     timeline: LxchuTimeline
     notes: tuple[LxchuNote, ...]
+    air_model_events: tuple[LxchuAirModelEvent, ...] = ()
+    air_band_events: tuple[LxchuAirBandEvent, ...] = ()
+    band_events: tuple[LxchuBandEvent, ...] = ()
+    slide_events: tuple[LxchuSlideEvent, ...] = ()
 
 
 class _Cursor:
@@ -440,6 +487,7 @@ def _parse_note(line: LxchuLine) -> LxchuNote:
             end_tick=tick,
             lane=lane,
             width=width,
+            body_end_tick=tick,
             ex_effect=ex,
         )
     if kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLA}:
@@ -454,6 +502,7 @@ def _parse_note(line: LxchuLine) -> LxchuNote:
                 end_tick=end,
                 lane=lane,
                 width=width,
+                body_end_tick=end,
                 ex_effect=ex,
             )
         count = cursor.integer("SLA count")
@@ -464,6 +513,7 @@ def _parse_note(line: LxchuLine) -> LxchuNote:
             end_tick=end,
             lane=lane,
             width=width,
+            body_end_tick=end,
             sla_count=count,
         )
     if kind is LxchuObjectKind.SLIDE:
@@ -495,6 +545,7 @@ def _parse_note(line: LxchuLine) -> LxchuNote:
             end_tick=tail,
             lane=lane,
             width=width,
+            body_end_tick=tail,
             ex_effect=ex,
             segments=tuple(segments),
         )
@@ -540,6 +591,7 @@ def _parse_note(line: LxchuLine) -> LxchuNote:
         end_tick=tail,
         lane=lane,
         width=width,
+        body_end_tick=tail,
         crush_height_tenths=height,
         crush_color=color,
         crush_every=every,
@@ -682,9 +734,12 @@ def parse_lxchu_score(document: LxchuDocument) -> LxchuScore:
 __all__ = [
     "RESOLUTION",
     "LxchuAir",
+    "LxchuAirBandEvent",
     "LxchuAirHold",
+    "LxchuAirModelEvent",
     "LxchuAirSlide",
     "LxchuAttachment",
+    "LxchuBandEvent",
     "LxchuBpmEvent",
     "LxchuMeterEvent",
     "LxchuNote",
@@ -692,6 +747,7 @@ __all__ = [
     "LxchuScore",
     "LxchuScrollEvent",
     "LxchuSegment",
+    "LxchuSlideEvent",
     "LxchuSpeedEvent",
     "LxchuTimeline",
     "LxchuTimelineEvent",

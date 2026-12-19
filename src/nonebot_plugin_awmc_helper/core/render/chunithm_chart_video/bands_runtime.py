@@ -20,6 +20,9 @@ from dataclasses import replace, dataclass
 
 import numpy as np
 
+from .pack import Pack
+from .sort_depth import SortDepthCamera
+
 DEPTH_NEAR = np.float32(-600.0)
 DEPTH_FAR = np.float32(50.0)
 DEPTH_EPS = np.float32(9.999999974752427e-7)
@@ -29,6 +32,7 @@ INTERNAL_WIDTH = np.float32(0.699999988079071)
 
 BAND_WHITE = 0xFFFFFFFF
 BAND_GREY = 0x20666666
+SLIDE_PULSE_COLOUR = 0x20FFFFFF
 
 _FLAT_UP = (0, 2, 3, 0, 3, 1)
 _FLAT_DOWN = (0, 3, 2, 0, 1, 3)
@@ -64,6 +68,9 @@ class BandDraw:
     layer: BandLayer
     vertices: tuple[BandVertex, ...]
     scalar: float
+    pass_index: int
+    key: int
+    depth: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,8 +178,57 @@ def _vertex(x: float, z: float, color: int, u: float, v: float) -> BandVertex:
     )
 
 
+def _sort_key(initial_key: int, layer: int, width_priority: int) -> int:
+    if not 0 <= initial_key <= 0xFFFF:
+        raise BandGeometryError(f"非法 initial key {initial_key}")
+    if not 0 <= layer <= 255:
+        raise BandGeometryError(f"非法 layer {layer}")
+    if not 0 <= width_priority <= 255:
+        raise BandGeometryError(f"非法 width priority {width_priority}")
+    return (initial_key & 0x8000) | ((layer << 8) & 0x7F00) | width_priority
+
+
+def _band_packet(
+    *,
+    pack: Pack,
+    profile: str,
+    priority: int,
+    sort_depth_camera: SortDepthCamera,
+) -> tuple[int, int, float]:
+    entry = pack.entries.get(profile)
+    if entry is None:
+        raise BandGeometryError(f"缺少 band profile {profile}")
+    meta = entry.meta
+    pass_index = meta.get("pass")
+    layer = meta.get("layer")
+    initial_key = meta.get("initialKey")
+    sort_position = meta.get("sortPosition")
+    sort_distance_offset = meta.get("sortDistanceOffset")
+    if (
+        type(pass_index) is not int
+        or type(layer) is not int
+        or type(initial_key) is not int
+        or not isinstance(sort_position, list)
+        or len(sort_position) != 3
+        or not all(isinstance(value, (int, float)) for value in sort_position)
+        or not isinstance(sort_distance_offset, (int, float))
+    ):
+        raise BandGeometryError(f"band profile {profile} 缺少最终排序字段")
+    depth = sort_depth_camera.primitive(
+        [float(value) for value in sort_position],
+        float(sort_distance_offset),
+    )
+    return (
+        pass_index,
+        _sort_key(initial_key, layer, priority),
+        depth,
+    )
+
+
 def hold_band(
     *,
+    pack: Pack,
+    sort_depth_camera: SortDepthCamera,
     lane: float,
     width: float,
     start_z: float,
@@ -211,6 +267,12 @@ def hold_band(
 
     color = BAND_GREY if mode == 2 else BAND_WHITE
     scalar = band_pulse(phase) if mode == 1 else 1.0
+    pass_index, key, depth = _band_packet(
+        pack=pack,
+        profile=profile,
+        priority=(16 - int(width)) & 0xFF,
+        sort_depth_camera=sort_depth_camera,
+    )
     a_v = _vertex(x_left, float(a_clipped), color, 0.0, u_a)
     b_v = _vertex(x_right, float(a_clipped), color, 1.0, u_a)
     c_v = _vertex(x_left, float(b_clipped), color, 0.0, u_b)
@@ -218,7 +280,15 @@ def hold_band(
     vertices = (
         (a_v, c_v, d_v, a_v, d_v, b_v) if b > a else (a_v, d_v, c_v, a_v, b_v, d_v)
     )
-    return BandDraw(profile=profile, layer="body", vertices=vertices, scalar=scalar)
+    return BandDraw(
+        profile=profile,
+        layer="body",
+        vertices=vertices,
+        scalar=scalar,
+        pass_index=pass_index,
+        key=key,
+        depth=depth,
+    )
 
 
 @dataclass(slots=True)
@@ -235,12 +305,19 @@ class _SlideSegment:
     v_end: float
     start: int
     end: int
+    tiny: int = 0
     visible: bool = True
     half_start: float = 0.0
     half_end: float = 0.0
 
 
-def _slide_segments(points: tuple[SlidePoint, ...]) -> list[_SlideSegment]:
+def _slide_segments(
+    points: tuple[SlidePoint, ...],
+    *,
+    now_ms: float,
+    mode: int,
+    zero_depth: float,
+) -> list[_SlideSegment]:
     if len(points) < 2:
         return []
     segments: list[_SlideSegment] = []
@@ -264,6 +341,15 @@ def _slide_segments(points: tuple[SlidePoint, ...]) -> list[_SlideSegment]:
             )
         )
 
+    first_tiny: int | None = None
+    for index, segment in enumerate(segments):
+        start = _f32(segment.time_start - now_ms)
+        end = _f32(segment.time_end - now_ms)
+        if DEPTH_EPS > start and end > -DEPTH_EPS:
+            segment.tiny = 1
+            if first_tiny is None:
+                first_tiny = index
+
     chain_start = 0
     for index, segment in enumerate(segments):
         if not segment.end:
@@ -279,7 +365,38 @@ def _slide_segments(points: tuple[SlidePoint, ...]) -> list[_SlideSegment]:
             item.v_end = _clamp01(q)
         chain_start = index + 1
 
+    if first_tiny is not None:
+        segment = segments[first_tiny]
+        distance = _span(segment.time_end, segment.time_start)
+        if DEPTH_EPS > abs(distance):
+            distance = float(DEPTH_EPS)
+        amount = _clamp01(_f32(abs(_f32(segment.time_start - now_ms)) / distance))
+        tail = replace(segment)
+        segments.insert(first_tiny + 1, tail)
+        inverse = _f32(1.0 - amount)
+        segment.time_end = now_ms
+        segment.z_end = _f32(zero_depth)
+        segment.x_end = _f32(
+            _f32(segment.x_start * inverse) + _f32(amount * segment.x_end)
+        )
+        segment.end = 0
+        segment.time_start = now_ms
+        segment.width_end = _f32(
+            _f32(segment.width_start * inverse) + _f32(amount * segment.width_end)
+        )
+        segment.v_end = _f32(
+            _f32(segment.v_start * inverse) + _f32(amount * segment.v_end)
+        )
+        tail.z_start = _f32(zero_depth)
+        tail.x_start = segment.x_end
+        tail.width_start = segment.width_end
+        tail.start = 0
+        tail.v_start = segment.v_end
+
     for segment in segments:
+        if mode == 1 and DEPTH_EPS > _f32(segment.time_end - now_ms):
+            segment.visible = False
+            continue
         if DEPTH_NEAR > segment.z_start and DEPTH_NEAR > segment.z_end:
             segment.visible = False
         elif segment.z_start > DEPTH_FAR and segment.z_end > DEPTH_FAR:
@@ -358,6 +475,9 @@ def _ordered_vertices(
 
 def slide_bands(
     *,
+    pack: Pack,
+    sort_depth_camera: SortDepthCamera,
+    priority_width: int,
     points: tuple[SlidePoint, ...],
     now_ms: float,
     mode: int,
@@ -373,13 +493,29 @@ def slide_bands(
     """
     if mode not in (0, 1, 2):
         raise BandGeometryError(f"未知 SLIDE band mode {mode}")
-    segments = _slide_segments(points)
+    zero_depth = -65.0
+    now_frames = _f32(now_ms * np.float32(0.06))
+    relative_points = tuple(
+        replace(
+            point,
+            time_ms=_f32(_f32(point.time_ms * np.float32(0.06)) - now_frames),
+        )
+        for point in points
+    )
+    segments = _slide_segments(
+        relative_points,
+        now_ms=0.0,
+        mode=mode,
+        zero_depth=zero_depth,
+    )
     if not segments:
         return ()
     pulsed = mode == 1
     body_color = BAND_GREY if mode == 2 else BAND_WHITE
     scalar = band_pulse(phase) if pulsed else 1.0
-    centre_half = _f32(half_width(9.0))
+    # centreHalfInit is laneX(9) * 0.5. Calling halfWidth(9) would apply the
+    # +8 width bias a second time and make the centre strip 18 units wide.
+    centre_half = _f32(lane_x(9.0) * np.float32(0.5))
     result: list[BandDraw] = []
 
     if body_profile is not None:
@@ -440,12 +576,21 @@ def slide_bands(
                 order = _WIDER_DOWN if wider else _NARROWER_DOWN
             vertices.extend(_ordered_vertices(values, order, body_color))
         if vertices:
+            pass_index, key, depth = _band_packet(
+                pack=pack,
+                profile=body_profile,
+                priority=(16 - priority_width) & 0xFF,
+                sort_depth_camera=sort_depth_camera,
+            )
             result.append(
                 BandDraw(
                     profile=body_profile,
                     layer="body",
                     vertices=tuple(vertices),
                     scalar=scalar,
+                    pass_index=pass_index,
+                    key=key,
+                    depth=depth,
                 )
             )
 
@@ -473,19 +618,28 @@ def slide_bands(
             order = _FLAT_UP if segment.z_end > segment.z_start else _FLAT_DOWN
             vertices.extend(_ordered_vertices(values, order, BAND_WHITE))
         if vertices:
+            pass_index, key, depth = _band_packet(
+                pack=pack,
+                profile=centre_profile,
+                priority=(16 - priority_width) & 0xFF,
+                sort_depth_camera=sort_depth_camera,
+            )
             result.append(
                 BandDraw(
                     profile=centre_profile,
                     layer="centre",
                     vertices=tuple(vertices),
                     scalar=1.0,
+                    pass_index=pass_index,
+                    key=key,
+                    depth=depth,
                 )
             )
 
     if pulse_profile is not None and pulsed:
         vertices = []
         for segment in segments:
-            if not segment.visible or DEPTH_EPS > segment.time_end - now_ms:
+            if not segment.visible or DEPTH_EPS > segment.time_end:
                 continue
             values = (
                 (
@@ -514,14 +668,23 @@ def slide_bands(
                 ),
             )
             order = _FLAT_UP if segment.z_end > segment.z_start else _FLAT_DOWN
-            vertices.extend(_ordered_vertices(values, order, BAND_GREY))
+            vertices.extend(_ordered_vertices(values, order, SLIDE_PULSE_COLOUR))
         if vertices:
+            pass_index, key, depth = _band_packet(
+                pack=pack,
+                profile=pulse_profile,
+                priority=(16 - priority_width) & 0xFF,
+                sort_depth_camera=sort_depth_camera,
+            )
             result.append(
                 BandDraw(
                     profile=pulse_profile,
                     layer="pulse",
                     vertices=tuple(vertices),
                     scalar=1.0,
+                    pass_index=pass_index,
+                    key=key,
+                    depth=depth,
                 )
             )
     return tuple(result)

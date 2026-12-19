@@ -80,41 +80,55 @@ def test_lifecycle_head_tail_and_hud_snapshots():
     assert any(item.index == 0 and item.head_visible for item in just_before.notes)
     assert not any(item.index == 0 for item in at_tap.notes)
     assert lifecycle.judgments[0].step == 239
-    assert len(lifecycle.hud_judgments) == 3
-    assert all(item.phase == 0 for item in lifecycle.hud_judgments)
+    assert len(lifecycle.hud_judgments) == len(lifecycle.judgments)
+    assert any(item.phase == 1 for item in lifecycle.hud_judgments)
     assert lifecycle.snapshot(240).hud.counts[0] == 1
     assert lifecycle.judgments_between(0, 241)
 
 
 def test_hold_removal_is_the_step_after_its_last_judgment():
     lifecycle = _lifecycle("bpm 0 120", "hold 384..768 0-3")
-    assert all(item.phase == 0 or item.phase == 2 for item in lifecycle.judgments)
+    assert {item.phase for item in lifecycle.judgments} == {0, 1, 2}
     tail = max(
         (item for item in lifecycle.judgments if item.note_index == 0),
         key=lambda item: item.step,
     )
     assert lifecycle.timed[0].remove_step == tail.step + 1
-    assert lifecycle.snapshot(tail.step).hud.combo == 1
+    assert lifecycle.snapshot(tail.step).hud.combo == len(lifecycle.judgments)
     assert not any(
         item.index == 0
         for item in lifecycle.snapshot(lifecycle.timed[0].remove_step).notes
     )
 
 
+def test_air_attachment_does_not_replace_the_primary_hold_end():
+    lifecycle = _lifecycle(
+        "bpm 0 120",
+        "hold 384..768 0-3",
+        "  airhold -> 960",
+    )
+    note = lifecycle.score.notes[0]
+    assert note.body_end_tick == 768
+    assert note.end_tick == 960
+    assert any(item.phase == 2 for item in lifecycle.judgments)
+
+
 def test_sla_contributes_one_head_judgment():
     lifecycle = _lifecycle("bpm 0 120", "sla 384..768 0-3 2")
     own = [item for item in lifecycle.judgments if item.note_index == 0]
-    assert [item.phase for item in own] == [0]
-    assert lifecycle.hud_judgments == (own[0],)
+    assert own == []
+    assert not lifecycle.hud_judgments
 
 
 def test_hold_has_one_terminal_tail_event():
     lifecycle = _lifecycle("bpm 0 120", "hold 384..768 0-3")
     own = [item for item in lifecycle.judgments if item.note_index == 0]
-    assert [item.phase for item in own if item.submitted] == [0, 2]
+    assert own[0].phase == 0
+    assert own[-1].phase == 2
+    assert any(item.phase == 1 for item in own)
     tail = max(own, key=lambda item: item.step)
     assert tail.phase == 2
-    assert tail.step == lifecycle.timed[0].remove_step - 1
+    assert tail.step <= lifecycle.timed[0].remove_step - 1
 
 
 def test_slide_emits_control_and_only_one_terminal_tail():
@@ -126,8 +140,8 @@ def test_slide_emits_control_and_only_one_terminal_tail():
     assert sum(item.phase == 2 for item in own) == 1
     controls = [item for item in own if item.control]
     assert len(controls) == 1
-    assert controls[0].submitted is False
-    assert controls[0].time_ms == pytest.approx(2991.6666666666665)
+    assert controls[0].submitted is True
+    assert controls[0].phase == 1
 
 
 def test_air_attachment_events_have_secondary_part_and_elements():
@@ -140,30 +154,113 @@ def test_air_attachment_events_have_secondary_part_and_elements():
     assert secondary
     assert all(item.component.value == "airslide" for item in secondary)
     assert sum(item.element for item in secondary) == 2
-    assert any(item.control and not item.submitted for item in secondary)
+    assert any(item.phase == 1 and not item.control for item in secondary)
 
 
-def test_2862_url_hud_oracle_when_local_snapshot_exists():
+def test_2862_canonical_score_timeline_when_local_snapshot_exists():
     from pathlib import Path
+    from collections import Counter
 
     from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
         LxchuLifecycle,
+        JudgeTimingConfig,
+        LxchuRenderSettings,
         parse_lxchu,
         parse_lxchu_score,
     )
 
-    chart = (
-        Path(__file__).parents[1]
-        / "local/scratch/chu_chart_video_poc/service-cache"
-        / "f4cc741ce5670109746f659a113a7865552c6d97c5275fd1a9485a808e02da33.txt"
+    scratch = Path(__file__).parents[1] / "local/scratch/chu_chart_video_poc"
+    chart = scratch / (
+        "service-cache/"
+        "f4cc741ce5670109746f659a113a7865552c6d97c5275fd1a9485a808e02da33.txt"
     )
-    if not chart.exists():
+    timing = scratch / "cache_packs/judge-timing.bin"
+    if not chart.exists() or not timing.exists():
         pytest.skip("缺少本地 2862 lxchu 快照")
     score = parse_lxchu_score(parse_lxchu(chart.read_text(), ChuDifficulty.MASTER))
-    lifecycle = LxchuLifecycle(score)
-    hud = lifecycle.snapshot(18 * 120).hud
-    assert (hud.combo, hud.score) == (217, 171_763)
+    lifecycle = LxchuLifecycle(
+        score,
+        LxchuRenderSettings(
+            judge_config=JudgeTimingConfig.from_bytes(timing.read_bytes())
+        ),
+    )
+    assert len(lifecycle.judgments) == 1276
+    expected = {
+        2: (0, 0),
+        8.5: (63, 49_866),
+        20: (217, 171_763),
+        35: (433, 342_735),
+        50: (617, 488_377),
+        70: (909, 719_506),
+        95: (1172, 927_680),
+        102: (1271, 1_006_042),
+    }
+    for seconds, values in expected.items():
+        hud = lifecycle.snapshot(round(seconds * 120)).hud
+        assert (hud.combo, hud.score) == values
+
+    phase_counts = Counter(
+        (score.notes[item.note_index].kind.value, item.phase, item.part.value)
+        for item in lifecycle.judgments
+    )
+    assert phase_counts == {
+        ("crush", 1, 1): 6,
+        ("flick", 0, 1): 85,
+        ("flick", 0, 2): 5,
+        ("hold", 0, 1): 114,
+        ("hold", 0, 2): 29,
+        ("hold", 1, 1): 155,
+        ("hold", 2, 1): 85,
+        ("slide", 0, 1): 38,
+        ("slide", 0, 2): 4,
+        ("slide", 1, 1): 180,
+        ("slide", 2, 1): 34,
+        ("slide", 2, 2): 2,
+        ("tap", 0, 1): 476,
+        ("tap", 0, 2): 43,
+        ("tap", 1, 2): 10,
+        ("tap", 2, 2): 10,
+    }
+
+    # 同一 step 的顺序也来自 noteObjects：secondary 先于 primary，不能靠
+    # 最终 score 数值相同就忽略。
+    assert [
+        (item.step, item.note_index, item.phase, item.part.value)
+        for item in lifecycle.judgments[:5]
+    ] == [
+        (250, 0, 0, 1),
+        (250, 1, 0, 1),
+        (250, 2, 0, 1),
+        (251, 0, 0, 2),
+        (267, 1, 1, 1),
+    ]
+
+    air_slide_models = [
+        (
+            round(item.time_seconds * 120),
+            item.part,
+            int(item.shown),
+        )
+        for item in lifecycle.score.air_model_events
+        if item.note == 1053
+    ]
+    assert air_slide_models == [
+        (10214, 0, 0),
+        (10214, 1, 0),
+        (10214, 65535, 0),
+        (10216, 0, 1),
+        (10216, 1, 1),
+        (10216, 65535, 1),
+        (10315, 65535, 0),
+        (10362, 0, 0),
+        (10362, 1, 0),
+    ]
+    assert [
+        (round(item.time_seconds * 120), item.mode)
+        for item in lifecycle.score.air_band_events
+        if item.note == 1053
+    ] == [(10216, 0), (10314, 1), (10362, 3)]
 
 
 def test_combo_tempo_reduces_long_note_tick_interval():
@@ -175,8 +272,9 @@ def test_combo_tempo_reduces_long_note_tick_interval():
     )
     plain_ticks = [item for item in plain.judgments if item.phase == 1]
     fast_ticks = [item for item in fast.judgments if item.phase == 1]
-    assert len(plain_ticks) == 0
-    assert len(fast_ticks) > 100
+    assert len(plain_ticks) > 0
+    assert len(fast_ticks) > 50
+    assert len(fast_ticks) > len(plain_ticks)
 
 
 def test_lifecycle_random_seek_is_independent_of_visit_order():

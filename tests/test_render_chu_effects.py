@@ -240,6 +240,12 @@ def test_real_2862_effect_bundle_loads_programs_textures_and_packets():
         texture_manifest = bundle.textures(manifest, resource_id)
         assert texture_manifest is not None
         assert texture_manifest.textures
+        assert all(
+            level.asset_url.startswith("textures/images/")
+            and len(level.asset_sha256) == 64
+            for texture in texture_manifest.textures
+            for level in texture.levels
+        )
     for resource_id, resource in resources.items():
         animation = 1000 if resource_id == 44 else 400 if resource_id == 48 else 100
         display_state = (

@@ -1,16 +1,19 @@
-"""中二谱面的 120 Hz 生命周期与任意 step 快照。
+"""中二谱面的 120 Hz 自动播放生命周期与任意 step 快照。
 
-所有状态都由绝对 step 直接求得，不依赖上一帧。当前模块覆盖音符可见性、判定时刻和
-自动播放 HUD 的累计值；精确判定窗口与相邻音符窗口收紧仍由后续 bind 层补足。
+judge、score/gauge、AIR/band 观测事件均由同一张谱面确定性重建。所有查询只依赖
+绝对 step，不保留跨帧游标；HUD 对应落雪 ``scoreEvents`` 的 committed judge 序列。
 """
 
 from __future__ import annotations
 
+import math
+import struct
 from enum import Enum
 from math import ceil
 from bisect import bisect_right
 from dataclasses import replace, dataclass
 
+from .judge_timing import JudgeTimingConfig
 from .lxchu_events import (
     RESOLUTION,
     LxchuAir,
@@ -18,7 +21,11 @@ from .lxchu_events import (
     LxchuScore,
     LxchuAirHold,
     LxchuAirSlide,
+    LxchuBandEvent,
     LxchuObjectKind,
+    LxchuSlideEvent,
+    LxchuAirBandEvent,
+    LxchuAirModelEvent,
     _f32,
 )
 
@@ -30,12 +37,30 @@ DEFAULT_PLAY_TIMING_ROW = 20
 DEFAULT_JUDGE_TIMING_ROW = 20
 DEFAULT_MUSIC_GAIN = 0.8
 DEFAULT_SFX_GAIN = 0.6
+DEFAULT_COMBO_BPM = 240.0
 DEFAULT_JUDGE_LEAD_MS = -1000.0 / STEPS_PER_SECOND
 # 页面 AudioBuffer 两侧的内部余量；只用于 buffer/media 映射，绝不加到 chart step。
 MUSIC_PADDING_SECONDS = 2.0
 
 # depth=-550 的窗口下界：-550 = -65 - (frames × 1.5 × speed)。
 _DEFAULT_APPROACH_MS = (550.0 - 65.0) / (1.5 * DEFAULT_SPEED) / 0.06
+
+AIR_HOLD_BODY_PART = 0xFFFE
+AIR_HOLD_PLAIN_PART = 0xFFFB
+AIR_HOLD_BAR_PART = 0xFFFD
+AIR_HOLD_CAP_PART = 0xFFFC
+AIR_SLIDE_HEAD_PART = 0xFFFF
+PLAIN_AIR_PART = 0xFFFA
+BAND_ENDED = 3
+
+_CONFIG_GROUND_WINDOWS = 0x588
+_CONFIG_GROUND_ROW_BYTES = 56
+_CONFIG_AIR_SHIFT = 0x870
+_CONFIG_AIR_ROWS = 0x898
+_CONFIG_AIR_ROW_BYTES = 60
+_CONFIG_HOLD_CENTRE = 0x87C
+_CONFIG_HOLD_THRESHOLDS = (0x888, 0x88C, 0x890, 0x894)
+_CONFIG_AUTOPLAY_THRESHOLD = 0xB04
 
 
 class LxchuJudgeComponent(str, Enum):
@@ -60,8 +85,10 @@ class LxchuRenderSettings:
 
     speed_row: int = DEFAULT_SPEED_ROW
     speed: float = DEFAULT_SPEED
+    difficulty: int = 3
     play_timing_row: int = DEFAULT_PLAY_TIMING_ROW
     judge_timing_row: int = DEFAULT_JUDGE_TIMING_ROW
+    judge_config: JudgeTimingConfig | None = None
     music_gain: float = DEFAULT_MUSIC_GAIN
     sfx_gain: float = DEFAULT_SFX_GAIN
     approach_ms: float = _DEFAULT_APPROACH_MS
@@ -132,6 +159,42 @@ class LxchuSnapshot:
     hud: LxchuHudState
 
 
+@dataclass(slots=True)
+class _BakeRows:
+    """生命周期一次重建得到的全部 event 列。"""
+
+    judgments: list[LxchuJudgment]
+    air_models: list[tuple[int, int, int, bool, int]]
+    bands: list[tuple[int, int, int, int]]
+    slides: list[tuple[int, int, int, int]]
+    air_bands: list[tuple[int, int, int, int]]
+    _sequence: int
+
+    def __init__(self) -> None:
+        self.judgments = []
+        self.air_models = []
+        self.bands = []
+        self.slides = []
+        self.air_bands = []
+        self._sequence = 0
+
+    def model(self, step: int, note: int, part: int, shown: bool) -> None:
+        self._sequence += 1
+        self.air_models.append((step, note, part, shown, self._sequence))
+
+    def band(self, step: int, note: int, state: int) -> None:
+        self._sequence += 1
+        self.bands.append((step, note, state, self._sequence))
+
+    def slide(self, step: int, note: int, mode: int) -> None:
+        self._sequence += 1
+        self.slides.append((step, note, mode, self._sequence))
+
+    def air_band(self, step: int, note: int, mode: int) -> None:
+        self._sequence += 1
+        self.air_bands.append((step, note, mode, self._sequence))
+
+
 def step_for_ms(time_ms: float) -> int:
     """毫秒对应的 120 Hz step，复刻参考实现的边界修正。"""
     seconds = time_ms / 1000.0
@@ -172,19 +235,41 @@ class LxchuLifecycle:
         self.timed = tuple(
             self._timed_note(index, note) for index, note in enumerate(score.notes)
         )
-        judgments = self._judgments()
+        objects: list[tuple[int, int, int, int, int]] = []
+        for index, note in enumerate(score.notes):
+            spawn = self.timed[index].spawn_step
+            if note.kind is not LxchuObjectKind.SLA:
+                objects.append((spawn, index, -8, index, 8))
+            if note.attachments:
+                objects.append((spawn, index, -9, index, 9))
+        objects.sort()
+        self._object_ranks = {
+            (note, slot): rank for rank, (_, note, _, _, slot) in enumerate(objects)
+        }
+        rows = self._autoplay_events()
+        judgments = rows.judgments
         judgments.sort(
             key=lambda item: (
                 item.step,
-                item.note_index,
-                item.part.value,
-                item.phase,
-                item.control,
-                item.element,
-                not item.submitted,
+                self._object_ranks[
+                    (
+                        item.note_index,
+                        9 if item.part is LxchuJudgePart.SECONDARY else 8,
+                    )
+                ],
             )
         )
         self.judgments = tuple(judgments)
+        self.score = replace(
+            score,
+            air_model_events=self._air_model_events(rows),
+            air_band_events=self._air_band_events(rows),
+            band_events=self._band_events(rows),
+            slide_events=self._slide_events(rows),
+        )
+        self.timed = tuple(
+            self._timed_note(index, note) for index, note in enumerate(self.score.notes)
+        )
         head_steps: dict[int, int] = {}
         remove_steps: dict[int, int] = {}
         for item in judgments:
@@ -206,14 +291,18 @@ class LxchuLifecycle:
             for timed in self.timed
         )
         self._all_judgment_steps = tuple(item.step for item in judgments)
-        # HUD 的 combo/counts/score 只结算对象首次判定。长条中间 tick 与尾事件
-        # 驱动音效、动画和 band 状态，但页面不会把它们重复计为 combo/判定数。
-        self.hud_judgments = tuple(
-            item for item in judgments if item.phase == 0 and item.submitted
-        )
+        # ``scoreEvents`` 消费每个 committed judge；HOLD/SLIDE tick 与 AIR element
+        # 同样进入 combo、score、gauge 与 counts。
+        self.hud_judgments = tuple(judgments)
         self._judgment_steps = tuple(item.step for item in self.hud_judgments)
         self._judgment_times = tuple(item.time_ms for item in self.hud_judgments)
-        self._gauge_prefix = self._gauge_prefixes(self.hud_judgments)
+        (
+            self._score_prefix,
+            self._combo_prefix,
+            self._gauge_prefix,
+            self._count_prefix,
+        ) = self._score_prefixes(self.hud_judgments)
+        self.hud_total = len(self.hud_judgments)
         self.last_step = (
             max(
                 (note.remove_step for note in self.timed),
@@ -236,278 +325,83 @@ class LxchuLifecycle:
             remove_step=step_for_ms(end_ms),
         )
 
-    def _judgments(self) -> list[LxchuJudgment]:
-        result: list[LxchuJudgment] = []
-        for timed in self.timed:
-            note = timed.note
-            result.append(
-                self._judgment(
-                    timed.head_ms,
-                    timed.index,
-                    LxchuJudgeComponent.NOTE,
-                    0,
-                )
-            )
-            if note.kind is LxchuObjectKind.HOLD:
-                result.extend(
-                    self._tick_judgments(
-                        note.start_tick,
-                        note.end_tick,
-                        timed.index,
-                        LxchuJudgeComponent.NOTE,
-                    )
-                )
-                result.append(
-                    self._judgment(
-                        timed.end_ms,
-                        timed.index,
-                        LxchuJudgeComponent.NOTE,
-                        2,
-                    )
-                )
-            elif note.kind is LxchuObjectKind.SLIDE:
-                result.extend(self._slide_judgments(note, timed))
-            elif note.kind is LxchuObjectKind.CRUSH:
-                result.extend(
-                    self._judgment(
-                        self.score.timeline.ms_at_tick(segment.end_tick),
-                        timed.index,
-                        LxchuJudgeComponent.NOTE,
-                        1,
-                        element=True,
-                    )
-                    for segment in note.segments
-                )
-            for attachment_index, attachment in enumerate(note.attachments):
-                result.extend(
-                    self._attachment_judgments(
-                        timed,
-                        attachment,
-                        attachment_index=attachment_index,
-                    )
-                )
-        return result
+    def _config_float(self, offset: int) -> float:
+        config = self.settings.judge_config
+        if config is None:
+            return 0.0
+        return struct.unpack_from("<f", config.data, offset)[0]
 
-    def _slide_judgments(
-        self,
-        note: LxchuNote,
-        timed: LxchuTimedNote,
-    ) -> list[LxchuJudgment]:
-        """Slide control/mid ticks与唯一最终尾判定。"""
-        result: list[LxchuJudgment] = []
-        for index, segment in enumerate(note.segments):
-            if index > 0 and note.segments[index - 1].shown:
-                result.append(
-                    self._judgment(
-                        self.score.timeline.ms_at_tick(segment.start_tick),
-                        timed.index,
-                        LxchuJudgeComponent.NOTE,
-                        1,
-                        control=True,
-                        submitted=False,
-                    )
-                )
-            result.extend(
-                self._tick_judgments(
-                    segment.start_tick,
-                    segment.end_tick,
-                    timed.index,
-                    LxchuJudgeComponent.NOTE,
-                    first_submitted=False,
-                )
-            )
-        result.append(
-            self._judgment(
-                timed.end_ms,
-                timed.index,
-                LxchuJudgeComponent.NOTE,
-                2,
-            )
+    def _autoplay_threshold(self) -> float:
+        config = self.settings.judge_config
+        if config is None:
+            return -0.5
+        return _f32(self._config_float(_CONFIG_AUTOPLAY_THRESHOLD))
+
+    def _first_step(self, frames: float, threshold: float) -> int:
+        want = _f32(frames + threshold)
+        step = max(0, math.floor(want / 0.5) - 2)
+        while _f32(_f32(step * 0.5) - frames) < threshold:
+            step += 1
+        return step
+
+    def _note_head_frames(self, note: LxchuNote) -> float:
+        return _f32(_f32(self.score.timeline.ms_at_tick(note.start_tick)) * _f32(0.06))
+
+    def _primary_head_step(self, note: LxchuNote) -> int:
+        return self._first_step(
+            self._note_head_frames(note),
+            self._autoplay_threshold(),
         )
-        return result
 
-    def _attachment_judgments(
-        self,
-        timed: LxchuTimedNote,
-        attachment: LxchuAir | LxchuAirHold | LxchuAirSlide,
-        *,
-        attachment_index: int,
-    ) -> list[LxchuJudgment]:
-        if isinstance(attachment, LxchuAir):
-            return [
-                self._judgment(
-                    timed.end_ms,
-                    timed.index,
-                    LxchuJudgeComponent.AIR,
-                    0,
-                    part=LxchuJudgePart.SECONDARY,
+    def _air_row(self, note: LxchuNote) -> int:
+        direction = 0
+        for attachment in note.attachments:
+            if isinstance(attachment, (LxchuAir, LxchuAirHold, LxchuAirSlide)):
+                direction_name = (
+                    attachment.direction if isinstance(attachment, LxchuAir) else "up"
                 )
-            ]
-        if isinstance(attachment, LxchuAirHold):
-            events: list[LxchuJudgment] = []
-            if attachment_index == 0:
-                events.append(
-                    self._judgment(
-                        self.score.timeline.ms_at_tick(attachment.start_tick),
-                        timed.index,
-                        LxchuJudgeComponent.AIR_HOLD,
-                        0,
-                        part=LxchuJudgePart.SECONDARY,
-                    )
-                )
-            else:
-                events.append(
-                    self._judgment(
-                        self.score.timeline.ms_at_tick(attachment.start_tick),
-                        timed.index,
-                        LxchuJudgeComponent.AIR_HOLD,
-                        1,
-                        part=LxchuJudgePart.SECONDARY,
-                        control=True,
-                        submitted=False,
-                    )
-                )
-            events.extend(
-                self._tick_judgments(
-                    attachment.start_tick,
-                    attachment.end_tick,
-                    timed.index,
-                    LxchuJudgeComponent.AIR_HOLD,
-                    part=LxchuJudgePart.SECONDARY,
-                    first_submitted=False,
-                )
-            )
-            events.append(
-                self._judgment(
-                    self.score.timeline.ms_at_tick(attachment.end_tick),
-                    timed.index,
-                    LxchuJudgeComponent.AIR_HOLD,
-                    1,
-                    part=LxchuJudgePart.SECONDARY,
-                    element=True,
-                )
-            )
-            return events
-        result: list[LxchuJudgment] = []
-        if attachment.segments:
-            result.append(
-                self._judgment(
-                    self.score.timeline.ms_at_tick(attachment.segments[0].start_tick),
-                    timed.index,
-                    LxchuJudgeComponent.AIR_SLIDE,
-                    0,
-                    part=LxchuJudgePart.SECONDARY,
-                )
-            )
-        for index, segment in enumerate(attachment.segments):
-            if index > 0 and attachment.segments[index - 1].shown:
-                result.append(
-                    self._judgment(
-                        self.score.timeline.ms_at_tick(segment.start_tick),
-                        timed.index,
-                        LxchuJudgeComponent.AIR_SLIDE,
-                        1,
-                        part=LxchuJudgePart.SECONDARY,
-                        control=True,
-                        submitted=False,
-                    )
-                )
-            result.extend(
-                self._tick_judgments(
-                    segment.start_tick,
-                    segment.end_tick,
-                    timed.index,
-                    LxchuJudgeComponent.AIR_SLIDE,
-                    part=LxchuJudgePart.SECONDARY,
-                    first_submitted=False,
-                )
-            )
-            if segment.shown:
-                result.append(
-                    self._judgment(
-                        self.score.timeline.ms_at_tick(segment.end_tick),
-                        timed.index,
-                        LxchuJudgeComponent.AIR_SLIDE,
-                        2 if index == len(attachment.segments) - 1 else 1,
-                        part=LxchuJudgePart.SECONDARY,
-                        element=True,
-                    )
-                )
-        return result
-
-    def _tick_judgments(
-        self,
-        start_tick: int,
-        end_tick: int,
-        note_index: int,
-        component: LxchuJudgeComponent,
-        *,
-        part: LxchuJudgePart = LxchuJudgePart.PRIMARY,
-        first_submitted: bool = True,
-    ) -> list[LxchuJudgment]:
-        """按参考实现的 combo tempo 规则缩短短条 tick 间隔。"""
-        if end_tick <= start_tick:
-            return []
-        result: list[LxchuJudgment] = []
-        interval = self._judge_interval_at(start_tick)
-        tick = start_tick + interval
-        while tick < end_tick:
-            submitted = first_submitted if not result else True
-            result.append(
-                self._judgment(
-                    self.score.timeline.ms_at_tick(tick),
-                    note_index,
-                    component,
-                    1,
-                    part=part,
-                    submitted=submitted,
-                )
-            )
-            interval = self._judge_interval_at(tick)
-            tick += interval
-        return result
-
-    def _judge_interval_at(self, tick: int) -> int:
-        combo_bpm = self.score.document.combo_bpm
-        limit = 0.0 if combo_bpm is None else _f32(combo_bpm * _f32(96.0))
-        bpm = 0.0
-        for event in self.score.timeline.bpms:
-            if event.tick > tick:
+                direction = {
+                    "up": 0,
+                    "upright": 1,
+                    "upleft": 2,
+                    "down": 3,
+                    "downright": 4,
+                    "downleft": 5,
+                }[direction_name]
                 break
-            bpm = event.bpm
-        interval = RESOLUTION
-        while limit > bpm:
-            next_bpm = _f32(bpm + bpm)
-            if next_bpm == bpm:
-                break
-            bpm = next_bpm
-            interval //= 2
-        return max(1, interval)
-
-    def _judgment_step(
-        self,
-        time_ms: float,
-        component: LxchuJudgeComponent,
-        part: LxchuJudgePart,
-    ) -> int:
-        lead_ms = (
-            0.0 if part is LxchuJudgePart.SECONDARY else self.settings.judge_lead_ms
+        base = (
+            0
+            if note.kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLIDE}
+            else 4
+            if note.kind is LxchuObjectKind.FLICK
+            else 2
         )
-        return step_for_ms(time_ms + lead_ms)
+        return base + int(direction > 2)
 
-    def _judgment(
+    def _air_centre(self, row: int) -> float:
+        if self.settings.judge_config is None:
+            return 0.0
+        shift = _f32(
+            _f32(self._config_float(_CONFIG_AIR_SHIFT))
+            + _f32(self._config_float(_CONFIG_AIR_ROWS + _CONFIG_AIR_ROW_BYTES * row))
+        )
+        return _f32(_f32(0.0 + shift))
+
+    def _air_step(self, time_ms: float, row: int) -> int:
+        frames = _f32(_f32(time_ms) * _f32(0.06))
+        return self._first_step(frames, self._air_centre(row))
+
+    def _judge_at(
         self,
-        time_ms: float,
+        *,
+        step: int,
         note_index: int,
         component: LxchuJudgeComponent,
         phase: int,
-        *,
         part: LxchuJudgePart = LxchuJudgePart.PRIMARY,
         element: bool = False,
         control: bool = False,
-        submitted: bool = True,
     ) -> LxchuJudgment:
-        step = self._judgment_step(time_ms, component, part)
         return LxchuJudgment(
             step=step,
             time_ms=ms_for_step(step),
@@ -517,7 +411,545 @@ class LxchuLifecycle:
             part=part,
             element=element,
             control=control,
-            submitted=submitted,
+        )
+
+    def _tick_step(self, tick: int) -> int:
+        return self._first_step(
+            _f32(_f32(self.score.timeline.ms_at_tick(tick)) * _f32(0.06)),
+            0.0,
+        )
+
+    def _air_tick_step(self, tick: int) -> int:
+        # AIR 长条 tick 在 position 表里先写成 120 Hz 半帧边界，player 在该 step
+        # 的前沿消费；不能用地面 tick 的 ceil 公式再向后推一格。
+        return max(
+            0,
+            math.floor(self.score.timeline.ms_at_tick(tick) * STEPS_PER_SECOND / 1000),
+        )
+
+    def _bpm_at_tick(self, tick: int) -> float:
+        bpm = 0.0
+        for event in self.score.timeline.bpms:
+            if event.tick > tick:
+                break
+            bpm = event.bpm
+        return _f32(bpm)
+
+    def _judge_interval_at(self, tick: int) -> int:
+        combo_bpm = self.score.document.combo_bpm
+        target = DEFAULT_COMBO_BPM if combo_bpm is None else _f32(combo_bpm)
+        limit = _f32(target * _f32(4.0))
+        bpm = self._bpm_at_tick(tick)
+        interval = RESOLUTION
+        while limit > bpm:
+            next_bpm = _f32(bpm + bpm)
+            if next_bpm == bpm:
+                raise ValueError("判定间隔减半循环无法结束")
+            bpm = next_bpm
+            interval //= 2
+        return max(1, interval)
+
+    def _hold_ticks(
+        self,
+        note: LxchuNote,
+    ) -> list[tuple[int, int]]:
+        start = note.start_tick
+        end = self._body_end_tick(note)
+        length = end - start
+        if length < 0:
+            raise ValueError("Hold 长度为负")
+        result: list[tuple[int, int]] = []
+        accumulated = self._judge_interval_at(start)
+        while accumulated < length:
+            result.append((start + accumulated, 1))
+            accumulated += self._judge_interval_at(start + accumulated)
+        result.append((end, 2))
+        if note.attachments:
+            result = result[:-1]
+        return result
+
+    def _slide_ticks(
+        self,
+        note: LxchuNote,
+    ) -> list[tuple[int, int, bool]]:
+        result: list[tuple[int, int, bool]] = []
+        previous = note.start_tick
+        current = note.start_tick
+        for index, segment in enumerate(note.segments):
+            interval = self._judge_interval_at(previous)
+            if index == 0:
+                current = previous + interval
+            elif note.segments[index - 1].shown:
+                result.append((previous, 1, True))
+                current = previous + interval
+            while current < segment.end_tick:
+                result.append((current, 1, False))
+                current += self._judge_interval_at(current)
+            previous = segment.end_tick
+        result.append((previous, 2, False))
+        if note.attachments:
+            result = result[:-1]
+        return result
+
+    def _air_slide_ticks(
+        self,
+        attachment: LxchuAirSlide,
+    ) -> list[tuple[int, int]]:
+        result: list[tuple[int, int]] = []
+        previous = attachment.segments[0].start_tick
+        current = previous
+        first = True
+        for index, segment in enumerate(attachment.segments):
+            interval = self._judge_interval_at(previous)
+            if index == 0:
+                current = previous + interval
+            elif attachment.segments[index - 1].shown:
+                current = previous + interval
+                first = True
+            while current < segment.end_tick:
+                if not first:
+                    result.append((current, 1))
+                current += self._judge_interval_at(current)
+                first = False
+            previous = segment.end_tick
+        return result
+
+    def _air_hold_ticks(
+        self,
+        attachments: tuple[LxchuAir | LxchuAirHold | LxchuAirSlide, ...],
+    ) -> list[tuple[int, int]]:
+        holds = [item for item in attachments if isinstance(item, LxchuAirHold)]
+        result: list[tuple[int, int]] = []
+        for index, hold in enumerate(holds):
+            length = hold.end_tick - hold.start_tick
+            accumulated = self._judge_interval_at(hold.start_tick)
+            first = True
+            while accumulated < length:
+                if not first:
+                    result.append((hold.start_tick + accumulated, 1))
+                accumulated += self._judge_interval_at(hold.start_tick + accumulated)
+                first = False
+        return result
+
+    @staticmethod
+    def _body_end_tick(note: LxchuNote) -> int:
+        return note.body_end_tick if note.body_end_tick is not None else note.end_tick
+
+    def _parent_air_tick(self, note: LxchuNote) -> int:
+        if note.kind is LxchuObjectKind.SLIDE:
+            return note.segments[-1].end_tick
+        if note.kind is LxchuObjectKind.HOLD:
+            return self._body_end_tick(note)
+        return note.start_tick
+
+    def _crush_sample_ticks(self, note: LxchuNote) -> list[int]:
+        if note.crush_every <= 0 or not note.segments:
+            return []
+        result: list[int] = []
+        start = note.start_tick
+        end = self._body_end_tick(note)
+        if end <= start:
+            return []
+        tick = start
+        step = note.crush_every
+        while tick < end:
+            result.append(tick)
+            tick += step
+        if tick == end:
+            result.append(end)
+        return result
+
+    def _model_visibility(
+        self,
+        rows: _BakeRows,
+        *,
+        note: int,
+        part: int,
+        spawn: int,
+        active: int,
+        hide: int | None,
+    ) -> None:
+        rows.model(spawn, note, part, False)
+        if hide is not None and active >= hide:
+            rows.model(hide, note, part, False)
+            return
+        if active > spawn:
+            rows.model(active, note, part, True)
+        if hide is not None:
+            rows.model(hide, note, part, False)
+
+    def _autoplay_events(self) -> _BakeRows:
+        rows = _BakeRows()
+        for index, note in enumerate(self.score.notes):
+            timed = self.timed[index]
+            spawn = timed.spawn_step
+            active = spawn + ACTIVE_AFTER
+            kind = note.kind
+            plain_air = next(
+                (item for item in note.attachments if isinstance(item, LxchuAir)),
+                None,
+            )
+            plain_air_step = (
+                self._air_step(
+                    self.score.timeline.ms_at_tick(self._parent_air_tick(note)),
+                    self._air_row(note),
+                )
+                if plain_air is not None
+                else None
+            )
+            if kind not in {LxchuObjectKind.SLA, LxchuObjectKind.CRUSH}:
+                rows.judgments.append(
+                    self._judge_at(
+                        step=self._primary_head_step(note),
+                        note_index=index,
+                        component=LxchuJudgeComponent.NOTE,
+                        phase=0,
+                    )
+                )
+            if kind is LxchuObjectKind.HOLD:
+                head_step = self._primary_head_step(note)
+                band_end = head_step
+                for tick, tick_kind in self._hold_ticks(note):
+                    tick_step = self._tick_step(tick)
+                    band_end = max(band_end, tick_step)
+                    rows.judgments.append(
+                        self._judge_at(
+                            step=tick_step,
+                            note_index=index,
+                            component=LxchuJudgeComponent.NOTE,
+                            phase=1 if tick_kind == 1 else 2,
+                        )
+                    )
+                rows.band(head_step, index, 1)
+                rows.band(
+                    max(band_end, plain_air_step or 0),
+                    index,
+                    BAND_ENDED,
+                )
+            elif kind is LxchuObjectKind.SLIDE:
+                head_step = self._primary_head_step(note)
+                band_end = head_step
+                for tick, phase, control in self._slide_ticks(note):
+                    tick_step = self._tick_step(tick)
+                    band_end = max(band_end, tick_step)
+                    rows.judgments.append(
+                        self._judge_at(
+                            step=tick_step,
+                            note_index=index,
+                            component=LxchuJudgeComponent.NOTE,
+                            phase=phase,
+                            control=control,
+                        )
+                    )
+                rows.slide(active, index, 0)
+                rows.slide(head_step, index, 1)
+                rows.slide(
+                    max(
+                        band_end,
+                        plain_air_step or 0,
+                        self._tick_step(self._body_end_tick(note)),
+                    ),
+                    index,
+                    BAND_ENDED,
+                )
+            elif kind is LxchuObjectKind.CRUSH:
+                samples = self._crush_sample_ticks(note)
+                for sample in samples:
+                    step = self._air_step(
+                        self.score.timeline.ms_at_tick(sample),
+                        7,
+                    )
+                    rows.judgments.append(
+                        self._judge_at(
+                            step=step,
+                            note_index=index,
+                            component=LxchuJudgeComponent.NOTE,
+                            phase=1,
+                            element=True,
+                        )
+                    )
+                    part = samples.index(sample)
+                    self._model_visibility(
+                        rows,
+                        note=index,
+                        part=part,
+                        spawn=spawn,
+                        active=active,
+                        hide=step,
+                    )
+                rows.air_band(active, index, 0)
+                end = max(
+                    (
+                        self._air_step(
+                            self.score.timeline.ms_at_tick(sample),
+                            7,
+                        )
+                        for sample in samples
+                    ),
+                    default=self._tick_step(self._body_end_tick(note)),
+                )
+                rows.air_band(end, index, BAND_ENDED)
+
+            air_slide = next(
+                (item for item in note.attachments if isinstance(item, LxchuAirSlide)),
+                None,
+            )
+            air_holds = [
+                item for item in note.attachments if isinstance(item, LxchuAirHold)
+            ]
+            if plain_air is not None:
+                step = plain_air_step
+                assert step is not None
+                rows.judgments.append(
+                    self._judge_at(
+                        step=step,
+                        note_index=index,
+                        component=LxchuJudgeComponent.AIR,
+                        phase=0,
+                        part=LxchuJudgePart.SECONDARY,
+                    )
+                )
+                self._model_visibility(
+                    rows,
+                    note=index,
+                    part=PLAIN_AIR_PART,
+                    spawn=spawn,
+                    active=active,
+                    hide=step,
+                )
+            if air_slide is not None:
+                parent_ms = self.score.timeline.ms_at_tick(self._parent_air_tick(note))
+                head = self._air_step(parent_ms, self._air_row(note))
+                rows.judgments.append(
+                    self._judge_at(
+                        step=head,
+                        note_index=index,
+                        component=LxchuJudgeComponent.AIR_SLIDE,
+                        phase=0,
+                        part=LxchuJudgePart.SECONDARY,
+                    )
+                )
+                self._model_visibility(
+                    rows,
+                    note=index,
+                    part=AIR_SLIDE_HEAD_PART,
+                    spawn=spawn,
+                    active=active,
+                    hide=head,
+                )
+                element_steps: list[int] = []
+                for seg_index, segment in enumerate(air_slide.segments):
+                    if not segment.shown:
+                        continue
+                    step = self._air_step(
+                        self.score.timeline.ms_at_tick(segment.end_tick),
+                        6,
+                    )
+                    element_steps.append(step)
+                    final = seg_index == len(air_slide.segments) - 1
+                    rows.judgments.append(
+                        self._judge_at(
+                            step=step,
+                            note_index=index,
+                            component=LxchuJudgeComponent.AIR_SLIDE,
+                            phase=2 if final else 1,
+                            part=LxchuJudgePart.SECONDARY,
+                            element=True,
+                        )
+                    )
+                    for model in (seg_index * 2, seg_index * 2 + 1):
+                        self._model_visibility(
+                            rows,
+                            note=index,
+                            part=model,
+                            spawn=spawn,
+                            active=active,
+                            hide=step,
+                        )
+                for tick, _flag in self._air_slide_ticks(air_slide):
+                    rows.judgments.append(
+                        self._judge_at(
+                            step=self._air_tick_step(tick),
+                            note_index=index,
+                            component=LxchuJudgeComponent.AIR_SLIDE,
+                            phase=1,
+                            part=LxchuJudgePart.SECONDARY,
+                            element=False,
+                        )
+                    )
+                rows.air_band(active, index, 0)
+                end = max(
+                    [head, timed.end_step + 1, *element_steps],
+                    default=head,
+                )
+                rows.air_band(max(active, head - 1), index, 1)
+                rows.air_band(end, index, BAND_ENDED)
+            if air_holds:
+                parent_ms = self.score.timeline.ms_at_tick(self._parent_air_tick(note))
+                head = self._air_step(parent_ms, self._air_row(note))
+                rows.judgments.append(
+                    self._judge_at(
+                        step=head,
+                        note_index=index,
+                        component=LxchuJudgeComponent.AIR_HOLD,
+                        phase=0,
+                        part=LxchuJudgePart.SECONDARY,
+                    )
+                )
+                parts = (
+                    AIR_HOLD_BODY_PART,
+                    AIR_HOLD_PLAIN_PART,
+                    AIR_HOLD_BAR_PART,
+                    AIR_HOLD_CAP_PART,
+                )
+                for part in parts:
+                    self._model_visibility(
+                        rows,
+                        note=index,
+                        part=part,
+                        spawn=spawn,
+                        active=active,
+                        hide=timed.end_step + 1,
+                    )
+                for tick, _flag in self._air_hold_ticks(note.attachments):
+                    rows.judgments.append(
+                        self._judge_at(
+                            step=self._air_tick_step(tick),
+                            note_index=index,
+                            component=LxchuJudgeComponent.AIR_HOLD,
+                            phase=1,
+                            part=LxchuJudgePart.SECONDARY,
+                        )
+                    )
+                hold_element_steps: list[tuple[int, bool]] = []
+                for attach_index, hold in enumerate(air_holds):
+                    if attach_index and hold.shown:
+                        continue
+                    if attach_index:
+                        hold_element_steps.append((hold.end_tick, False))
+                if air_holds[-1].shown:
+                    hold_element_steps.append((air_holds[-1].end_tick, True))
+                for element_index, (tick, final) in enumerate(hold_element_steps):
+                    step = self._air_step(
+                        self.score.timeline.ms_at_tick(tick),
+                        6,
+                    )
+                    rows.judgments.append(
+                        self._judge_at(
+                            step=step,
+                            note_index=index,
+                            component=LxchuJudgeComponent.AIR_HOLD,
+                            phase=2 if final else 1,
+                            part=LxchuJudgePart.SECONDARY,
+                            element=True,
+                        )
+                    )
+                    for model in (
+                        element_index * 2,
+                        element_index * 2 + 1,
+                    ):
+                        self._model_visibility(
+                            rows,
+                            note=index,
+                            part=model,
+                            spawn=spawn,
+                            active=active,
+                            hide=step,
+                        )
+                rows.air_band(spawn, index, 0)
+                rows.air_band(spawn + 1, index, BAND_ENDED)
+                rows.air_band(active, index, 0)
+                if hold_element_steps:
+                    rows.air_band(
+                        self._air_step(
+                            self.score.timeline.ms_at_tick(hold_element_steps[-1][0]),
+                            6,
+                        ),
+                        index,
+                        BAND_ENDED,
+                    )
+
+        return rows
+
+    @staticmethod
+    def _dedupe_states(
+        rows: list[tuple[int, int, int, int]],
+        *,
+        initial: int | None,
+    ) -> tuple[tuple[int, int, int], ...]:
+        by_note: dict[int, list[tuple[int, int, int, int]]] = {}
+        for step, note, state, sequence in rows:
+            by_note.setdefault(note, []).append((step, note, state, sequence))
+        out: list[tuple[int, int, int]] = []
+        for note in sorted(by_note):
+            previous = initial
+            for step, _, state, _ in sorted(
+                by_note[note],
+                key=lambda item: (item[0], item[3]),
+            ):
+                if state == previous and state != BAND_ENDED:
+                    continue
+                if state == BAND_ENDED and previous == BAND_ENDED:
+                    continue
+                out.append((step, note, state))
+                previous = state
+        out.sort(key=lambda item: item[0])
+        return tuple(out)
+
+    def _air_model_events(
+        self,
+        rows: _BakeRows,
+    ) -> tuple[LxchuAirModelEvent, ...]:
+        by_key: dict[tuple[int, int], list[tuple[int, int, bool]]] = {}
+        for step, note, part, shown, sequence in rows.air_models:
+            by_key.setdefault((note, part), []).append((step, sequence, shown))
+        events: list[LxchuAirModelEvent] = []
+        for (note, part), states in sorted(by_key.items()):
+            previous: bool | None = None
+            for step, _, shown in sorted(states, key=lambda item: (item[0], item[1])):
+                if shown == previous:
+                    continue
+                events.append(
+                    LxchuAirModelEvent(ms_for_step(step) / 1000.0, note, part, shown)
+                )
+                previous = shown
+        events.sort(key=lambda item: (item.time_seconds, item.note, item.part))
+        return tuple(events)
+
+    def _air_band_events(
+        self,
+        rows: _BakeRows,
+    ) -> tuple[LxchuAirBandEvent, ...]:
+        return tuple(
+            LxchuAirBandEvent(ms_for_step(step) / 1000.0, note, mode)
+            for step, note, mode in self._dedupe_states(
+                rows.air_bands,
+                initial=BAND_ENDED,
+            )
+        )
+
+    def _band_events(
+        self,
+        rows: _BakeRows,
+    ) -> tuple[LxchuBandEvent, ...]:
+        return tuple(
+            LxchuBandEvent(ms_for_step(step) / 1000.0, note, state)
+            for step, note, state in self._dedupe_states(
+                rows.bands,
+                initial=0,
+            )
+        )
+
+    def _slide_events(
+        self,
+        rows: _BakeRows,
+    ) -> tuple[LxchuSlideEvent, ...]:
+        return tuple(
+            LxchuSlideEvent(ms_for_step(step) / 1000.0, note, mode)
+            for step, note, mode in self._dedupe_states(
+                rows.slides,
+                initial=None,
+            )
         )
 
     def _visible_note(
@@ -576,34 +1008,101 @@ class LxchuLifecycle:
             air_state=air_state,
         )
 
-    def _judgment_gauge_weight(self, item: LxchuJudgment) -> float:
-        """上游 gauge kind 权重；HOLD/SLIDE 为 50，其余自动对象与 AIR 为 100。"""
+    def _judgment_type(self, item: LxchuJudgment) -> int:
+        """对应 ``sweep/score.ts::judgmentType``。"""
+        if item.part is LxchuJudgePart.SECONDARY:
+            return 3
         note = self.score.notes[item.note_index]
-        if item.part is LxchuJudgePart.PRIMARY and note.kind in {
+        if note.kind in {
             LxchuObjectKind.HOLD,
             LxchuObjectKind.SLIDE,
         }:
-            return 50.0
-        return 100.0
+            if item.phase == 0:
+                return 4 if note.ex_effect is not None else 0
+            return 1 if note.kind is LxchuObjectKind.HOLD else 2
+        return {
+            LxchuObjectKind.TAP: 4 if note.ex_effect is not None else 0,
+            LxchuObjectKind.FLICK: 6,
+            LxchuObjectKind.MINE: 11,
+            LxchuObjectKind.CRUSH: 9,
+            LxchuObjectKind.SLA: 12,
+        }[note.kind]
 
-    def _gauge_prefixes(
+    def _score_prefixes(
         self,
         judgments: tuple[LxchuJudgment, ...],
-    ) -> tuple[float, ...]:
-        if not judgments:
-            return (0.0,)
-        total_weight = sum(self._judgment_gauge_weight(item) for item in judgments)
-        # score.ts: gaugeWeights 以 PERCENT=0.01 为单位，perWeight=12000/gaugeWeights。
-        per_weight = 12_000.0 / (total_weight * 0.01)
+    ) -> tuple[
+        tuple[int, ...],
+        tuple[int, ...],
+        tuple[float, ...],
+        tuple[tuple[int, int, int, int], ...],
+    ]:
+        """逐 judgment 复刻 ``createScoreKeeper`` 的 score/combo/gauge/counts。"""
+        type_category = (0, 1, 2, 3, 0, 3, 4, 3, 3, 3, 3, 0, 3)
+        type_gauge_kind = (0, 1, 2, 3, 4, 5, 6, 7, 5, 7, 7, 8, 7)
+        gauge_kind_weight = (100, 50, 50, 100, 100, 100, 100, 100, 100)
+        grade_gauge_gain = (0, 10, 80, 100, 100)
+        grade_weight = (0, 50, 100, 101, 101)
+        score_scale = 1_010_000
+        combo_limit = 99_999
+        per_category = [0] * 5
+        per_kind = [0] * len(gauge_kind_weight)
+        types = [self._judgment_type(item) for item in judgments]
+        for item_type in types:
+            per_category[type_category[item_type]] += 1
+            per_kind[type_gauge_kind[item_type]] += 1
+        denominator = sum(value * grade_weight[3] for value in per_category)
+        gauge_weights = sum(
+            count * gauge_kind_weight[index] * 0.01
+            for index, count in enumerate(per_kind)
+        )
+        per_weight = 12_000.0 / gauge_weights if gauge_weights else 0.0
+
+        graded = [[0] * 5 for _ in range(5)]
+        weighted = [0] * 5
+        score = 0
+        combo = 0
         gauge = 0.0
-        prefixes = [0.0]
-        for index, item in enumerate(judgments):
-            gauge += self._judgment_gauge_weight(item) * 0.01 * per_weight
-            if index == 0:
+        gauge_empty = True
+        counts = [0, 0, 0, 0]
+        score_prefix = [0]
+        combo_prefix = [0]
+        gauge_prefix = [0.0]
+        count_prefix: list[tuple[int, int, int, int]] = [(0, 0, 0, 0)]
+        for item_type, grade in zip(types, (item.result for item in judgments)):
+            category = type_category[item_type]
+            graded[category][grade] += 1
+            weighted[category] = sum(
+                grade_weight[index] * value
+                for index, value in enumerate(graded[category])
+            )
+            if denominator:
+                score = (sum(weighted) * score_scale // denominator) & 0xFFFFFFFF
+            combo = min(combo + 1, combo_limit)
+            share = gauge_kind_weight[type_gauge_kind[item_type]] * 0.01 * per_weight
+            gauge += grade_gauge_gain[grade] * share * 0.01
+            if gauge_empty and gauge > 0:
+                gauge_empty = False
                 gauge += 0.0001
-            gauge = min(12_000.0, gauge)
-            prefixes.append(gauge)
-        return tuple(prefixes)
+            gauge = max(0.0, min(12_000.0, gauge))
+            if gauge <= 0:
+                gauge_empty = True
+            counts = [
+                sum(graded[index][4] + graded[index][3] for index in range(5)),
+                sum(graded[index][2] for index in range(5)),
+                sum(graded[index][1] for index in range(5)),
+                sum(graded[index][0] for index in range(5)),
+            ]
+            score_prefix.append(score)
+            combo_prefix.append(combo)
+            gauge_prefix.append(gauge)
+            count_prefix.append((counts[0], counts[1], counts[2], counts[3]))
+        return (
+            tuple(score_prefix),
+            tuple(combo_prefix),
+            tuple(gauge_prefix),
+            tuple(count_prefix),
+        )
 
     def snapshot(self, step: int) -> LxchuSnapshot:
         """返回指定 step 的独立快照。"""
@@ -614,18 +1113,17 @@ class LxchuLifecycle:
             if (state := self._visible_note(timed, step, time_ms)) is not None
         )
         judged = bisect_right(self._judgment_steps, step)
-        total = len(self.hud_judgments)
         return LxchuSnapshot(
             step=step,
             time_ms=time_ms,
             notes=visible,
             hud=LxchuHudState(
-                score=1_010_000 * judged // total if total else 0,
-                combo=judged,
+                score=self._score_prefix[judged],
+                combo=self._combo_prefix[judged],
                 gauge=self._gauge_prefix[judged],
-                counts=(judged, 0, 0, 0),
+                counts=self._count_prefix[judged],
                 judged=judged,
-                total=total,
+                total=self.hud_total,
             ),
         )
 

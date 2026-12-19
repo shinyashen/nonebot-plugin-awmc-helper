@@ -12,11 +12,23 @@ import tempfile
 from typing import Any
 from pathlib import Path
 from dataclasses import dataclass
+from urllib.parse import urljoin
+from collections.abc import Mapping, Callable, Iterable
 from typing_extensions import Self
 
 import httpx
 
 from .pack import Pack, read_pack
+from .effects_decoder import (
+    EffectBundle,
+    EffectResource,
+    EffectFormatError,
+    EffectManifestEntry,
+    EffectTextureManifest,
+    EffectResourceManifest,
+    decode_bundle,
+    parse_effect_manifest,
+)
 
 ENGINE_MANIFEST_URL = "https://assets2.lxns.net/chunithm/engine/manifest.json"
 CHART_BASE_URL = "https://assets2.lxns.net/chunithm/chart"
@@ -50,6 +62,203 @@ class ChartAssets:
 
 
 @dataclass(frozen=True, slots=True)
+class EffectBundleSet:
+    """按 effect resource 的 graph/texture 引用选取并校验过的 bundle 集合。
+
+    一个 resource 的 graph 与 texture 清单允许来自不同 bundle；调用方通过
+    ``effect``/``textures`` 使用 resource id，不自行猜 bundle 文件名。
+    """
+
+    manifest: EffectResourceManifest
+    manifest_sha256: str
+    graph_bundle_urls: Mapping[int, str]
+    texture_bundle_urls: Mapping[int, str]
+    resolved_bundle_urls: Mapping[str, str]
+    bundles: Mapping[str, EffectBundle]
+    bundle_sha256: Mapping[str, str]
+
+    def effect(self, resource_id: int) -> EffectResource:
+        """读取并校验一个 effect graph。"""
+        try:
+            bundle_url = self.graph_bundle_urls[resource_id]
+        except KeyError as exc:
+            raise EffectFormatError(
+                f"effect {resource_id} 的 graph 未随所需资源加载"
+            ) from exc
+        return self.bundles[bundle_url].effect(self.manifest, resource_id)
+
+    def textures(self, resource_id: int) -> EffectTextureManifest | None:
+        """读取并校验一个 effect 的纹理清单。"""
+        try:
+            entry = self.manifest.entries[resource_id]
+        except KeyError as exc:
+            raise EffectFormatError(f"effect manifest 缺少 {resource_id}") from exc
+        if entry.textures_url is None:
+            return None
+        try:
+            bundle_url = self.texture_bundle_urls[resource_id]
+        except KeyError as exc:
+            raise EffectFormatError(
+                f"effect {resource_id} 的纹理清单未随所需资源加载"
+            ) from exc
+        return self.bundles[bundle_url].textures(self.manifest, resource_id)
+
+    def texture_asset_bundle_url(self, asset_url: str) -> str:
+        """返回 canonical texture asset URL 对应的 packed bundle。
+
+        PNG/KTX2 的实际读取仍由纹理层完成，并应使用
+        ``EffectTextureLevel.asset_sha256`` 调 ``EffectBundle.read_verified``。
+        """
+        try:
+            return self.resolved_bundle_urls[asset_url]
+        except KeyError as exc:
+            raise EffectFormatError(
+                f"texture asset {asset_url} 不在 resources.json.bundles"
+            ) from exc
+
+    def read_texture_asset(
+        self,
+        asset_url: str,
+        asset_sha256: str,
+        *,
+        fetch: Callable[[str], bytes],
+    ) -> bytes:
+        """按 manifest mapping 读取 PNG/KTX2，并校验压缩前 entry SHA-256。"""
+        bundle_url = self.texture_asset_bundle_url(asset_url)
+        bundle = self.bundles.get(bundle_url)
+        if bundle is None:
+            bundle = EffectBundle(decode_bundle(fetch(bundle_url)))
+        return bundle.read_verified(asset_url, asset_sha256)
+
+    @property
+    def fingerprint(self) -> str:
+        """规范序列化清单选择与已加载输入的 compressed bundle SHA-256。"""
+        digest = hashlib.sha256()
+        digest.update(self.manifest_sha256.encode())
+        for resource_id in sorted(self.graph_bundle_urls):
+            entry = self.manifest.entries[resource_id]
+            digest.update(
+                (
+                    f"{resource_id}\0{entry.graph_url}\0{entry.graph_sha256}\0"
+                    f"{self.graph_bundle_urls[resource_id]}\0"
+                    f"{entry.textures_url or ''}\0{entry.textures_sha256 or ''}\0"
+                    f"{self.texture_bundle_urls.get(resource_id, '')}\n"
+                ).encode()
+            )
+        for bundle_url, sha256 in sorted(self.bundle_sha256.items()):
+            digest.update(f"{bundle_url}\0{sha256}\n".encode())
+        return digest.hexdigest()
+
+
+def _required_effect_entries(
+    manifest: EffectResourceManifest,
+    effect_ids: Iterable[int] | None,
+) -> tuple[EffectManifestEntry, ...]:
+    if effect_ids is None:
+        return tuple(manifest.entries[key] for key in sorted(manifest.entries))
+    requested = tuple(sorted(set(effect_ids)))
+    missing = [
+        resource_id for resource_id in requested if resource_id not in manifest.entries
+    ]
+    if missing:
+        raise EffectFormatError(
+            "effect manifest 缺少所需 resource：" + ", ".join(map(str, missing))
+        )
+    return tuple(manifest.entries[resource_id] for resource_id in requested)
+
+
+def select_effect_bundle_urls(
+    manifest: EffectResourceManifest,
+    effect_ids: Iterable[int] | None,
+    *,
+    manifest_url: str,
+) -> tuple[dict[int, str], dict[int, str], dict[str, str]]:
+    """从所需 resource 的引用反查 bundle，绝不按 manifest 顺序猜第一个。"""
+    resolved = {
+        name: urljoin(manifest_url, bundle_url)
+        for name, bundle_url in manifest.bundle_urls.items()
+    }
+    graphs: dict[int, str] = {}
+    textures: dict[int, str] = {}
+    for entry in _required_effect_entries(manifest, effect_ids):
+        try:
+            graphs[entry.id] = resolved[entry.graph_url]
+        except KeyError as exc:
+            raise EffectFormatError(
+                f"effect {entry.id} graph {entry.graph_url} 未打包"
+            ) from exc
+        if entry.textures_url is not None:
+            try:
+                textures[entry.id] = resolved[entry.textures_url]
+            except KeyError as exc:
+                raise EffectFormatError(
+                    f"effect {entry.id} texture manifest {entry.textures_url} 未打包"
+                ) from exc
+    return graphs, textures, resolved
+
+
+def load_effect_bundle_set(
+    manifest: EffectResourceManifest,
+    effect_ids: Iterable[int] | None,
+    *,
+    manifest_url: str,
+    manifest_sha256: str,
+    fetch: Callable[[str], bytes],
+) -> EffectBundleSet:
+    """下载所需 bundle，并验证每个 graph/texture 清单 entry 可读且哈希一致。"""
+    graph_urls, texture_urls, resolved = select_effect_bundle_urls(
+        manifest,
+        effect_ids,
+        manifest_url=manifest_url,
+    )
+    required_bundle_urls = sorted(set(graph_urls.values()) | set(texture_urls.values()))
+    bundles: dict[str, EffectBundle] = {}
+    bundle_sha256: dict[str, str] = {}
+    for bundle_url in required_bundle_urls:
+        compressed = fetch(bundle_url)
+        bundles[bundle_url] = EffectBundle(decode_bundle(compressed))
+        bundle_sha256[bundle_url] = hashlib.sha256(compressed).hexdigest()
+
+    entries = _required_effect_entries(manifest, effect_ids)
+    for entry in entries:
+        graph_bundle = bundles[graph_urls[entry.id]]
+        graph_bundle.read_verified(entry.graph_url, entry.graph_sha256)
+        if entry.textures_url is not None:
+            texture_bundle = bundles[texture_urls[entry.id]]
+            texture_bundle.read_verified(
+                entry.textures_url,
+                entry.textures_sha256 or "",
+            )
+            texture_manifest = texture_bundle.textures(manifest, entry.id)
+            if texture_manifest is not None:
+                asset_urls = {
+                    level.asset_url
+                    for texture in texture_manifest.textures
+                    for level in texture.levels
+                }
+                asset_urls.update(
+                    url
+                    for texture in texture_manifest.textures
+                    for url in texture.tiers.values()
+                )
+                unbundled = sorted(asset_urls - resolved.keys())
+                if unbundled:
+                    raise EffectFormatError(
+                        f"effect {entry.id} texture asset 未打包："
+                        + ", ".join(unbundled)
+                    )
+    return EffectBundleSet(
+        manifest=manifest,
+        manifest_sha256=manifest_sha256,
+        graph_bundle_urls=graph_urls,
+        texture_bundle_urls=texture_urls,
+        resolved_bundle_urls=resolved,
+        bundles=bundles,
+        bundle_sha256=bundle_sha256,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class EngineAssets:
     """关闭 Stage 后仍需要的全部引擎 pack。"""
 
@@ -59,6 +268,7 @@ class EngineAssets:
     hud: Pack
     sfx: Pack
     judge_timing: bytes
+    effects: EffectBundleSet | None = None
 
     @property
     def fingerprint(self) -> str:
@@ -69,6 +279,8 @@ class EngineAssets:
         digest.update(hashlib.sha256(self.hud.data).digest())
         digest.update(hashlib.sha256(self.sfx.data).digest())
         digest.update(hashlib.sha256(self.judge_timing).digest())
+        if self.effects is not None:
+            digest.update(self.effects.fingerprint.encode())
         return digest.hexdigest()
 
 
@@ -184,7 +396,7 @@ class ChartResourceStore:
             stages += "/"
         return EngineManifest(base_url=base, stage_url=stages)
 
-    def engine(self) -> EngineAssets:
+    def engine(self, effect_ids: Iterable[int] | None = None) -> EngineAssets:
         manifest = self.manifest()
         main = read_pack(self.fetch(manifest.base_url + "chunithm.bin"))
         texture_manifest = main.entries.get("textures/manifest")
@@ -203,6 +415,27 @@ class ChartResourceStore:
             expected_engine="chunithm-sfx",
         )
         judge = self.fetch(manifest.base_url + "judge-timing.bin")
+        effect_manifest_url = manifest.base_url + "effects/resources.json"
+        effect_manifest_raw = self._json(effect_manifest_url)
+        try:
+            effect_manifest = parse_effect_manifest(effect_manifest_raw)
+            manifest_sha256 = hashlib.sha256(
+                json.dumps(
+                    effect_manifest_raw,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
+            effects = load_effect_bundle_set(
+                effect_manifest,
+                effect_ids,
+                manifest_url=effect_manifest_url,
+                manifest_sha256=manifest_sha256,
+                fetch=self.fetch,
+            )
+        except (EffectFormatError, ValueError) as exc:
+            raise ChartVideoResourceError(f"effect 资源格式不合法：{exc}") from exc
         return EngineAssets(
             manifest=manifest,
             main=main,
@@ -210,6 +443,7 @@ class ChartResourceStore:
             hud=hud,
             sfx=sfx,
             judge_timing=judge,
+            effects=effects,
         )
 
     def chart(self, music_id: int) -> str:
@@ -282,6 +516,9 @@ __all__ = [
     "ChartAssets",
     "ChartResourceStore",
     "ChartVideoResourceError",
+    "EffectBundleSet",
     "EngineAssets",
     "EngineManifest",
+    "load_effect_bundle_set",
+    "select_effect_bundle_urls",
 ]

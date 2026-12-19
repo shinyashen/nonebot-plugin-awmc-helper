@@ -16,6 +16,7 @@ from .effects_math import f32
 from .note_runtime import lane_position
 from .effects_schedule import EffectRequest
 from ...games.chunithm.chart_preview.lxchu_events import (
+    LxchuAir,
     LxchuNote,
     LxchuScore,
     LxchuAirSlide,
@@ -207,6 +208,17 @@ class EffectRequestPlan:
     chara_resources: Mapping[int, int]
 
 
+@dataclass(frozen=True, slots=True)
+class _EffectItem:
+    """上游 ``sweep/effects.ts::Item`` 的 spawn 或 judgment 行。"""
+
+    step: int
+    order: int
+    sequence: int
+    note: LxchuNote
+    judgment: LxchuJudgment | None
+
+
 class _Collector:
     def __init__(
         self,
@@ -228,7 +240,6 @@ class _Collector:
         self,
         *,
         step: int,
-        phase: int,
         order: int,
         group: int,
         resource: int,
@@ -249,7 +260,9 @@ class _Collector:
         self.requests.append(
             EffectRequest(
                 step=step,
-                phase=phase,
+                # 上游 ``collectRequests`` 的所有 effect item 都位于 PHASE.tick；
+                # judgment phase 只决定生成哪种 effect，不参与请求排序。
+                phase=0,
                 order=order,
                 sequence=self._sequence,
                 group=group,
@@ -269,7 +282,6 @@ class _Collector:
         self,
         *,
         step: int,
-        phase: int,
         order: int,
         kind: int,
         lane: int,
@@ -285,14 +297,12 @@ class _Collector:
             return
         self._push(
             step=step,
-            phase=phase,
             order=order,
             group=EFFECT_GROUP["text"],
             resource=text,
             x=x,
             y=0.0 if kind in {12, 13} else y,
             z=float(f32(EFFECT_DEPTH + LABEL_Z[kind])),
-            mirror=mirror,
         )
         bucket = width_bucket(width)
         burst = 0 if bucket < 0 else BURST_RESOURCES[kind][bucket]
@@ -304,7 +314,6 @@ class _Collector:
             )
             self._push(
                 step=step,
-                phase=phase,
                 order=order,
                 group=EFFECT_GROUP["burst"],
                 resource=burst,
@@ -317,7 +326,6 @@ class _Collector:
         if reaction is not None and not 2 <= kind <= 6:
             self._push(
                 step=step,
-                phase=phase,
                 order=order,
                 group=EFFECT_GROUP["reaction"],
                 resource=reaction,
@@ -331,7 +339,6 @@ class _Collector:
         *,
         note: LxchuNote,
         step: int,
-        phase: int,
         order: int,
     ) -> None:
         index = CHARA_INDEX.get(note.ex_effect or "")
@@ -343,7 +350,6 @@ class _Collector:
         if local:
             self._push(
                 step=step,
-                phase=phase,
                 order=order,
                 group=EFFECT_GROUP["chara_local"],
                 resource=CHARA_LOCAL_RESOURCE,
@@ -353,7 +359,6 @@ class _Collector:
         if opened:
             self._push(
                 step=step,
-                phase=phase,
                 order=order,
                 group=EFFECT_GROUP["chara_global"],
                 resource=resource,
@@ -364,7 +369,6 @@ class _Collector:
         self,
         *,
         step: int,
-        phase: int,
         order: int,
         width: int,
         x: float,
@@ -373,7 +377,6 @@ class _Collector:
         colour = colour_of(width)
         self._push(
             step=step,
-            phase=phase,
             order=order,
             group=EFFECT_GROUP["section"],
             resource=SECTION_RESOURCE[colour],
@@ -383,7 +386,6 @@ class _Collector:
         )
         self._push(
             step=step,
-            phase=phase,
             order=order,
             group=EFFECT_GROUP["beam"],
             resource=BEAM_RESOURCE,
@@ -412,32 +414,49 @@ class _Collector:
         return tuple(result)
 
     def _slide_path(self, note: LxchuNote, now: float) -> float:
-        segments: list[tuple[float, float, float, float]] = []
-        time = f32(
-            f32(self.score.timeline.ms_at_tick(note.start_tick)) * SLIDE_FRAMES_PER_MS
+        return self._segment_path(
+            start_tick=note.start_tick,
+            lane=note.lane,
+            width=note.width,
+            segments=note.segments,
+            now=now,
         )
-        lane = float(note.lane)
-        width = note.width
-        for segment in note.segments:
+
+    def _segment_path(
+        self,
+        *,
+        start_tick: int,
+        lane: int,
+        width: int,
+        segments: Iterable[Any],
+        now: float,
+    ) -> float:
+        path_segments: list[tuple[float, float, float, float]] = []
+        time = f32(
+            f32(self.score.timeline.ms_at_tick(start_tick)) * SLIDE_FRAMES_PER_MS
+        )
+        current_lane = float(lane)
+        current_width = width
+        for segment in segments:
             next_time = f32(
                 f32(self.score.timeline.ms_at_tick(segment.end_tick))
                 * SLIDE_FRAMES_PER_MS
             )
-            segments.append(
+            path_segments.append(
                 (
                     float(time),
                     float(next_time),
-                    lane + width * 0.5,
+                    current_lane + current_width * 0.5,
                     segment.lane + segment.width * 0.5,
                 )
             )
-            lane = float(segment.lane)
-            width = segment.width
+            current_lane = float(segment.lane)
+            current_width = segment.width
             time = next_time
-        if not segments:
-            return effect_lane(note.lane + note.width * 0.5)
-        start_time, end_time, from_lane, next_lane = segments[0]
-        for item in segments:
+        if not path_segments:
+            return effect_lane(lane + width * 0.5)
+        start_time, end_time, from_lane, next_lane = path_segments[0]
+        for item in path_segments:
             if item[0] <= now < item[1]:
                 start_time, end_time, from_lane, next_lane = item
                 break
@@ -456,59 +475,109 @@ class _Collector:
         events_by_note: dict[int, list[LxchuJudgment]] = {}
         for judgment in self.lifecycle.judgments:
             events_by_note.setdefault(judgment.note_index, []).append(judgment)
+        judgments_by_note = {
+            index: tuple(
+                sorted(
+                    items,
+                    key=lambda item: (
+                        item.step,
+                        item.part.value,
+                        item.phase,
+                        item.control,
+                        item.element,
+                        not item.submitted,
+                    ),
+                )
+            )
+            for index, items in events_by_note.items()
+        }
+
+        # ``effectSweep`` 的 possibleResources 还包含当前 chara gate 未放行的候选。
+        possible_resources: set[int] = set()
+        for note in self.score.notes:
+            direction = CHARA_INDEX.get(note.ex_effect or "")
+            if direction is not None:
+                possible_resources.add(CHARA_GLOBAL_RESOURCES[direction])
+                possible_resources.add(CHARA_LOCAL_RESOURCE)
+
+        items: list[_EffectItem] = []
         for index, timed in enumerate(self.lifecycle.timed):
             note = timed.note
-            judgments = sorted(
-                events_by_note.get(index, ()),
-                key=lambda item: (item.step, item.phase, item.element, item.control),
-            )
             if note.kind in {LxchuObjectKind.SLIDE, LxchuObjectKind.FLICK}:
-                if note.kind is LxchuObjectKind.FLICK:
-                    self.toggle = 1
-                else:
-                    first_submitted = next(
-                        (
-                            item
-                            for item in judgments
-                            if item.phase == 0 and item.submitted
-                        ),
-                        None,
-                    )
-                    tail = max(
-                        (item.step for item in judgments if item.phase == 2),
-                        default=timed.end_step,
-                    )
-                    self._push(
+                items.append(
+                    _EffectItem(
                         step=timed.spawn_step,
-                        phase=0,
                         order=index,
-                        group=EFFECT_GROUP["slide_keep"],
-                        resource=SLIDE_KEEP_RESOURCE,
-                        animation=SLIDE_KEEP_ANIMATION,
-                        display_state=1,
-                        x=lane_position(note.lane, note.width),
-                        active_step=(
-                            first_submitted.step + ACTIVE_AFTER_BEGIN
-                            if first_submitted is not None
-                            else None
-                        ),
-                        stop_step=tail,
-                        moves=self._slide_moves(note),
+                        sequence=0,
+                        note=note,
+                        judgment=None,
                     )
-            for sequence, judgment in enumerate(judgments):
-                self._write_note_judgment(
-                    note=note,
-                    judgment=judgment,
-                    order=index,
-                    sequence=sequence,
                 )
+        for index, timed in enumerate(self.lifecycle.timed):
+            for sequence, judgment in enumerate(judgments_by_note.get(index, ())):
+                items.append(
+                    _EffectItem(
+                        step=judgment.step,
+                        order=index,
+                        sequence=sequence,
+                        note=timed.note,
+                        judgment=judgment,
+                    )
+                )
+
+        # 上游所有 effect item 的 phase 都是 PHASE.tick(0)，再按 note order 和 run
+        # sequence 排序。list.sort 的稳定性同时保留 spawn 先于同一位置 judgment 的顺序。
+        items.sort(key=lambda item: (item.step, item.order, item.sequence))
+        for item in items:
+            if item.judgment is None:
+                self._write_spawn(item.note, item.step, item.order)
+            else:
+                self._write_note_judgment(
+                    note=item.note,
+                    judgment=item.judgment,
+                    order=item.order,
+                )
+        possible_resources.update(request.resource_id for request in self.requests)
         return EffectRequestPlan(
             requests=tuple(self.requests),
-            possible_resources=tuple(
-                sorted({request.resource_id for request in self.requests})
-            ),
+            possible_resources=tuple(sorted(possible_resources)),
             unsupported=tuple(sorted(self.unsupported)),
             chara_resources=dict(self.chara_resources),
+        )
+
+    def _write_spawn(self, note: LxchuNote, step: int, order: int) -> None:
+        """写 SLIDE/FLICK 的 spawn 行。"""
+        if note.kind is LxchuObjectKind.FLICK:
+            self.toggle = 1
+            return
+        if note.kind is not LxchuObjectKind.SLIDE:
+            return
+        judgments = tuple(
+            item for item in self.lifecycle.judgments if item.note_index == order
+        )
+        first_submitted = next(
+            (item for item in judgments if item.phase == 0 and item.submitted),
+            None,
+        )
+        tail = max(
+            (item.step for item in judgments if item.phase == 2),
+            default=self.lifecycle.timed[order].end_step,
+        )
+        self._push(
+            step=step,
+            order=order,
+            group=EFFECT_GROUP["slide_keep"],
+            resource=SLIDE_KEEP_RESOURCE,
+            animation=SLIDE_KEEP_ANIMATION,
+            display_state=1,
+            x=lane_position(note.lane, note.width),
+            active_step=(
+                first_submitted.step + ACTIVE_AFTER_BEGIN
+                if first_submitted is not None
+                else None
+            ),
+            stop_step=tail,
+            moves=self._slide_moves(note),
         )
 
     def _write_note_judgment(
@@ -517,27 +586,33 @@ class _Collector:
         note: LxchuNote,
         judgment: LxchuJudgment,
         order: int,
-        sequence: int,
     ) -> None:
         phase = judgment.phase
         if judgment.component is LxchuJudgeComponent.AIR:
+            air = next(
+                (item for item in note.attachments if isinstance(item, LxchuAir)),
+                None,
+            )
+            if air is None:
+                self.unsupported.add("AIR missing attachment")
+                return
+            lane, width = self._air_placement(note)
             self._result(
                 step=judgment.step,
-                phase=phase,
                 order=order,
-                kind=7,
-                lane=note.lane,
-                width=note.width,
+                kind=7 if air.direction in {"up", "upright", "upleft"} else 8,
+                lane=lane,
+                width=width,
             )
             return
         if judgment.component is LxchuJudgeComponent.AIR_HOLD:
             if judgment.element:
+                lane, width = self._air_placement(note)
                 self._section(
                     step=judgment.step,
-                    phase=phase,
                     order=order,
-                    width=note.width,
-                    x=lane_position(note.lane, note.width),
+                    width=width,
+                    x=lane_position(lane, width),
                     y=AIR_HOLD_ELEMENT_Y,
                 )
             return
@@ -550,7 +625,6 @@ class _Collector:
             result_kind = 1 if extended else 0
             self._result(
                 step=judgment.step,
-                phase=phase,
                 order=order,
                 kind=result_kind,
                 lane=note.lane,
@@ -560,7 +634,6 @@ class _Collector:
                 self._chara(
                     note=note,
                     step=judgment.step,
-                    phase=phase,
                     order=order,
                 )
         elif kind is LxchuObjectKind.FLICK:
@@ -568,7 +641,6 @@ class _Collector:
             self.toggle = side
             self._result(
                 step=judgment.step,
-                phase=phase,
                 order=order,
                 kind=14 + side,
                 lane=note.lane,
@@ -577,7 +649,6 @@ class _Collector:
         elif kind is LxchuObjectKind.MINE:
             self._result(
                 step=judgment.step,
-                phase=phase,
                 order=order,
                 kind=17,
                 lane=note.lane,
@@ -587,7 +658,6 @@ class _Collector:
             result_kind = int(extended) if phase == 0 else 3 if phase == 2 else 2
             self._result(
                 step=judgment.step,
-                phase=phase,
                 order=order,
                 kind=result_kind,
                 lane=note.lane,
@@ -597,14 +667,12 @@ class _Collector:
                 self._chara(
                     note=note,
                     step=judgment.step,
-                    phase=phase,
                     order=order,
                 )
         elif kind is LxchuObjectKind.SLIDE:
             if phase == 0:
                 self._result(
                     step=judgment.step,
-                    phase=phase,
                     order=order,
                     kind=int(extended),
                     lane=note.lane,
@@ -614,26 +682,21 @@ class _Collector:
                     self._chara(
                         note=note,
                         step=judgment.step,
-                        phase=phase,
                         order=order,
                     )
-            elif phase != 2:
-                segment = self._segment_at_step(note, judgment.step)
-                x = effect_lane(segment[0] + segment[1] * 0.5) if segment else None
+            elif not judgment.control:
                 self._result(
                     step=judgment.step,
-                    phase=phase,
                     order=order,
                     kind=4,
                     lane=note.lane,
                     width=note.width,
-                    x=x,
+                    x=self._slide_path(note, judgment.step * 0.5),
                 )
         elif kind is LxchuObjectKind.CRUSH:
             sample = self._crush_sample(note, judgment)
             self._result(
                 step=judgment.step,
-                phase=phase,
                 order=order,
                 kind=18,
                 lane=note.lane,
@@ -642,9 +705,10 @@ class _Collector:
                 y=height_y(sample[2] * HEIGHT_STEP) if sample else 0.0,
             )
         elif kind is LxchuObjectKind.SLA:
-            # lxchu SLA has no object lifecycle in the reference; the URL oracle shows
-            # its head is counted, but no sweep effect mapping exists.
-            self.unsupported.add("SLA effect mapping")
+            # 上游 ``lifecycle/objects.ts::PRIMARY`` 不含 type 12/SLA，因此 SLA
+            # 不会生成 ObjectRun/judge；即使 lifecycle 为 HUD 保留头部事件，
+            # effect sweep 也必须静默跳过而不是标记 unsupported。
+            return
 
     def _air_slide(
         self,
@@ -669,7 +733,6 @@ class _Collector:
             result_kind = 13 if judgment.phase == 2 else 12
             self._result(
                 step=judgment.step,
-                phase=judgment.phase,
                 order=order,
                 kind=result_kind,
                 lane=segment.lane,
@@ -679,30 +742,47 @@ class _Collector:
             )
             self._section(
                 step=judgment.step,
-                phase=judgment.phase,
                 order=order,
                 width=segment.width,
                 x=x,
                 y=y,
             )
         elif judgment.phase == 0:
+            lane, width = self._air_placement(note)
             self._result(
                 step=judgment.step,
-                phase=judgment.phase,
                 order=order,
                 kind=9,
-                lane=note.lane,
-                width=note.width,
+                lane=lane,
+                width=width,
             )
         elif not judgment.control:
+            lane, width = self._air_placement(note)
             self._result(
                 step=judgment.step,
-                phase=judgment.phase,
                 order=order,
                 kind=11,
-                lane=note.lane,
-                width=note.width,
+                lane=lane,
+                width=width,
+                x=(
+                    self._segment_path(
+                        start_tick=attachment.segments[0].start_tick,
+                        lane=note.lane,
+                        width=note.width,
+                        segments=attachment.segments,
+                        now=judgment.step * 0.5,
+                    )
+                    if attachment.segments
+                    else None
+                ),
             )
+
+    def _air_placement(self, note: LxchuNote) -> tuple[int, int]:
+        """AIR 在 SLIDE 上使用最后一个拐点作为全局位置。"""
+        if note.kind is LxchuObjectKind.SLIDE and note.segments:
+            segment = note.segments[-1]
+            return segment.lane, segment.width
+        return note.lane, note.width
 
     def _event_segment(
         self,
@@ -723,14 +803,6 @@ class _Collector:
             ):
                 return segment
         return None
-
-    def _segment_at_step(
-        self,
-        note: LxchuNote,
-        step: int,
-    ) -> tuple[int, int] | None:
-        segment = self._event_segment(note.segments, step)
-        return (segment.lane, segment.width) if segment is not None else None
 
     def _crush_sample(
         self,

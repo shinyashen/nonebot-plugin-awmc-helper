@@ -134,10 +134,12 @@ class EffectInstanceSpec:
 class PrimitivePacket:
     resource_id: int
     instance_id: int
+    interpolation_key: str
     node: NodeProgram
     draw: PrimitiveDraw
     """列优先转置后的 world matrix，和上游 packet 字段一致。"""
     world_matrix: tuple[float, ...]
+    sort_position: tuple[float, float, float]
     vertices: tuple[float, ...]
     texture_offsets: tuple[float, ...]
     secondary_uv: tuple[float, ...]
@@ -146,12 +148,17 @@ class PrimitivePacket:
     priority: int
     order_key: int
     pass_index: int
+    interpolated_positions: tuple[float, ...] | None = None
+    interpolated_colors: tuple[float, ...] | None = None
+    interpolated_normals: tuple[float, ...] | None = None
+    interpolated_material_context: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ParticlePacket:
     resource_id: int
     instance_id: int
+    interpolation_key: str
     node: NodeProgram
     draw: ParticleDraw
     world_matrix: tuple[float, ...]
@@ -173,6 +180,7 @@ EffectPacket = PrimitivePacket | ParticlePacket
 class _RuntimeNode:
     program: NodeProgram
     ordinal: int
+    tree_index: int
     animation_program: AnimationProgram | None = None
     state: AnimationState | None = None
     particle_program: ParticleProgram | None = None
@@ -299,7 +307,9 @@ class _ScheduleSimulation:
         self.specs = tuple(specs)
         self.live: dict[int, _RuntimeInstance] = {}
         self.streams = EffectStreams()
-        self.step = min((spec.created_step for spec in self.specs), default=0) - 1
+        # 上游 scheduler 的 current 从 -1 开始；首个 effect 创建较晚时，渲染仍必须
+        # 能从 step 0 顺序推进到它，而不是把 min(created)-1 当作不可回退起点。
+        self.step = -1
 
     def packets_at(self, target: int) -> list[EffectPacket]:
         if target < self.step:
@@ -520,6 +530,7 @@ class _ScheduleSimulation:
         node = _RuntimeNode(
             program=definition,
             ordinal=ordinal,
+            tree_index=len(instance.nodes),
             color=definition.color if definition.has_color else 0,
             schedule_started=[False] * len(definition.auto_children),
             schedule_remaining=[
@@ -722,12 +733,22 @@ class _ScheduleSimulation:
         layer, priority, order = self._order(instance, node.program)
         if node.vertices is None:
             raise UnsupportedEffectProgram("primitive vertices 缺失")
+        world_matrix = _transpose(node.matrix)
         return PrimitivePacket(
             resource_id=instance.resource.id,
             instance_id=instance.instance_id,
+            interpolation_key=(
+                f"{instance.instance_id}/{node.tree_index}/{node.ordinal}/"
+                f"{node.program.offset}"
+            ),
             node=node.program,
             draw=draw,
-            world_matrix=_transpose(node.matrix),
+            world_matrix=world_matrix,
+            sort_position=(
+                world_matrix[3],
+                world_matrix[7],
+                world_matrix[11],
+            ),
             vertices=tuple(node.vertices),
             texture_offsets=tuple(texture_offsets),
             secondary_uv=tuple(secondary_uv),
@@ -767,6 +788,10 @@ class _ScheduleSimulation:
         return ParticlePacket(
             resource_id=instance.resource.id,
             instance_id=instance.instance_id,
+            interpolation_key=(
+                f"{instance.instance_id}/{node.tree_index}/{node.ordinal}/"
+                f"{node.program.offset}"
+            ),
             node=node.program,
             draw=draw,
             world_matrix=_transpose(node.particle_state.matrix),
