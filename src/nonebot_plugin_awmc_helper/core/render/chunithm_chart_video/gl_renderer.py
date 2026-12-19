@@ -560,6 +560,8 @@ class ChunithmGlRenderer:
         jacket: bytes | None = None,
         font_path: Path | None = None,
         approximate_effects: bool = False,
+        line_color_id: int | None = None,
+        field_mask_shown: bool = True,
     ) -> None:
         try:
             import moderngl
@@ -598,7 +600,12 @@ class ChunithmGlRenderer:
                 )
                 self._owned.append(self._approx_band_program)
             divider_options = _meta(self.assets.main, "field/divider-options")
-            self._line_color = int(divider_options.get("defaultColor", 8))
+            self._line_color = (
+                line_color_id
+                if line_color_id is not None
+                else int(divider_options.get("defaultColor", 8))
+            )
+            self._field_mask_shown = field_mask_shown
             self._vp = camera_view_projection(width, height)
             self._vp_upload = np.ascontiguousarray(self._vp.reshape(4, 4).T)
             self._hud = (
@@ -1024,19 +1031,24 @@ class ChunithmGlRenderer:
             depth_write=False,
         )
         mask_meta = _meta(main, "field/mask/meta")
-        self._draw_mesh(
-            self._field_drawable(
-                mesh_name=str(mask_meta["mesh"]),
-                program_name=str(mask_meta["program"]),
-                texture_name=None,
-                uniforms={"uScalar": {"value": float(mask_meta.get("scalar", 1.0))}},
-                world=np.asarray(mask_meta["worldMatrix4x4"], dtype="f4").reshape(4, 4),
-                commands=_commands(mask_meta),
-            ),
-            blending=True,
-            depth_test=True,
-            depth_write=False,
-        )
+        if self._field_mask_shown:
+            self._draw_mesh(
+                self._field_drawable(
+                    mesh_name=str(mask_meta["mesh"]),
+                    program_name=str(mask_meta["program"]),
+                    texture_name=None,
+                    uniforms={
+                        "uScalar": {"value": float(mask_meta.get("scalar", 1.0))}
+                    },
+                    world=np.asarray(mask_meta["worldMatrix4x4"], dtype="f4").reshape(
+                        4, 4
+                    ),
+                    commands=_commands(mask_meta),
+                ),
+                blending=True,
+                depth_test=True,
+                depth_write=False,
+            )
         divider_options = _meta(main, "field/divider-options")
         default_row = int(divider_options.get("defaultRow", 0))
         if default_row > 0:

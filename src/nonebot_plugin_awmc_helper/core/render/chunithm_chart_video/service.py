@@ -26,6 +26,7 @@ from .audio import (
 from .encoder import encode_rawvideo
 from .resources import EngineAssets, ChartResourceStore
 from .gl_renderer import ChunithmGlRenderer
+from .stage_metadata import StageFieldMetadata, StageMetadataStore
 from ...games.chunithm.enums import ChuDifficulty
 from ...games.chunithm.chart_preview import (
     LxchuScore,
@@ -146,11 +147,22 @@ def _score_cache_key(
     score: LxchuScore,
     assets: EngineAssets,
     options: ChartVideoOptions,
+    *,
+    stage: StageFieldMetadata | None,
 ) -> str:
     digest = hashlib.sha256()
     digest.update(assets.fingerprint.encode())
     digest.update(score.document.difficulty.value.to_bytes(1, "little"))
     digest.update((score.document.header.title or "").encode())
+    digest.update(
+        repr(
+            (
+                stage.stage_id if stage is not None else None,
+                stage.line_color_id if stage is not None else None,
+                stage.core_url if stage is not None else None,
+            )
+        ).encode()
+    )
     digest.update(
         "\n".join(" ".join(line.words) for line in score.document.lines).encode()
     )
@@ -233,6 +245,14 @@ def render_chunithm_chart_video(
             we_origin=we_origin,
             chart_text=chart_text,
         )
+        stage: StageFieldMetadata | None = None
+        stage_id = document.header.stage
+        if stage_id is not None:
+            with StageMetadataStore(cache_dir) as stage_store:
+                stage = stage_store.field_metadata(
+                    assets.manifest.stage_url + "stages.json",
+                    stage_id,
+                )
     score = parse_lxchu_score(document)
     lifecycle = LxchuLifecycle(score)
     judge = JudgeTimingConfig.from_bytes(assets.judge_timing)
@@ -244,11 +264,13 @@ def render_chunithm_chart_video(
         (item.end_ms for item in lifecycle.timed),
         default=1000.0,
     )
-    fingerprint = _score_cache_key(score, assets, options)
+    fingerprint = _score_cache_key(score, assets, options, stage=stage)
     source_revision = (
         f"{assets.manifest.release}:"
         f"{hashlib.sha256(chart_text.encode()).hexdigest()[:16]}"
     )
+    if stage is not None:
+        source_revision += f":stage={stage.stage_id}:line={stage.line_color_id}"
 
     with tempfile.TemporaryDirectory(prefix="awmc-chu-video-") as raw_workspace:
         workspace = Path(raw_workspace)
@@ -289,6 +311,8 @@ def render_chunithm_chart_video(
             hud_chart=_hud_info(score, difficulty),
             jacket=chart_assets.jacket,
             font_path=font_path,
+            line_color_id=stage.line_color_id if stage is not None else None,
+            field_mask_shown=stage.field_mask_shown if stage is not None else True,
         )
 
         def frames():
