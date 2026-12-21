@@ -24,6 +24,7 @@ from .preview import (
 from ...config import plugin_config
 from .chu_video import (
     ChuVideoPreview,
+    ChuVideoRenderTimeout,
     chu_video_tips_text,
     format_chu_video_info,
     render_chu_video_target,
@@ -36,6 +37,7 @@ from .chu_static import (
     ChuStaticPreview,
     chu_static_tips_text,
     format_chu_static_info,
+    prepare_chu_static_preview,
 )
 from ...constants import root_song_id
 from ...core.help import CommandSpec, help_registry
@@ -52,6 +54,10 @@ from ...core.render.chart_stats import (
     format_note_distribution,
 )
 from ...core.render.chart_video import DEFAULT_HI_SPEED, normalize_hi_speed
+from ...core.render.chunithm_chart_video.errors import (
+    ChartVideoEnvironmentError,
+    ChartVideoUnsupportedError,
+)
 from ...core.render.chunithm_chart_video.encoder import ChartVideoEncodingError
 from ...core.render.chunithm_chart_video.resources import ChartVideoResourceError
 
@@ -66,6 +72,7 @@ _USAGE = (
 )
 
 _SPEED_RE = re.compile(r"^\d+(?:\.\d+)?$")
+_MAX_ONE_BOT_INLINE_BYTES = 8 * 1024 * 1024
 
 _NOT_FOUND = (
     "未找到该歌曲，请确认曲名/别名，或先用「查歌」确认 id 后用"
@@ -82,6 +89,27 @@ async def _filehost_url(path: Path) -> str | None:
     except Exception as exc:
         logger.warning(f"谱面预览 FileHost 托管失败（{exc!r}），回退普通发送")
         return None
+
+
+async def _ensure_inline_fallback_allowed(
+    bot: Bot,
+    path: Path,
+    *,
+    media_name: str,
+) -> None:
+    """OneBot 大文件不得在 FileHost 失败后退回 Base64。"""
+    if not is_ob11(bot):
+        return
+    size = (await asyncio.to_thread(path.stat)).st_size
+    if size <= _MAX_ONE_BOT_INLINE_BYTES:
+        return
+    logger.warning(
+        f"谱面预览 {media_name} FileHost 失败且文件过大"
+        f"（{size} B > {_MAX_ONE_BOT_INLINE_BYTES} B），拒绝 Base64 降级"
+    )
+    await UniMessage.text(
+        f" {media_name}文件过大，临时托管失败后无法安全降级发送，请稍后重试。"
+    ).finish(at_sender=True)
 
 
 def _parse_args(
@@ -188,6 +216,20 @@ async def _deliver(
     entry,
     result: PreviewResult,
 ) -> NoReturn:
+    """交付期间持有缓存租约，任何成功、失败或取消路径都释放。"""
+    try:
+        await _deliver_leased(bot, event, entry, result)
+    finally:
+        if result.lease is not None:
+            result.lease.release()
+
+
+async def _deliver_leased(
+    bot: Bot,
+    event: Event,
+    entry,
+    result: PreviewResult,
+) -> NoReturn:
     """发送视频 + 歌曲信息 + 视频信息：优先合并转发，失败/不支持降级普通消息。
 
     两条发送路径均以 FinishedException 终止 matcher，故标注 NoReturn。
@@ -221,6 +263,11 @@ async def _deliver(
             await UniMessage.text(info_text).send()
             raise FinishedException
 
+    await _ensure_inline_fallback_allowed(
+        bot,
+        result.path,
+        media_name="视频",
+    )
     video = UniMessage.video(
         raw=await asyncio.to_thread(result.path.read_bytes),
         mimetype="video/mp4",
@@ -245,6 +292,8 @@ async def _deliver_chu_static(
     bot: Bot,
     event: Event,
     item: ChuStaticPreview,
+    *,
+    notice: str | None = None,
 ) -> NoReturn:
     """发送中二静态图 + 歌曲信息 + 使用提示，组成与舞萌侧一致。
 
@@ -255,6 +304,8 @@ async def _deliver_chu_static(
     song_text = format_chu_static_info(item)
     tips_text = chu_static_tips_text()
     info_text = f"{song_text}\n\n{tips_text}"
+    if notice:
+        info_text = f"{notice}\n\n{info_text}"
     http_url = await _filehost_url(item.preview.path) if is_ob11(bot) else None
     if http_url is not None:
         image = UniMessage.image(url=http_url, name=item.preview.path.name)
@@ -277,6 +328,11 @@ async def _deliver_chu_static(
             await UniMessage.text(info_text).send()
             raise FinishedException
 
+    await _ensure_inline_fallback_allowed(
+        bot,
+        item.preview.path,
+        media_name="图片",
+    )
     image = UniMessage.image(
         raw=await asyncio.to_thread(item.preview.path.read_bytes),
         mimetype="image/png",
@@ -298,6 +354,19 @@ async def _deliver_chu_static(
 
 
 async def _deliver_chu_video(
+    bot: Bot,
+    event: Event,
+    item: ChuVideoPreview,
+) -> NoReturn:
+    """交付期间持有缓存租约，防止并发淘汰删掉正在上传/读取的视频。"""
+    try:
+        await _deliver_chu_video_leased(bot, event, item)
+    finally:
+        if item.lease is not None:
+            item.lease.release()
+
+
+async def _deliver_chu_video_leased(
     bot: Bot,
     event: Event,
     item: ChuVideoPreview,
@@ -325,6 +394,11 @@ async def _deliver_chu_video(
         else:
             await UniMessage.text(info_text).send()
             raise FinishedException
+    await _ensure_inline_fallback_allowed(
+        bot,
+        item.result.path,
+        media_name="视频",
+    )
     video = UniMessage.video(
         raw=await asyncio.to_thread(item.result.path.read_bytes),
         mimetype="video/mp4",
@@ -343,6 +417,26 @@ async def _deliver_chu_video(
     await video.send()
     await UniMessage.text(info_text).send()
     raise FinishedException
+
+
+async def _deliver_chu_static_fallback(
+    bot: Bot,
+    event: Event,
+    text: str,
+    exc: Exception,
+) -> NoReturn:
+    """动态视频失败时复用 CP0 静态图；静态源也没有图时保留原错误。"""
+    logger.warning(f"中二动态谱面渲染失败，尝试静态图降级：{exc!r}")
+    try:
+        static = await prepare_chu_static_preview(text)
+    except (ChuStaticNotice, ValueError, ExtError):
+        raise exc
+    await _deliver_chu_static(
+        bot,
+        event,
+        static,
+        notice="动态视频生成失败，本次已降级为静态谱面图。",
+    )
 
 
 async def _resolve_normal_entry(name: str):
@@ -433,6 +527,9 @@ async def _list_utage(uts, song) -> None:
         ExtError,
         ChartVideoEncodingError,
         ChartVideoResourceError,
+        ChartVideoEnvironmentError,
+        ChartVideoUnsupportedError,
+        ChuVideoRenderTimeout,
     )
 )
 async def _(
@@ -454,9 +551,21 @@ async def _(
                     at_sender=True
                 )
             item = await render_chu_video_target(target)
+        except (
+            ChartVideoEncodingError,
+            ChartVideoResourceError,
+            ChartVideoEnvironmentError,
+            ChartVideoUnsupportedError,
+            ChuVideoRenderTimeout,
+        ) as exc:
+            await _deliver_chu_static_fallback(bot, event, text, exc)
         except ChuStaticNotice as notice:
             await UniMessage.text(notice.text).finish(at_sender=True)
-        await _deliver_chu_video(bot, event, item)
+        try:
+            await _deliver_chu_video(bot, event, item)
+        finally:
+            if item.lease is not None:
+                item.lease.release()
         return
 
     if not text:
@@ -496,10 +605,18 @@ async def _(
         await UniMessage.text(hint).send(at_sender=True)
     prepared = await prepare_preview(entry, index, range_token, speed)
     if isinstance(prepared, PreviewResult):
-        await _deliver(bot, event, entry, prepared)
+        try:
+            await _deliver(bot, event, entry, prepared)
+        finally:
+            if prepared.lease is not None:
+                prepared.lease.release()
         return
     result = await render_prepared(prepared)
-    await _deliver(bot, event, entry, result)
+    try:
+        await _deliver(bot, event, entry, result)
+    finally:
+        if result.lease is not None:
+            result.lease.release()
 
 
 # ---------------------------------------------------------------- 帮助声明

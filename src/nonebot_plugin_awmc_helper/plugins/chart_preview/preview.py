@@ -5,12 +5,16 @@
 命中直接发送。
 """
 
+import os
 import json
+import time
 import asyncio
 import hashlib
+import tempfile
+import threading
 from pathlib import Path
 from functools import lru_cache
-from dataclasses import dataclass
+from dataclasses import field, dataclass
 
 from nonebot import logger
 from nonebot_plugin_localstore import get_cache_dir
@@ -55,6 +59,110 @@ _SUFFIX_BY_INDEX = {0: 2, 1: 3, 2: 4, 3: 5, 4: 6}
 _INDEX_NAMES = ("Basic", "Advanced", "Expert", "Master", "Re:Master")
 
 _CACHE_SUBDIR = "chart_preview"
+_CACHE_MIN_AGE_SECONDS = 60.0
+
+_CACHE_LEASE_LOCK = threading.Lock()
+_CACHE_LEASES: dict[Path, int] = {}
+
+
+def _cache_identity(path: Path) -> Path:
+    """缓存租约使用的稳定路径键，不要求目标此刻仍存在。"""
+    return path.resolve(strict=False)
+
+
+class CacheLease:
+    """缓存文件的共享租约；发送或读取完成后幂等释放。"""
+
+    __slots__ = ("_identity", "_released", "path")
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._identity = _cache_identity(path)
+        self._released = False
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        with _CACHE_LEASE_LOCK:
+            count = _CACHE_LEASES.get(self._identity, 0)
+            if count <= 1:
+                _CACHE_LEASES.pop(self._identity, None)
+            else:
+                _CACHE_LEASES[self._identity] = count - 1
+
+    def __del__(self) -> None:
+        if globals().get("_CACHE_LEASE_LOCK") is not None:
+            self.release()
+
+
+def acquire_cache_lease(path: Path) -> CacheLease:
+    """声明即将读取或发送该缓存文件，淘汰必须等待全部租约释放。"""
+    lease = CacheLease(path)
+    with _CACHE_LEASE_LOCK:
+        _CACHE_LEASES[lease._identity] = _CACHE_LEASES.get(lease._identity, 0) + 1
+    return lease
+
+
+def cache_lease_count(path: Path) -> int:
+    """返回当前持租约的读者数；写入发布用它判断旧内容是否仍被使用。"""
+    with _CACHE_LEASE_LOCK:
+        return _CACHE_LEASES.get(_cache_identity(path), 0)
+
+
+def publish_cache_bundle(
+    staged_video: Path,
+    staged_sidecar: Path,
+    target_video: Path,
+    target_sidecar: Path,
+    *,
+    owner: CacheLease,
+) -> bool:
+    """仅在只有发布者租约时原子替换视频与 sidecar，读者不会串代。"""
+    identity = _cache_identity(target_video)
+    with _CACHE_LEASE_LOCK:
+        if (
+            owner._released
+            or owner._identity != identity
+            or _CACHE_LEASES.get(identity, 0) != 1
+        ):
+            return False
+        os.replace(staged_video, target_video)
+        os.replace(staged_sidecar, target_sidecar)
+        return True
+
+
+def discard_cache_files(*paths: Path) -> bool:
+    """仅在没有租约时删除文件；有读者/发送者时留给原子覆盖或后续淘汰。"""
+    with _CACHE_LEASE_LOCK:
+        if any(_CACHE_LEASES.get(_cache_identity(path), 0) for path in paths):
+            return False
+        for path in paths:
+            path.unlink(missing_ok=True)
+        return True
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """同目录临时文件 + fsync + replace，读者只会看到旧全文或新全文。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as target:
+            temporary = Path(target.name)
+            target.write(text)
+            target.flush()
+            os.fsync(target.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 # 渲染引擎源码文件：内容变化即视为输出可能变化（缓存指纹的一部分）。
@@ -135,6 +243,7 @@ class PreviewResult:
     range_text: str | None = None
     preroll_measures: int = 0
     buddy_stats: ChartStats | None = None  # buddy 宴谱 2P 侧统计（1P 在 stats）
+    lease: CacheLease | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -165,18 +274,87 @@ def cache_dir() -> Path:
     return d
 
 
-def _sweep_cache(cap_mb: int) -> None:
-    """缓存总量超限时按 mtime 从旧到新清理（渲染产物大，防止无限增长）。"""
+def _cache_groups() -> list[tuple[float, int, list[Path]]]:
+    """将视频 sidecar 与同 URL 资源文件分组，按组整体淘汰。"""
+    root = cache_dir()
+    groups: list[tuple[float, int, list[Path]]] = []
+    seen: set[Path] = set()
+    for video in sorted(root.glob("*.mp4")):
+        files = [video]
+        for sidecar in (
+            video.with_suffix(".stats.json"),
+            video.with_suffix(".json"),
+        ):
+            if sidecar.is_file():
+                files.append(sidecar)
+        seen.update(files)
+        groups.append(
+            (
+                max(path.stat().st_mtime for path in files),
+                sum(path.stat().st_size for path in files),
+                files,
+            )
+        )
+    # 视频被外部删除或上次写盘中断后，孤儿 sidecar 仍必须计入容量。
+    for pattern in ("*.json", "*.stats.json", "*.tmp"):
+        for path in sorted(root.glob(pattern)):
+            if not path.is_file() or path in seen:
+                continue
+            seen.add(path)
+            groups.append((path.stat().st_mtime, path.stat().st_size, [path]))
+    staging_root = root / ".staging"
+    if staging_root.is_dir():
+        for path in sorted(staging_root.iterdir()):
+            if path.is_file():
+                groups.append((path.stat().st_mtime, path.stat().st_size, [path]))
+    engine_root = root / "chunithm-engine"
+    if engine_root.is_dir():
+        by_key: dict[str, list[Path]] = {}
+        for path in engine_root.iterdir():
+            if not path.is_file() or "." not in path.name:
+                continue
+            key = path.name.split(".", 1)[0]
+            by_key.setdefault(key, []).append(path)
+        for files in by_key.values():
+            groups.append(
+                (
+                    max(path.stat().st_mtime for path in files),
+                    sum(path.stat().st_size for path in files),
+                    files,
+                )
+            )
+    return groups
+
+
+def sweep_cache(cap_mb: int, *, protect: Path | None = None) -> None:
+    """按使用时间淘汰超限缓存；当前产物和所有租约文件都不会被删除。"""
+    if cap_mb <= 0:
+        return
     cap = cap_mb * 1024 * 1024
-    files = sorted(cache_dir().glob("*.mp4"), key=lambda p: p.stat().st_mtime)
-    total = sum(p.stat().st_size for p in files)
-    for p in files:
-        if total <= cap:
-            break
-        total -= p.stat().st_size
-        p.unlink(missing_ok=True)
-        _stats_sidecar(p).unlink(missing_ok=True)
-        logger.debug(f"chart_preview 缓存清理：{p.name}")
+    groups = _cache_groups()
+    total = sum(size for _, size, _ in groups)
+    protected = protect.resolve() if protect is not None else None
+    with _CACHE_LEASE_LOCK:
+        for used_at, size, files in sorted(groups, key=lambda item: item[0]):
+            if total <= cap:
+                break
+            resolved = [_cache_identity(path) for path in files]
+            if protected is not None and protected in resolved:
+                continue
+            if any(_CACHE_LEASES.get(path, 0) for path in resolved):
+                continue
+            if time.time() - used_at < _CACHE_MIN_AGE_SECONDS:
+                # 刚发布但尚未进入发送流程的产物也有短暂保护窗口。
+                continue
+            for path in files:
+                path.unlink(missing_ok=True)
+            total -= size
+            logger.debug(f"chart_preview 缓存清理：{files[0].name}")
+
+
+def _sweep_cache(cap_mb: int) -> None:
+    """兼容舞萌原入口。"""
+    sweep_cache(cap_mb)
 
 
 _BUDDY_LEFT_SUFFIX = 2  # 落雪 buddy 谱面拆分约定：&inote_2 = 1P
@@ -332,12 +510,17 @@ def _write_stats(result: PreviewResult) -> None:
             else None
         ),
     }
-    _stats_sidecar(result.path).write_text(
-        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    atomic_write_text(
+        _stats_sidecar(result.path),
+        json.dumps(payload, ensure_ascii=False),
     )
 
 
-def _read_stats(video: Path) -> PreviewResult | None:
+def _read_stats(
+    video: Path,
+    *,
+    lease: CacheLease | None = None,
+) -> PreviewResult | None:
     sidecar = _stats_sidecar(video)
     if not sidecar.exists():
         return None
@@ -364,6 +547,7 @@ def _read_stats(video: Path) -> PreviewResult | None:
         range_text=payload.get("range_text"),
         preroll_measures=int(payload.get("preroll_measures", 0)),
         buddy_stats=buddy_stats,
+        lease=lease,
     )
 
 
@@ -487,9 +671,11 @@ async def prepare_preview(
     fp = _render_fingerprint(hi_speed)
     out = _cache_file(song.id, type_key, index, fp, cache_suffix)
     if out.exists():
-        cached = _read_stats(out)
+        lease = acquire_cache_lease(out)
+        cached = _read_stats(out, lease=lease)
         if cached is not None:
             return cached
+        lease.release()
 
     buddy_chart = None
     buddy_stats: ChartStats | None = None
@@ -593,6 +779,7 @@ async def render_prepared(prepared: _PreparedPreview) -> PreviewResult:
     out = prepared.out
     if out.exists():
         # 旧缓存（或无侧车）补建统计侧车后直接返回，不重复渲染
+        lease = acquire_cache_lease(out)
         result = PreviewResult(
             path=out,
             label=prepared.level_label,
@@ -600,9 +787,14 @@ async def render_prepared(prepared: _PreparedPreview) -> PreviewResult:
             range_text=prepared.range_text,
             preroll_measures=prepared.preroll_measures,
             buddy_stats=prepared.buddy_stats,
+            lease=lease,
         )
-        _write_stats(result)
-        return result
+        try:
+            _write_stats(result)
+            return result
+        except BaseException:
+            lease.release()
+            raise
 
     if prepared.fallback_audio is not None:
         # 兜底源随谱面带回的音频优先（灾难恢复场景落雪可能不可达）
@@ -617,25 +809,30 @@ async def render_prepared(prepared: _PreparedPreview) -> PreviewResult:
         hit_sounds = await fetch_hit_sounds()
 
     limit = plugin_config.awmc_chart_preview_limit_seconds or None
-    await asyncio.to_thread(
-        render_chart_video,
-        prepared.site_chart,
-        audio=audio,
-        out_path=out,
-        limit_seconds=limit,
-        workers=plugin_config.awmc_chart_preview_workers,
-        supersample=plugin_config.awmc_chart_preview_supersample,
-        fps=plugin_config.awmc_chart_preview_fps,
-        sound_effects=hit_sounds,
-        sound_offset_ms=plugin_config.awmc_chart_preview_sound_offset_ms,
-        loudness_lufs=plugin_config.awmc_chart_preview_loudness_lufs,
-        start_ms=prepared.clip_start,
-        end_ms=prepared.clip_end,
-        notes_start_ms=prepared.notes_start,
-        hi_speed=prepared.hi_speed,
-        ffmpeg=plugin_config.awmc_chart_preview_ffmpeg,
-        buddy_chart=prepared.buddy_chart,
-    )
+    lease = acquire_cache_lease(out)
+    try:
+        await asyncio.to_thread(
+            render_chart_video,
+            prepared.site_chart,
+            audio=audio,
+            out_path=out,
+            limit_seconds=limit,
+            workers=plugin_config.awmc_chart_preview_workers,
+            supersample=plugin_config.awmc_chart_preview_supersample,
+            fps=plugin_config.awmc_chart_preview_fps,
+            sound_effects=hit_sounds,
+            sound_offset_ms=plugin_config.awmc_chart_preview_sound_offset_ms,
+            loudness_lufs=plugin_config.awmc_chart_preview_loudness_lufs,
+            start_ms=prepared.clip_start,
+            end_ms=prepared.clip_end,
+            notes_start_ms=prepared.notes_start,
+            hi_speed=prepared.hi_speed,
+            ffmpeg=plugin_config.awmc_chart_preview_ffmpeg,
+            buddy_chart=prepared.buddy_chart,
+        )
+    except BaseException:
+        lease.release()
+        raise
     result = PreviewResult(
         path=out,
         label=prepared.level_label,
@@ -643,10 +840,15 @@ async def render_prepared(prepared: _PreparedPreview) -> PreviewResult:
         range_text=prepared.range_text,
         preroll_measures=prepared.preroll_measures,
         buddy_stats=prepared.buddy_stats,
+        lease=lease,
     )
-    _write_stats(result)
-    _sweep_cache(plugin_config.awmc_chart_preview_cache_mb)
-    return result
+    try:
+        _write_stats(result)
+        sweep_cache(plugin_config.awmc_chart_preview_cache_mb, protect=out)
+        return result
+    except BaseException:
+        lease.release()
+        raise
 
 
 async def build_preview(

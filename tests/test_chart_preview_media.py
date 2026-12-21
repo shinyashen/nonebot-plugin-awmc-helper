@@ -207,6 +207,50 @@ async def test_filehost_send_failure_falls_back_to_base64(monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_onebot_large_video_refuses_unsafe_base64_fallback(
+    monkeypatch,
+    tmp_path,
+):
+    from nonebot.exception import FinishedException
+
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers
+
+    async def fake_filehost(_path):
+        return None
+
+    finished: list[str] = []
+
+    class FakeText:
+        def __init__(self, text: str):
+            self.text = text
+
+        async def finish(self, **_kwargs):
+            finished.append(self.text)
+            raise FinishedException
+
+    video = tmp_path / "preview.mp4"
+    video.write_bytes(b"12345")
+    monkeypatch.setattr(matchers, "_MAX_ONE_BOT_INLINE_BYTES", 4)
+    monkeypatch.setattr(matchers, "_filehost_url", fake_filehost)
+    monkeypatch.setattr(matchers, "is_ob11", lambda _bot: True)
+    monkeypatch.setattr(
+        matchers.UniMessage,
+        "text",
+        classmethod(lambda _cls, text: FakeText(text)),
+    )
+
+    with pytest.raises(FinishedException):
+        await matchers._deliver(
+            SimpleNamespace(self_id="1"),
+            SimpleNamespace(group_id=123, user_id=456),
+            _song_entry(),
+            _preview_result(video),
+        )
+    assert len(finished) == 1
+    assert "文件过大" in finished[0]
+
+
+@pytest.mark.asyncio
 async def test_chu_static_delivery_prefers_filehost_url(monkeypatch, tmp_path):
     """中二原分辨率 PNG 走 FileHost URL，节点组成与舞萌一致。"""
     from nonebot_plugin_awmc_helper.plugins.chart_preview import matchers

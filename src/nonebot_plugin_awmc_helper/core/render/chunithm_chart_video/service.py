@@ -23,8 +23,10 @@ from .audio import (
     mix_audio_bytes,
     decode_audio_to_wav,
 )
+from .errors import ChartVideoEnvironmentError, ChartVideoUnsupportedError
 from .encoder import encode_rawvideo
 from .resources import (
+    ChartAssets,
     EngineAssets,
     ChartResourceStore,
     build_video_source_revision,
@@ -156,6 +158,7 @@ def _score_cache_key(
     options: ChartVideoOptions,
     *,
     stage: StageFieldMetadata | None,
+    chart_assets: ChartAssets | None = None,
 ) -> str:
     digest = hashlib.sha256()
     digest.update(assets.fingerprint.encode())
@@ -172,6 +175,20 @@ def _score_cache_key(
     )
     digest.update(
         "\n".join(" ".join(line.words) for line in score.document.lines).encode()
+    )
+    digest.update(
+        (
+            hashlib.sha256(chart_assets.audio).hexdigest()
+            if chart_assets is not None and chart_assets.audio is not None
+            else "audio=missing"
+        ).encode()
+    )
+    digest.update(
+        (
+            hashlib.sha256(chart_assets.jacket).hexdigest()
+            if chart_assets is not None and chart_assets.jacket is not None
+            else "jacket=missing"
+        ).encode()
     )
     digest.update(
         repr(
@@ -196,6 +213,8 @@ def _source_revision(
     chart_text: str,
     effects_manifest_sha256: str | None,
     stage: StageFieldMetadata | None,
+    resources_fingerprint: str | None = None,
+    chart_assets: ChartAssets | None = None,
 ) -> str:
     """由已加载输入构造渲染与缓存验证共用的 revision。"""
     return build_video_source_revision(
@@ -204,6 +223,21 @@ def _source_revision(
         effects_manifest_sha256=effects_manifest_sha256,
         stage_id=stage.stage_id if stage is not None else None,
         line_color_id=stage.line_color_id if stage is not None else None,
+        resources_fingerprint=resources_fingerprint,
+        audio_sha256=(
+            hashlib.sha256(chart_assets.audio).hexdigest()
+            if chart_assets is not None and chart_assets.audio is not None
+            else "missing"
+        )
+        if chart_assets is not None
+        else None,
+        jacket_sha256=(
+            hashlib.sha256(chart_assets.jacket).hexdigest()
+            if chart_assets is not None and chart_assets.jacket is not None
+            else "missing"
+        )
+        if chart_assets is not None
+        else None,
     )
 
 
@@ -215,7 +249,11 @@ def _load_stage_metadata(
     if stage_id is None:
         return None
     with StageMetadataStore(cache_dir) as stage_store:
-        return stage_store.field_metadata(stage_url + "stages.json", stage_id)
+        return stage_store.field_metadata(
+            stage_url + "stages.json",
+            stage_id,
+            revalidate=True,
+        )
 
 
 def current_source_revision(
@@ -223,7 +261,7 @@ def current_source_revision(
     difficulty: int,
     cache_dir: Path,
 ) -> str:
-    """轻量复核远端输入；不下载 packs 或 effects bundle。"""
+    """条件复核远端输入，并按需读取 packs/effects/音频/曲绘摘要。"""
     with ChartResourceStore(cache_dir) as store:
         return store.source_revision(music_id, difficulty)
 
@@ -246,7 +284,7 @@ def prepare_mixed_audio(
         music_source = music_wav
         music_gain = options.music_gain
     library = SfxLibrary(assets.sfx, ffmpeg=ffmpeg or "ffmpeg")
-    sfx = autoplay_sfx(score, lifecycle.judgments, library)
+    sfx = autoplay_sfx(score, lifecycle, library)
     return mix_audio_bytes(
         music_source,
         tuple((event.time_ms, event.wav, event.gain) for event in sfx),
@@ -269,16 +307,22 @@ def render_chunithm_chart_video(
     should_cancel: Callable[[], bool] | None = None,
 ) -> ChartVideoResult:
     """完整渲染一首中二谱面。"""
+
+    def check_cancel() -> None:
+        if should_cancel is not None and should_cancel():
+            raise RuntimeError("中二谱面视频渲染已取消")
+
+    check_cancel()
     options = options or ChartVideoOptions()
     if options.width <= 0 or options.height <= 0 or options.fps <= 0:
         raise ValueError("视频尺寸与 FPS 必须为正")
     if shutil.which(ffmpeg or "ffmpeg") is None:
-        raise RuntimeError("找不到 ffmpeg")
+        raise ChartVideoEnvironmentError("找不到 ffmpeg")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with ChartResourceStore(cache_dir) as store:
         # 先只加载生命周期必需 pack；effects bundle 等 possibleResources
         # 得出后再按需下载。
-        assets = store.engine(effect_ids=())
+        assets = store.engine(effect_ids=(), revalidate=True)
         chart_text = store.chart(music_id)
         document = parse_lxchu(chart_text, _difficulty_enum(difficulty))
         origin_text = document.header.value("we_origin")
@@ -309,19 +353,10 @@ def render_chunithm_chart_video(
         score = lifecycle.score
         effect_plan = build_effect_scene_plan(score, lifecycle)
         if effect_plan.requests.unsupported:
-            raise RuntimeError(
+            raise ChartVideoUnsupportedError(
                 "中二 effect 请求存在未覆盖语义："
                 + "；".join(effect_plan.requests.unsupported)
             )
-        effects_manifest_sha256 = (
-            assets.effects.manifest_sha256 if assets.effects is not None else None
-        )
-        source_revision = _source_revision(
-            engine_release=assets.manifest.release,
-            chart_text=chart_text,
-            effects_manifest_sha256=effects_manifest_sha256,
-            stage=stage,
-        )
         effect_scene: EffectScene | None = None
         effect_textures: EffectTexturePngSet | None = None
         possible_resources = effect_plan.requests.possible_resources
@@ -338,11 +373,29 @@ def render_chunithm_chart_video(
                 possible_resources,
                 fetch=store.fetch,
             )
+        check_cancel()
+        effects_manifest_sha256 = (
+            assets.effects.manifest_sha256 if assets.effects is not None else None
+        )
+        source_revision = _source_revision(
+            engine_release=assets.manifest.release,
+            chart_text=chart_text,
+            effects_manifest_sha256=effects_manifest_sha256,
+            stage=stage,
+            resources_fingerprint=assets.fingerprint,
+            chart_assets=chart_assets,
+        )
     chart_end_ms = max(
         (item.end_ms for item in lifecycle.timed),
         default=1000.0,
     )
-    fingerprint = _score_cache_key(score, assets, options, stage=stage)
+    fingerprint = _score_cache_key(
+        score,
+        assets,
+        options,
+        stage=stage,
+        chart_assets=chart_assets,
+    )
 
     with tempfile.TemporaryDirectory(prefix="awmc-chu-video-") as raw_workspace:
         workspace = Path(raw_workspace)
@@ -364,6 +417,7 @@ def render_chunithm_chart_video(
         if options.limit_seconds is not None:
             duration_ms = min(duration_ms, options.limit_seconds * 1000.0)
         total_frames, duration_ms = _aligned_video_timing(duration_ms, options.fps)
+        check_cancel()
         mixed = prepare_mixed_audio(
             score,
             lifecycle,
@@ -373,6 +427,7 @@ def render_chunithm_chart_video(
             ffmpeg=ffmpeg,
             options=options,
         )
+        check_cancel()
         audio_path = workspace / "mix.wav"
         audio_path.write_bytes(mixed)
         renderer = ChunithmGlRenderer(
@@ -393,8 +448,7 @@ def render_chunithm_chart_video(
         def frames():
             try:
                 for index in range(total_frames):
-                    if should_cancel is not None and should_cancel():
-                        raise RuntimeError("中二谱面视频渲染已取消")
+                    check_cancel()
                     seconds = index / options.fps
                     step = step_for_ms(seconds * 1000.0)
                     snapshot = lifecycle.snapshot(step)

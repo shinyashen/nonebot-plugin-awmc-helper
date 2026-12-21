@@ -377,6 +377,26 @@ class LxchuLifecycle:
                     head_steps.get(item.note_index, item.step),
                     item.step,
                 )
+        # AIR-HOLD/SLIDE 的末段没有 shown element 时不会提交判定，但上游仍会
+        # 等末端 pending tick 到期后才移除对象；只按末次判定 + 1 会提前终止。
+        for index, note in enumerate(self.score.notes):
+            terminal_tick: int | None = None
+            air_slide = next(
+                (item for item in note.attachments if isinstance(item, LxchuAirSlide)),
+                None,
+            )
+            air_holds = [
+                item for item in note.attachments if isinstance(item, LxchuAirHold)
+            ]
+            if air_slide is not None and air_slide.segments:
+                terminal_tick = air_slide.segments[-1].end_tick
+            elif air_holds:
+                terminal_tick = air_holds[-1].end_tick
+            if terminal_tick is not None:
+                remove_steps[index] = max(
+                    remove_steps.get(index, -1),
+                    self._air_tick_step(terminal_tick, index) + 1,
+                )
         self._head_steps = head_steps
         self.timed = tuple(
             replace(
@@ -436,23 +456,65 @@ class LxchuLifecycle:
         config = self.settings.judge_config
         if config is None:
             return -0.5
-        return _f32(self._config_float(_CONFIG_AUTOPLAY_THRESHOLD))
+        return _f32(
+            self._judge_timing_offset() + self._config_float(_CONFIG_AUTOPLAY_THRESHOLD)
+        )
 
-    def _first_step(self, frames: float, threshold: float) -> int:
-        want = _f32(frames + threshold)
-        step = max(0, math.floor(want / 0.5) - 2)
-        while _f32(_f32(step * 0.5) - frames) < threshold:
+    @staticmethod
+    def _first_step_from(
+        from_step: int,
+        guess: int,
+        holds,
+    ) -> int:
+        """复刻 ``firstStepFrom``；结果不能早于对象首次活跃 step。"""
+        if holds(from_step):
+            return from_step
+        step = max(from_step + 1, guess)
+        while step > from_step + 1 and holds(step - 1):
+            step -= 1
+        while not holds(step):
             step += 1
         return step
+
+    def _first_step(
+        self,
+        frames: float,
+        threshold: float,
+        *,
+        from_step: int = 0,
+    ) -> int:
+        guess = math.floor(_f32(frames + threshold) / 0.5) - 2
+        return self._first_step_from(
+            from_step,
+            guess,
+            lambda step: _f32(_f32(step * 0.5) - frames) >= threshold,
+        )
 
     def _note_head_frames(self, note: LxchuNote) -> float:
         return _f32(_f32(self.score.timeline.ms_at_tick(note.start_tick)) * _f32(0.06))
 
-    def _primary_head_step(self, note: LxchuNote) -> int:
+    def _primary_head_step(self, note: LxchuNote, note_index: int) -> int:
         return self._first_step(
             self._note_head_frames(note),
             self._autoplay_threshold(),
+            from_step=self.timed[note_index].spawn_step + ACTIVE_AFTER,
         )
+
+    def _mine_head_step(self, note: LxchuNote, note_index: int) -> int:
+        """复刻 ``mineRun`` 的配置延迟与 f32 判据。"""
+        config = self.settings.judge_config
+        frames = self._note_head_frames(note)
+        delay = self._config_float(0x720) if config is not None else 0.0
+        offset = self._judge_timing_offset()
+        threshold = self._autoplay_threshold()
+        from_step = self.timed[note_index].spawn_step + ACTIVE_AFTER
+        guess = math.floor(_f32(_f32(frames + delay) + threshold) / 0.5) - 2
+
+        def holds(step: int) -> bool:
+            delta = _f32(_f32(_f32(_f32(step * 0.5) - frames) - delay) - offset)
+            return _f32(_f32(delta - threshold) + offset) >= 0
+
+        return self._first_step_from(from_step, guess, holds)
 
     def _air_row(self, note: LxchuNote) -> int:
         direction = 0
@@ -503,9 +565,25 @@ class LxchuLifecycle:
             + self._air_shift(row)
         )
 
-    def _air_step(self, time_ms: float, row: int) -> int:
+    def _air_step(
+        self,
+        time_ms: float,
+        row: int,
+        *,
+        from_step: int = 0,
+    ) -> int:
         frames = _f32(_f32(time_ms) * _f32(0.06))
-        return self._first_step(frames, self._air_centre(row))
+        centre = self._air_centre(row)
+        early = self._air_early(row)
+        guess = math.floor(2 * _f32(frames + centre)) - 2
+        return self._first_step_from(
+            from_step,
+            guess,
+            lambda step: (
+                not (early >= _f32(_f32(step * 0.5) - frames))
+                and not (centre > _f32(_f32(step * 0.5) - frames))
+            ),
+        )
 
     def _judge_at(
         self,
@@ -529,18 +607,27 @@ class LxchuLifecycle:
             control=control,
         )
 
-    def _tick_step(self, tick: int) -> int:
-        return self._first_step(
-            _f32(_f32(self.score.timeline.ms_at_tick(tick)) * _f32(0.06)),
-            0.0,
+    def _tick_step(self, tick: int, note_index: int) -> int:
+        frames = _f32(_f32(self.score.timeline.ms_at_tick(tick)) * _f32(0.06))
+        due = _f32(frames + self._judge_timing_offset())
+        from_step = self.timed[note_index].spawn_step + ACTIVE_AFTER
+        return self._first_step_from(
+            from_step,
+            math.floor(2 * due) - 2,
+            lambda step: _f32(step * 0.5) >= due,
         )
 
-    def _air_tick_step(self, tick: int) -> int:
-        # AIR 长条 tick 在 position 表里先写成 120 Hz 半帧边界，player 在该 step
-        # 的前沿消费；不能用地面 tick 的 ceil 公式再向后推一格。
-        return max(
-            0,
-            math.floor(self.score.timeline.ms_at_tick(tick) * STEPS_PER_SECOND / 1000),
+    def _air_tick_step(self, tick: int, note_index: int) -> int:
+        """复刻 AIR-HOLD/SLIDE 以 ``now-centre`` 消费 tick 的判据。"""
+        config = self.settings.judge_config
+        frames = _f32(_f32(self.score.timeline.ms_at_tick(tick)) * _f32(0.06))
+        due = _f32(frames + self._judge_timing_offset())
+        centre = _f32(self._config_float(0x87C)) if config is not None else 0.0
+        from_step = self.timed[note_index].spawn_step + ACTIVE_AFTER
+        return self._first_step_from(
+            from_step,
+            math.floor(2 * _f32(due + centre)) - 2,
+            lambda step: _f32(_f32(step * 0.5) - centre) >= due,
         )
 
     def _air_hold_mode(
@@ -731,12 +818,17 @@ class LxchuLifecycle:
                 self._air_step(
                     self.score.timeline.ms_at_tick(self._parent_air_tick(note)),
                     self._air_row(note),
+                    from_step=active,
                 )
                 if plain_air is not None
                 else None
             )
             if kind not in {LxchuObjectKind.SLA, LxchuObjectKind.CRUSH}:
-                head_step = self._primary_head_step(note)
+                head_step = (
+                    self._mine_head_step(note, index)
+                    if kind is LxchuObjectKind.MINE
+                    else self._primary_head_step(note, index)
+                )
                 rows.judgments.append(
                     self._judge_at(
                         step=head_step,
@@ -760,7 +852,7 @@ class LxchuLifecycle:
                         part=GROUND_TAIL_PART,
                         spawn=spawn,
                         active=active,
-                        hide=self._tick_step(self._body_end_tick(note)),
+                        hide=self._tick_step(self._body_end_tick(note), index),
                     )
                 elif kind is LxchuObjectKind.SLIDE:
                     self._model_visibility(
@@ -781,7 +873,7 @@ class LxchuLifecycle:
                             part=slide_joint_part(segment_index),
                             spawn=spawn,
                             active=active,
-                            hide=self._tick_step(segment.end_tick),
+                            hide=self._tick_step(segment.end_tick, index),
                         )
                 else:
                     self._model_visibility(
@@ -793,10 +885,10 @@ class LxchuLifecycle:
                         hide=head_step,
                     )
             if kind is LxchuObjectKind.HOLD:
-                head_step = self._primary_head_step(note)
+                head_step = self._primary_head_step(note, index)
                 band_end = head_step
                 for tick, tick_kind in self._hold_ticks(note):
-                    tick_step = self._tick_step(tick)
+                    tick_step = self._tick_step(tick, index)
                     band_end = max(band_end, tick_step)
                     rows.judgments.append(
                         self._judge_at(
@@ -813,10 +905,10 @@ class LxchuLifecycle:
                     BAND_ENDED,
                 )
             elif kind is LxchuObjectKind.SLIDE:
-                head_step = self._primary_head_step(note)
+                head_step = self._primary_head_step(note, index)
                 band_end = head_step
                 for tick, phase, control in self._slide_ticks(note):
-                    tick_step = self._tick_step(tick)
+                    tick_step = self._tick_step(tick, index)
                     band_end = max(band_end, tick_step)
                     rows.judgments.append(
                         self._judge_at(
@@ -833,7 +925,7 @@ class LxchuLifecycle:
                     max(
                         band_end,
                         plain_air_step or 0,
-                        self._tick_step(self._body_end_tick(note)),
+                        self._tick_step(self._body_end_tick(note), index),
                     ),
                     index,
                     BAND_ENDED,
@@ -844,6 +936,7 @@ class LxchuLifecycle:
                     step = self._air_step(
                         self.score.timeline.ms_at_tick(sample),
                         7,
+                        from_step=active,
                     )
                     rows.judgments.append(
                         self._judge_at(
@@ -869,10 +962,11 @@ class LxchuLifecycle:
                         self._air_step(
                             self.score.timeline.ms_at_tick(sample),
                             7,
+                            from_step=active,
                         )
                         for sample in samples
                     ),
-                    default=self._tick_step(self._body_end_tick(note)),
+                    default=self._tick_step(self._body_end_tick(note), index),
                 )
                 rows.air_band(end, index, BAND_ENDED)
 
@@ -905,7 +999,11 @@ class LxchuLifecycle:
                 )
             if air_slide is not None:
                 parent_ms = self.score.timeline.ms_at_tick(self._parent_air_tick(note))
-                head = self._air_step(parent_ms, self._air_row(note))
+                head = self._air_step(
+                    parent_ms,
+                    self._air_row(note),
+                    from_step=active,
+                )
                 rows.judgments.append(
                     self._judge_at(
                         step=head,
@@ -930,6 +1028,7 @@ class LxchuLifecycle:
                     step = self._air_step(
                         self.score.timeline.ms_at_tick(segment.end_tick),
                         6,
+                        from_step=active,
                     )
                     element_steps.append(step)
                     final = seg_index == len(air_slide.segments) - 1
@@ -955,7 +1054,7 @@ class LxchuLifecycle:
                 for tick, _flag in self._air_slide_ticks(air_slide):
                     rows.judgments.append(
                         self._judge_at(
-                            step=self._air_tick_step(tick),
+                            step=self._air_tick_step(tick, index),
                             note_index=index,
                             component=LxchuJudgeComponent.AIR_SLIDE,
                             phase=1,
@@ -976,14 +1075,18 @@ class LxchuLifecycle:
                     )
                     * _f32(0.06)
                 )
-                centre = self._air_centre(row)
+                centre = (
+                    _f32(self._config_float(0x87C))
+                    if self.settings.judge_config is not None
+                    else 0.0
+                )
                 head_early = self._air_early(row)
                 hold_end = _f32(_f32(tail_frames - head_frames) + centre)
                 rows.air_band(max(active, head - 1), index, 1)
                 for step in range(max(active, head), end):
                     mode = self._air_hold_mode(
                         held_frames=_f32(_f32(step * 0.5) - centre),
-                        hold_start=head_frames,
+                        hold_start=_f32(head_frames + self._judge_timing_offset()),
                         head_early=head_early,
                         centre=centre,
                         hold_end=hold_end,
@@ -992,10 +1095,14 @@ class LxchuLifecycle:
                 rows.air_band(end, index, BAND_ENDED)
             if air_holds:
                 parent_ms = self.score.timeline.ms_at_tick(self._parent_air_tick(note))
-                head = self._air_step(parent_ms, self._air_row(note))
+                head = self._air_step(
+                    parent_ms,
+                    self._air_row(note),
+                    from_step=active,
+                )
                 hold_elements = air_hold_element_ticks(tuple(air_holds))
                 final_ms = self.score.timeline.ms_at_tick(air_holds[-1].end_tick)
-                final_step = self._air_step(final_ms, 6)
+                final_step = self._air_step(final_ms, 6, from_step=active)
                 rows.judgments.append(
                     self._judge_at(
                         step=head,
@@ -1029,7 +1136,7 @@ class LxchuLifecycle:
                 for tick, _flag in self._air_hold_ticks(note.attachments):
                     rows.judgments.append(
                         self._judge_at(
-                            step=self._air_tick_step(tick),
+                            step=self._air_tick_step(tick, index),
                             note_index=index,
                             component=LxchuJudgeComponent.AIR_HOLD,
                             phase=1,
@@ -1040,6 +1147,7 @@ class LxchuLifecycle:
                     step = self._air_step(
                         self.score.timeline.ms_at_tick(tick),
                         6,
+                        from_step=active,
                     )
                     final = element_index == len(hold_elements) - 1
                     rows.judgments.append(
@@ -1070,7 +1178,11 @@ class LxchuLifecycle:
                 row = self._air_row(note)
                 head_frames = _f32(_f32(parent_ms) * _f32(0.06))
                 tail_frames = _f32(_f32(final_ms) * _f32(0.06))
-                centre = self._air_centre(row)
+                centre = (
+                    _f32(self._config_float(0x87C))
+                    if self.settings.judge_config is not None
+                    else 0.0
+                )
                 hold_start = _f32(head_frames + self._judge_timing_offset())
                 hold_end = _f32(_f32(tail_frames - head_frames) + centre)
                 head_early = self._air_early(row)

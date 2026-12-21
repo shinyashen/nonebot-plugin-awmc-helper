@@ -4,6 +4,7 @@ from .hud import HudOverlay, HudChartInfo
 from .sfx import SfxEvent, SfxLibrary, autoplay_sfx
 from .pack import Pack, PackFormatError, read_pack, parse_ktx2
 from .audio import mix_audio_bytes
+from .errors import ChartVideoEnvironmentError, ChartVideoUnsupportedError
 from .encoder import encode_rawvideo
 from .service import (
     ChartVideoResult,
@@ -15,8 +16,10 @@ from .gl_renderer import ChunithmGlRenderer, camera_view_projection
 
 __all__ = [
     "ChartResourceStore",
+    "ChartVideoEnvironmentError",
     "ChartVideoOptions",
     "ChartVideoResult",
+    "ChartVideoUnsupportedError",
     "ChunithmGlRenderer",
     "EngineAssets",
     "EngineManifest",

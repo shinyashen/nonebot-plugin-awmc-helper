@@ -1770,7 +1770,7 @@ def test_chu_video_cache_key_covers_full_note_distribution():
         version_cn=24000,
     )
 
-    def path(tap: int) -> str:
+    def path(tap: int, limit_seconds: float | None = None) -> str:
         chart = ChuChartData(
             song_id=row.id,
             difficulty=ChuDifficulty.MASTER,
@@ -1779,9 +1779,16 @@ def test_chu_video_cache_key_covers_full_note_distribution():
             note_designer="designer",
             notes=ChuNotes(total=10, tap=tap, hold=1, slide=1, air=1, flick=0),
         )
-        return _video_path(row, chart, ChuDifficulty.MASTER, fps=60).name
+        return _video_path(
+            row,
+            chart,
+            ChuDifficulty.MASTER,
+            fps=60,
+            limit_seconds=limit_seconds,
+        ).name
 
     assert path(7) != path(6)
+    assert path(7, None) != path(7, 60.0)
 
 
 def test_chu_video_sidecar_persists_source_revision(tmp_path):
@@ -1859,3 +1866,121 @@ def test_chu_video_invalidates_cache_when_effects_manifest_changes(tmp_path):
     assert stale is None
     assert not video.exists()
     assert not sidecar.exists()
+
+
+def test_chart_cache_sweep_covers_both_sidecars_engine_files_and_protect(
+    tmp_path,
+    monkeypatch,
+):
+    import os
+
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import preview
+
+    monkeypatch.setattr(preview, "cache_dir", lambda: tmp_path)
+    protected = tmp_path / "protected.mp4"
+    protected.write_bytes(b"p" * 600_000)
+    protected_json = tmp_path / "protected.json"
+    protected_json.write_bytes(b"{}")
+    old = tmp_path / "old.mp4"
+    old.write_bytes(b"o" * 600_000)
+    old_stats = tmp_path / "old.stats.json"
+    old_stats.write_bytes(b"{}")
+    old_json = tmp_path / "old.json"
+    old_json.write_bytes(b"{}")
+    engine = tmp_path / "chunithm-engine"
+    engine.mkdir()
+    engine_data = engine / ("a" * 64 + ".bin")
+    engine_data.write_bytes(b"e" * 600_000)
+    engine_meta = engine / ("a" * 64 + ".http.json")
+    engine_meta.write_bytes(b"{}")
+    recent = tmp_path / "recent.mp4"
+    recent.write_bytes(b"r" * 600_000)
+    for path, mtime in ((protected, 1), (protected_json, 1), (old, 2), (old_stats, 2)):
+        os.utime(path, (mtime, mtime))
+    for path in (old_json, engine_data, engine_meta):
+        os.utime(path, (2, 2))
+
+    preview.sweep_cache(1, protect=protected)
+
+    assert protected.is_file()
+    assert protected_json.is_file()
+    assert recent.is_file()
+    assert not old.exists()
+    assert not old_stats.exists()
+    assert not old_json.exists()
+    assert not engine_data.exists()
+    assert not engine_meta.exists()
+
+
+def test_chart_cache_sweep_respects_active_lease_then_evicts(tmp_path, monkeypatch):
+    import os
+
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import preview
+
+    monkeypatch.setattr(preview, "cache_dir", lambda: tmp_path)
+    active = tmp_path / "active.mp4"
+    active.write_bytes(b"a" * 700_000)
+    recent = tmp_path / "recent.mp4"
+    recent.write_bytes(b"r" * 700_000)
+    os.utime(active, (1, 1))
+    lease = preview.acquire_cache_lease(active)
+    try:
+        preview.sweep_cache(1, protect=recent)
+        assert active.is_file()
+    finally:
+        lease.release()
+    preview.sweep_cache(1, protect=recent)
+    assert not active.exists()
+
+
+def test_stale_revision_invalidation_waits_for_cache_lease(tmp_path):
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import (
+        preview,
+        chu_video,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import ChuChartData
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        ChartVideoResult,
+    )
+
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"mp4")
+    result = ChartVideoResult(
+        path=video,
+        duration_seconds=1.0,
+        frames=30,
+        fingerprint="f",
+        object_count=1,
+        judgment_count=1,
+        source_revision="old",
+    )
+    chu_video._write_sidecar(
+        result,
+        ChuChartData(song_id=1, difficulty=ChuDifficulty.MASTER),
+    )
+    lease = preview.acquire_cache_lease(video)
+    try:
+        assert chu_video._cache_result_for_revision(video, result, "new") is None
+        assert video.is_file()
+        assert video.with_suffix(".json").is_file()
+    finally:
+        lease.release()
+    preview.discard_cache_files(video, video.with_suffix(".json"))
+    assert not video.exists()
+    assert not video.with_suffix(".json").exists()
+
+
+def test_chart_cache_sweep_counts_orphan_sidecars(tmp_path, monkeypatch):
+    import os
+
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import preview
+
+    monkeypatch.setattr(preview, "cache_dir", lambda: tmp_path)
+    orphan = tmp_path / "orphan.json"
+    orphan.write_bytes(b"x" * 700_000)
+    recent = tmp_path / "recent.mp4"
+    recent.write_bytes(b"r" * 700_000)
+    os.utime(orphan, (1, 1))
+    preview.sweep_cache(1, protect=recent)
+    assert not orphan.exists()

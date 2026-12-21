@@ -253,10 +253,10 @@ class StageMetadataStore:
             temporary = Path(temp.name)
         temporary.replace(path)
 
-    def _index(self, stage_index_url: str) -> bytes:
+    def _index(self, stage_index_url: str, *, revalidate: bool = False) -> bytes:
         key = hashlib.sha256(stage_index_url.encode()).hexdigest()
         path = self.cache_dir / f"stage-index-{key}.json"
-        if path.exists():
+        if path.exists() and not revalidate:
             return path.read_bytes()
         try:
             response = self._client.get(stage_index_url)
@@ -286,6 +286,7 @@ class StageMetadataStore:
         *,
         stage_id: int,
         core_url: str,
+        core_bytes: int,
     ) -> StageFieldMetadata | None:
         if not path.exists():
             return None
@@ -296,7 +297,11 @@ class StageMetadataStore:
             value = StageFieldMetadata.from_json(raw)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, StageMetadataError):
             return None
-        if value.stage_id != stage_id or value.core_url != core_url:
+        if (
+            value.stage_id != stage_id
+            or value.core_url != core_url
+            or value.core_bytes != core_bytes
+        ):
             return None
         return value
 
@@ -333,15 +338,26 @@ class StageMetadataStore:
                 continue
         raise StageMetadataError("Stage meta 超出允许的元数据前缀上限")
 
-    def field_metadata(self, stage_index_url: str, stage_id: int) -> StageFieldMetadata:
+    def field_metadata(
+        self,
+        stage_index_url: str,
+        stage_id: int,
+        *,
+        revalidate: bool = False,
+    ) -> StageFieldMetadata:
         """取得关闭可见 Stage 后仍需使用的 line color 与 mask 语义。"""
         if stage_id < 0:
             raise StageMetadataError("stage id 不能为负")
-        index = self._index(stage_index_url)
+        index = self._index(stage_index_url, revalidate=revalidate)
         core_url, core_bytes = stage_record(index, stage_id)
         path = self._metadata_cache_path(core_url)
-        cached = self._cached(path, stage_id=stage_id, core_url=core_url)
-        if cached is not None:
+        cached = self._cached(
+            path,
+            stage_id=stage_id,
+            core_url=core_url,
+            core_bytes=core_bytes,
+        )
+        if cached is not None and not revalidate:
             return cached
         value = self._fetch_prefix(
             core_url,

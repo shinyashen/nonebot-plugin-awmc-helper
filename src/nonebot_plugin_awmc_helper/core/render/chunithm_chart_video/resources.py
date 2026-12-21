@@ -11,7 +11,7 @@ import hashlib
 import tempfile
 from typing import Any
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 from urllib.parse import urljoin
 from collections.abc import Mapping, Callable, Iterable
 from typing_extensions import Self
@@ -38,6 +38,10 @@ JACKET_BASE_URL = "https://assets2.lxns.net/chunithm/jacket"
 
 class ChartVideoResourceError(RuntimeError):
     """运行时资源下载或格式校验失败。"""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +189,9 @@ def build_video_source_revision(
     effects_manifest_sha256: str | None,
     stage_id: int | None = None,
     line_color_id: int | None = None,
+    resources_fingerprint: str | None = None,
+    audio_sha256: str | None = None,
+    jacket_sha256: str | None = None,
 ) -> str:
     """构造渲染与缓存验证共用的谱面视频 source revision。"""
     revision = (
@@ -193,6 +200,12 @@ def build_video_source_revision(
     )
     if stage_id is not None:
         revision += f":stage={stage_id}:line={line_color_id}"
+    if resources_fingerprint is not None:
+        revision += f":resources={resources_fingerprint}"
+    if audio_sha256 is not None:
+        revision += f":audio={audio_sha256}"
+    if jacket_sha256 is not None:
+        revision += f":jacket={jacket_sha256}"
     return revision
 
 
@@ -381,7 +394,12 @@ class ChartResourceStore:
                 return path.read_bytes()
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise ChartVideoResourceError(f"资源下载失败：{url}") from exc
+            response = getattr(exc, "response", None)
+            status = response.status_code if response is not None else None
+            raise ChartVideoResourceError(
+                f"资源下载失败：{url}",
+                status_code=status,
+            ) from exc
         data = response.content
         if not data:
             raise ChartVideoResourceError(f"资源为空：{url}")
@@ -425,25 +443,50 @@ class ChartResourceStore:
             stages += "/"
         return EngineManifest(base_url=base, stage_url=stages)
 
-    def engine(self, effect_ids: Iterable[int] | None = None) -> EngineAssets:
-        manifest = self.manifest()
-        main = read_pack(self.fetch(manifest.base_url + "chunithm.bin"))
+    def engine(
+        self,
+        effect_ids: Iterable[int] | None = None,
+        *,
+        revalidate: bool = False,
+        manifest: EngineManifest | None = None,
+    ) -> EngineAssets:
+        manifest = manifest or self.manifest()
+        main = read_pack(
+            self.fetch(
+                manifest.base_url + "chunithm.bin",
+                revalidate=revalidate,
+            )
+        )
         texture_manifest = main.entries.get("textures/manifest")
         if texture_manifest is None:
             raise ChartVideoResourceError("主 pack 缺少纹理清单")
         tiers = texture_manifest.meta.get("tiers")
         if not isinstance(tiers, dict) or not isinstance(tiers.get("rgba8"), str):
             raise ChartVideoResourceError("主 pack 缺少 rgba8 纹理档")
-        textures = read_pack(self.fetch(manifest.base_url + str(tiers["rgba8"])))
+        textures = read_pack(
+            self.fetch(
+                manifest.base_url + str(tiers["rgba8"]),
+                revalidate=revalidate,
+            )
+        )
         hud = read_pack(
-            self.fetch(manifest.base_url + "chunithm-hud.bin"),
+            self.fetch(
+                manifest.base_url + "chunithm-hud.bin",
+                revalidate=revalidate,
+            ),
             expected_engine="chunithm",
         )
         sfx = read_pack(
-            self.fetch(manifest.base_url + "chunithm-sfx.bin"),
+            self.fetch(
+                manifest.base_url + "chunithm-sfx.bin",
+                revalidate=revalidate,
+            ),
             expected_engine="chunithm-sfx",
         )
-        judge = self.fetch(manifest.base_url + "judge-timing.bin")
+        judge = self.fetch(
+            manifest.base_url + "judge-timing.bin",
+            revalidate=revalidate,
+        )
         effect_manifest_url = manifest.base_url + "effects/resources.json"
         effect_manifest_raw = self._json(effect_manifest_url, revalidate=True)
         try:
@@ -484,7 +527,7 @@ class ChartResourceStore:
                 effect_ids,
                 manifest_url=manifest_url,
                 manifest_sha256=effects.manifest_sha256,
-                fetch=self.fetch,
+                fetch=lambda url: self.fetch(url, revalidate=True),
             )
         except (EffectFormatError, ValueError) as exc:
             raise ChartVideoResourceError(f"effect 资源格式不合法：{exc}") from exc
@@ -505,6 +548,16 @@ class ChartResourceStore:
         except UnicodeDecodeError as exc:
             raise ChartVideoResourceError("谱面文件不是 UTF-8") from exc
 
+    def _optional_digest(self, url: str, *, suffix: str) -> str:
+        """条件复核可缺资源的摘要；404/410 稳定记为 missing。"""
+        try:
+            data = self.fetch(url, suffix=suffix, revalidate=True)
+        except ChartVideoResourceError as exc:
+            if exc.status_code in {404, 410}:
+                return "missing"
+            raise
+        return hashlib.sha256(data).hexdigest()
+
     def source_revision(
         self,
         music_id: int,
@@ -518,10 +571,17 @@ class ChartResourceStore:
         manifest = self.manifest()
         chart_text = self.chart(music_id)
         stage = None
+        document = None
         if difficulty is not None:
             from .stage_metadata import StageMetadataError, StageMetadataStore
             from ...games.chunithm.enums import ChuDifficulty
-            from ...games.chunithm.chart_preview import parse_lxchu
+            from ...games.chunithm.chart_preview import (
+                LxchuLifecycle,
+                JudgeTimingConfig,
+                LxchuRenderSettings,
+                parse_lxchu,
+                parse_lxchu_score,
+            )
 
             document = parse_lxchu(chart_text, ChuDifficulty(difficulty))
             if document.header.stage is not None:
@@ -530,17 +590,69 @@ class ChartResourceStore:
                         stage = stage_store.field_metadata(
                             manifest.stage_url + "stages.json",
                             document.header.stage,
+                            revalidate=True,
                         )
                 except StageMetadataError as exc:
                     raise ChartVideoResourceError(
                         f"Stage 元数据复核失败：{exc}"
                     ) from exc
+            assets = self.engine(
+                effect_ids=(),
+                revalidate=True,
+                manifest=manifest,
+            )
+            judge = JudgeTimingConfig.from_bytes(assets.judge_timing)
+            score = parse_lxchu_score(document)
+            lifecycle = LxchuLifecycle(
+                score,
+                LxchuRenderSettings(
+                    judge_config=judge,
+                    judge_lead_ms=judge.autoplay_threshold_ms,
+                ),
+            )
+            from .effect_requests import build_effect_requests
+
+            possible_resources = build_effect_requests(
+                lifecycle.score,
+                lifecycle,
+            ).possible_resources
+            if possible_resources:
+                assets = replace(
+                    assets,
+                    effects=self.effect_bundles(assets, possible_resources),
+                )
+            resources_fingerprint = assets.fingerprint
+        else:
+            assets = self.engine(
+                effect_ids=(),
+                revalidate=True,
+                manifest=manifest,
+            )
+            resources_fingerprint = assets.fingerprint
+        origin = music_id
+        if document is not None:
+            raw_origin = document.header.value("we_origin")
+            if raw_origin is not None and raw_origin.isdigit():
+                origin = int(raw_origin)
+        audio_sha256 = self._optional_digest(
+            f"{MUSIC_BASE_URL}/{origin}.mp3",
+            suffix=".mp3",
+        )
+        jacket_sha256 = self._optional_digest(
+            f"{JACKET_BASE_URL}/{origin}.png",
+            suffix=".png",
+        )
         return build_video_source_revision(
             engine_release=manifest.release,
             chart_sha256=hashlib.sha256(chart_text.encode()).hexdigest(),
-            effects_manifest_sha256=self.effect_manifest_sha256(manifest),
+            effects_manifest_sha256=assets.effects.manifest_sha256
+            if assets.effects is not None
+            else None,
             stage_id=stage.stage_id if stage is not None else None,
             line_color_id=stage.line_color_id if stage is not None else None,
+            resources_fingerprint=resources_fingerprint,
+            audio_sha256=audio_sha256,
+            jacket_sha256=jacket_sha256,
         )
 
     def chart_assets(
@@ -556,30 +668,29 @@ class ChartResourceStore:
         ``we_origin`` 重复下载同一谱面。音频和曲绘始终使用 origin id，与页面
         ``loadChartInput`` 的 ``we_origin ?? musicId`` 一致。
         """
-        origin = we_origin or music_id
-        audio: bytes | None
-        jacket: bytes | None
-        try:
-            audio = self.fetch(
-                f"{MUSIC_BASE_URL}/{origin}.mp3",
-                suffix=".mp3",
-                revalidate=True,
-            )
-        except ChartVideoResourceError:
-            audio = None
-        try:
-            jacket = self.fetch(
-                f"{JACKET_BASE_URL}/{origin}.png",
-                suffix=".png",
-                revalidate=True,
-            )
-        except ChartVideoResourceError:
-            jacket = None
+        origin = music_id if we_origin is None else we_origin
+        audio = self._optional_asset(
+            f"{MUSIC_BASE_URL}/{origin}.mp3",
+            suffix=".mp3",
+        )
+        jacket = self._optional_asset(
+            f"{JACKET_BASE_URL}/{origin}.png",
+            suffix=".png",
+        )
         return ChartAssets(
             chart_text=chart_text if chart_text is not None else self.chart(music_id),
             audio=audio,
             jacket=jacket,
         )
+
+    def _optional_asset(self, url: str, *, suffix: str) -> bytes | None:
+        """仅将明确的 404/410 视为缺失；网络/5xx/空响应/损坏继续失败。"""
+        try:
+            return self.fetch(url, suffix=suffix, revalidate=True)
+        except ChartVideoResourceError as exc:
+            if exc.status_code in {404, 410}:
+                return None
+            raise
 
 
 __all__ = [

@@ -89,6 +89,85 @@ def test_video_source_revision_includes_effects_manifest_and_handles_none():
     assert ":stage=11:line=7" in base
     assert no_effects.endswith(":effects=none")
 
+    with_content = build_video_source_revision(
+        engine_release="release",
+        chart_sha256="chart",
+        effects_manifest_sha256=first_sha,
+        resources_fingerprint="assets-a",
+        audio_sha256="audio-a",
+        jacket_sha256="jacket-a",
+    )
+    changed_content = build_video_source_revision(
+        engine_release="release",
+        chart_sha256="chart",
+        effects_manifest_sha256=first_sha,
+        resources_fingerprint="assets-b",
+        audio_sha256="audio-a",
+        jacket_sha256="jacket-a",
+    )
+    assert with_content != changed_content
+    assert ":resources=assets-a:audio=audio-a:jacket=jacket-a" in with_content
+
+
+def test_optional_revision_digest_distinguishes_404_from_server_failure(tmp_path):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        ChartResourceStore,
+        ChartVideoResourceError,
+    )
+
+    status = 404
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status)
+
+    with ChartResourceStore(
+        tmp_path,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    ) as store:
+        assert (
+            store._optional_digest("https://example.test/a", suffix=".bin") == "missing"
+        )
+        status = 500
+        with pytest.raises(ChartVideoResourceError) as caught:
+            store._optional_digest("https://example.test/b", suffix=".bin")
+    assert caught.value.status_code == 500
+
+
+def test_chart_assets_only_treats_explicit_missing_as_absent(tmp_path):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        ChartResourceStore,
+        ChartVideoResourceError,
+    )
+
+    mode = "missing"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if mode == "missing":
+            return httpx.Response(404)
+        if request.url.path.endswith("/music/3.mp3"):
+            return httpx.Response(
+                500 if mode == "server" else 200,
+                content=b"" if mode == "empty" else b"music",
+            )
+        if request.url.path.endswith("/jacket/3.png"):
+            return httpx.Response(
+                500 if mode == "jacket" else 200,
+                content=b"jacket",
+            )
+        raise AssertionError(f"unexpected URL: {request.url}")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with ChartResourceStore(tmp_path / "missing", client=client) as store:
+        absent = store.chart_assets(3, chart_text="chart")
+    assert absent.audio is None
+    assert absent.jacket is None
+
+    for failure in ("server", "empty", "jacket"):
+        mode = failure
+        with ChartResourceStore(tmp_path / failure, client=client) as store:
+            with pytest.raises(ChartVideoResourceError):
+                store.chart_assets(3, chart_text="chart")
+
 
 def test_effect_manifest_revision_revalidates_same_release(tmp_path):
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (

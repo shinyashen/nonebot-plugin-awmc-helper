@@ -419,9 +419,13 @@ def test_chu_chart_assets_we_origin_and_existing_chart_text(tmp_path: Path):
     assert all("1086" in url for url in seen)
 
 
-def test_chu_source_revision_combines_release_and_conditional_chart(tmp_path: Path):
+def test_chu_source_revision_combines_release_and_conditional_chart(
+    tmp_path: Path,
+    monkeypatch,
+):
     import json
     import hashlib
+    from types import SimpleNamespace
 
     import httpx
 
@@ -439,6 +443,7 @@ def test_chu_source_revision_combines_release_and_conditional_chart(tmp_path: Pa
         "bundles": {},
     }
     calls: list[tuple[str, str | None]] = []
+    engine_calls: list[dict[str, object]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append((str(request.url), request.headers.get("If-None-Match")))
@@ -464,6 +469,26 @@ def test_chu_source_revision_combines_release_and_conditional_chart(tmp_path: Pa
         tmp_path,
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     ) as store:
+
+        def _engine(**kwargs):
+            engine_calls.append(kwargs)
+            return SimpleNamespace(
+                fingerprint="resources",
+                effects=SimpleNamespace(
+                    manifest_sha256=effect_manifest_sha256(effects),
+                ),
+            )
+
+        monkeypatch.setattr(
+            store,
+            "engine",
+            _engine,
+        )
+        monkeypatch.setattr(
+            store,
+            "_optional_digest",
+            lambda *_args, **_kwargs: "missing",
+        )
         first = store.source_revision(2862)
         second = store.source_revision(2862)
 
@@ -471,7 +496,28 @@ def test_chu_source_revision_combines_release_and_conditional_chart(tmp_path: Pa
         engine_release="r1",
         chart_sha256=hashlib.sha256(chart).hexdigest(),
         effects_manifest_sha256=effect_manifest_sha256(effects),
+        resources_fingerprint="resources",
+        audio_sha256="missing",
+        jacket_sha256="missing",
     )
     assert first == second == expected
     chart_calls = [item for item in calls if "/chart/2862.txt" in item[0]]
     assert [item[1] for item in chart_calls] == [None, '"chart-v1"']
+    assert all(call["revalidate"] is True for call in engine_calls)
+
+
+def test_chu_render_checks_cancellation_before_any_resource_io(tmp_path):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.service import (
+        render_chunithm_chart_video,
+    )
+
+    with pytest.raises(RuntimeError, match="已取消"):
+        render_chunithm_chart_video(
+            music_id=2862,
+            difficulty=3,
+            cache_dir=tmp_path / "cache",
+            out_path=tmp_path / "out.mp4",
+            should_cancel=lambda: True,
+        )
+    assert not (tmp_path / "cache").exists()
+    assert not (tmp_path / "out.mp4").exists()

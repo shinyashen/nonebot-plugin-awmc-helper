@@ -120,6 +120,8 @@ class Config(BaseModel):
     awmc_chart_preview_fps: int = 30
     # 中二动态谱面输出帧率；页面实时语义为 60，性能档可设 30
     awmc_chunithm_chart_preview_fps: int = 60
+    # 中二动态谱面单任务总超时（秒，含等待排队；0=不设应用层超时）
+    awmc_chunithm_chart_preview_timeout_seconds: int = 900
     # 谱面预览打击音效（站内 AnswerSound 采样混音，接近实机打击感）
     awmc_chart_preview_hit_sounds: bool = True
     # 谱面预览打击音效偏移（ms）：负值提前触发，站内默认 -50（音效偏移滑块 0）

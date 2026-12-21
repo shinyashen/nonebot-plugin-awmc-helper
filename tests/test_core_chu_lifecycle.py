@@ -26,6 +26,85 @@ def _lifecycle(*body: str, header_keys: tuple[str, ...] = ()):
     return LxchuLifecycle(parse_lxchu_score(parse_lxchu(text, ChuDifficulty.MASTER)))
 
 
+def _configured_lifecycle(*body: str):
+    import chu_fixtures
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuLifecycle,
+        JudgeTimingConfig,
+        LxchuRenderSettings,
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+
+    text = "\n".join(
+        [
+            "&format=lxchu/1",
+            "&id=1",
+            "&title=Lifecycle",
+            "&artist=Test",
+            "&chart_3=",
+            "bpm 0 120",
+            *body,
+            "",
+        ]
+    )
+    config = JudgeTimingConfig.from_bytes(chu_fixtures.make_chu_judge_timing())
+    return LxchuLifecycle(
+        parse_lxchu_score(parse_lxchu(text, ChuDifficulty.MASTER)),
+        LxchuRenderSettings(
+            judge_config=config,
+            judge_lead_ms=config.autoplay_threshold_ms,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "phase_zero_steps"),
+    [
+        (("tap 0 0-3",), [2]),
+        (("flick 0 0-1",), [2]),
+        (("mine 0 0-1",), [2]),
+        (("hold 0..384 0-3",), [2]),
+        (("slide 0 0-3 -> 384 4-7",), [2]),
+    ],
+)
+def test_head_judgments_wait_for_object_active_step(body, phase_zero_steps):
+    lifecycle = _configured_lifecycle(*body)
+    assert [
+        item.step
+        for item in lifecycle.judgments
+        if item.component.value == "note" and item.phase == 0
+    ] == phase_zero_steps
+
+
+def test_mine_delay_is_applied_at_same_timing_boundary():
+    lifecycle = _configured_lifecycle(
+        "tap 384 0-3",
+        "flick 384 4-5",
+        "mine 384 8-11",
+    )
+    assert [
+        item.step
+        for item in lifecycle.judgments
+        if item.component.value == "note" and item.phase == 0
+    ] == [239, 239, 240]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ("tap 384 0-3", "  airhold ~> 768"),
+        ("tap 384 0-3", "  airslide h1 -> 576 4-7 h1 ~> 768 8-11 h1"),
+    ],
+)
+def test_unshown_air_terminal_tick_keeps_object_until_end(body):
+    lifecycle = _configured_lifecycle(*body)
+    assert lifecycle.timed[0].remove_step == 480
+    assert not any(item.element and item.phase == 2 for item in lifecycle.judgments)
+
+
 def test_step_conversion_rounds_at_120hz_grid():
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
         ms_for_step,

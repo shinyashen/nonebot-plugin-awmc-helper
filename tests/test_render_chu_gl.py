@@ -107,6 +107,51 @@ def test_render_state_map_keeps_last_command_for_each_state():
     ) == {20: 2, 14: 1}
 
 
+def test_frame_clear_restores_write_masks_before_depth_clear():
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
+        ChunithmGlRenderer,
+    )
+
+    class FakeFbo:
+        depth_mask = False
+        color_mask = (False, False, False, False)
+        used = False
+
+        def use(self) -> None:
+            self.used = True
+
+    fbo = FakeFbo()
+
+    class FakeRef:
+        enabled = 0
+        depth_func = ""
+        scissor: object = "set"
+        cleared: tuple[object, ...] | None = None
+
+        def enable(self, value: int) -> None:
+            self.enabled = value
+
+        def clear(self, *_args: object, **kwargs: object) -> None:
+            self.cleared = (fbo.depth_mask, fbo.color_mask, kwargs.get("depth"))
+
+    ctx = FakeRef()
+    renderer = ChunithmGlRenderer.__new__(ChunithmGlRenderer)
+    renderer.fbo = fbo  # type: ignore[assignment]
+    renderer.ctx = ctx  # type: ignore[assignment]
+    renderer._mgl = SimpleNamespace(BLEND=1, DEPTH_TEST=2)  # type: ignore[assignment]
+    renderer.width = 640
+    renderer.height = 360
+    renderer._clear_frame()  # pyright: ignore[reportPrivateUsage]
+
+    assert fbo.used
+    assert ctx.enabled == 3
+    assert ctx.depth_func == "<="
+    assert ctx.scissor is None
+    assert ctx.cleared == (True, (True, True, True, True), 1.0)
+
+
 def test_alpha_test_and_color_mask_render_state_are_consumed():
     from types import SimpleNamespace
 

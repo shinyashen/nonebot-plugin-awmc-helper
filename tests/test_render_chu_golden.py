@@ -133,9 +133,7 @@ def _render_gl_layer(
     )
 
     renderer._frame_ms = seconds * 1000.0  # pyright: ignore[reportPrivateUsage]
-    renderer.fbo.use()
-    renderer.ctx.viewport = (0, 0, renderer.width, renderer.height)
-    renderer.ctx.clear(0.0, 0.0, 0.0, 1.0, depth=1.0)
+    renderer._clear_frame()  # pyright: ignore[reportPrivateUsage]
     for draw in order_draws(draws()):
         draw.draw()
     renderer.ctx.finish()

@@ -19,6 +19,7 @@ import numpy as np
 from .hud import HudOverlay, HudChartInfo
 from .pack import Pack, Ktx2Image, PackFormatError, parse_ktx2
 from .scene import read_mesh
+from .errors import ChartVideoEnvironmentError, ChartVideoUnsupportedError
 from .resources import EngineAssets
 from .draw_queue import SceneDraw, scene_draw, order_draws
 from .effects_gl import (
@@ -695,8 +696,8 @@ class ChunithmGlRenderer:
     ) -> None:
         try:
             import moderngl
-        except ImportError as exc:
-            raise RuntimeError("中二动态谱面需要安装 moderngl") from exc
+        except (ImportError, OSError) as exc:
+            raise ChartVideoEnvironmentError("中二动态谱面需要安装 moderngl") from exc
         if width <= 0 or height <= 0:
             raise ValueError("画布尺寸必须为正")
         self._mgl = moderngl
@@ -704,10 +705,13 @@ class ChunithmGlRenderer:
         self.score = score
         self.width = width
         self.height = height
-        self.ctx = moderngl.create_context(
-            standalone=True,
-            backend=backend,  # type: ignore[arg-type]
-        )
+        try:
+            self.ctx = moderngl.create_context(
+                standalone=True,
+                backend=backend,  # type: ignore[arg-type]
+            )
+        except Exception as exc:
+            raise ChartVideoEnvironmentError("无法创建中二动态谱面 GL 上下文") from exc
         self._owned: list[Any] = []
         self._effect_gl: EffectGlRenderer | None = None
         try:
@@ -886,7 +890,9 @@ class ChunithmGlRenderer:
             return known
         address_u, address_v, min_filter, mag_filter, mip_filter, _, _ = key
         if address_u == 2 or address_v == 2:
-            raise RuntimeError("Notes GL 的 mirrored repeat sampler 尚未实现")
+            raise ChartVideoUnsupportedError(
+                "Notes GL 的 mirrored repeat sampler 尚未实现"
+            )
         filters = {
             (1, 0): self._mgl.NEAREST,
             (1, 1): self._mgl.NEAREST_MIPMAP_NEAREST,
@@ -898,7 +904,9 @@ class ChunithmGlRenderer:
         try:
             minimum = filters[(min_filter, mip_filter)]
         except KeyError as exc:
-            raise RuntimeError("Notes GL sampler filter 不受支持") from exc
+            raise ChartVideoUnsupportedError(
+                "Notes GL sampler filter 不受支持"
+            ) from exc
         maximum = self._mgl.NEAREST if mag_filter == 1 else self._mgl.LINEAR
         sampler = self.ctx.sampler(
             repeat_x=address_u == 1,
@@ -2359,16 +2367,28 @@ class ChunithmGlRenderer:
         image.alpha_composite(glow)
         return np.asarray(image.convert("RGB"))
 
+    def _clear_frame(self) -> None:
+        """按上游 FrameHost.clearFrame 恢复写掩码并清空一帧目标。"""
+        self.fbo.use()
+        self.ctx.viewport = (0, 0, self.width, self.height)
+        # effect material 会关闭 depthWrite。上游 FrameHost.clearFrame 在每帧
+        # 清屏前重新打开各写掩码；漏掉这一步会让后续帧不能再清 depth，残留
+        # 深度从某一帧起持续遮挡 Notes/Effects。
+        self.ctx.enable(self._mgl.BLEND | self._mgl.DEPTH_TEST)
+        self.ctx.depth_func = "<="
+        self.fbo.depth_mask = True
+        self.fbo.color_mask = (True, True, True, True)
+        self.ctx.scissor = None
+        # 关闭背景并隐藏 Stage 后，画布基准仍是纯黑；轨道/墙体自己提供所有层次。
+        self.ctx.clear(0.0, 0.0, 0.0, 1.0, depth=1.0)
+
     def render(self, seconds: float) -> bytes:
         """渲染一个 RGB24 帧。"""
         self._frame_ms = seconds * 1000.0
         snapshot = self._lifecycle.snapshot(_step_for_seconds(seconds))
         self._hud_score = snapshot.hud.score
         self._hud_combo = snapshot.hud.combo
-        self.fbo.use()
-        self.ctx.viewport = (0, 0, self.width, self.height)
-        # 关闭背景并隐藏 Stage 后，画布基准仍是纯黑；轨道/墙体自己提供所有层次。
-        self.ctx.clear(0.0, 0.0, 0.0, 1.0, depth=1.0)
+        self._clear_frame()
         entries = [
             *self._field_draws(),
             *self._note_draws(),

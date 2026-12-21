@@ -133,6 +133,52 @@ def test_store_uses_range_and_caches_without_texture_tier(tmp_path: Path):
     assert cached == first
 
 
+def test_revalidate_refreshes_core_metadata_at_same_url(tmp_path: Path):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_metadata import (  # noqa: E501
+        StageMetadataStore,
+    )
+
+    calls = {"core": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == STAGE_INDEX_URL:
+            return httpx.Response(200, content=_index_bytes())
+        if str(request.url) == STAGE_CORE_URL:
+            calls["core"] += 1
+            return httpx.Response(206, content=_pack_with_meta(_stage_meta()))
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with StageMetadataStore(tmp_path, client=client) as store:
+        first = store.field_metadata(STAGE_INDEX_URL, 11)
+        assert first.line_color_id == 7
+
+        def changed_meta() -> dict[str, object]:
+            meta = _stage_meta()
+            meta["notesFieldLine"] = {"id": 9, "str": "Changed"}
+            return meta
+
+        def changed_handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == STAGE_INDEX_URL:
+                return httpx.Response(200, content=_index_bytes())
+            if str(request.url) == STAGE_CORE_URL:
+                calls["core"] += 1
+                return httpx.Response(206, content=_pack_with_meta(changed_meta()))
+            raise AssertionError(f"unexpected request: {request.url}")
+
+        changed_client = httpx.Client(transport=httpx.MockTransport(changed_handler))
+        with StageMetadataStore(tmp_path, client=changed_client) as store:
+            refreshed = store.field_metadata(
+                STAGE_INDEX_URL,
+                11,
+                revalidate=True,
+            )
+
+    assert refreshed.line_color_id == 9
+    assert refreshed.line_color_name == "Changed"
+    assert calls["core"] == 2
+
+
 def test_rejects_meta_id_mismatch():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_metadata import (  # noqa: E501
         StageMetadataError,

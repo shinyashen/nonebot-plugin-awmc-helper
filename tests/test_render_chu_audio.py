@@ -296,6 +296,139 @@ def test_loop_sample_extends_until_stop_before_release():
         assert result.getnframes() == 960
 
 
+def test_one_shot_release_starts_at_stop_not_before_natural_end():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+    )
+
+    library = object.__new__(SfxLibrary)
+    library._sample_meta = {"one": {"loopStart": 0, "loopEnd": 0}}
+    library._wav = {"one": _wav(np.ones(1920, dtype=np.float32) * 0.25)}  # 40ms
+    clip = library._stopped_wav(
+        "one",
+        library._wav["one"],
+        play_ms=30.0,
+        release_ms=20.0,
+        release_curve=0,
+        release_amount=1.0,
+    )
+    with wave.open(io.BytesIO(clip), "rb") as result:
+        samples = np.frombuffer(
+            result.readframes(result.getnframes()),
+            dtype="<i2",
+        )
+    assert len(samples) == 1920
+    assert samples[1439] == 8191
+    assert samples[1440] == 8191
+    assert samples[1441] < samples[1440]
+    assert samples[-1] < samples[1440]
+
+
+def test_one_shot_that_ends_before_stop_is_not_faded_early():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+    )
+
+    library = object.__new__(SfxLibrary)
+    library._sample_meta = {"one": {"loopStart": 0, "loopEnd": 0}}
+    library._wav = {"one": _wav(np.ones(1200, dtype=np.float32) * 0.25)}  # 25ms
+    clip = library._stopped_wav(
+        "one",
+        library._wav["one"],
+        play_ms=50.0,
+        release_ms=20.0,
+        release_curve=0,
+        release_amount=1.0,
+    )
+    with wave.open(io.BytesIO(clip), "rb") as result:
+        samples = np.frombuffer(
+            result.readframes(result.getnframes()),
+            dtype="<i2",
+        )
+    assert len(samples) == 1200
+    assert set(samples.tolist()) == {8191}
+
+
+def test_single_frame_sfx_sample_is_skipped_like_browser_player():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuLifecycle,
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+        autoplay_sfx,
+    )
+
+    text = "\n".join(
+        (
+            "&format=lxchu/1",
+            "&id=1",
+            "&title=Single frame",
+            "&artist=Test",
+            "&chart_3=",
+            "bpm 0 120",
+            "tap 384 0-3",
+            "",
+        )
+    )
+    score = parse_lxchu_score(parse_lxchu(text, ChuDifficulty.MASTER))
+    lifecycle = LxchuLifecycle(score)
+    library = object.__new__(SfxLibrary)
+    library._wav = {
+        "sfx/one-frame": _wav(np.ones(1, dtype=np.float32) * 0.5),
+    }
+    library._sample_meta = {}
+    library._combo_state = {}
+    library.cues = {
+        "54": {
+            "combo": None,
+            "voices": [{"sample": "sfx/one-frame", "delayMilliseconds": 0}],
+        },
+        "57": {
+            "combo": None,
+            "voices": [{"sample": "sfx/one-frame", "delayMilliseconds": 0}],
+        },
+        "60": {"combo": None, "voices": []},
+    }
+    assert autoplay_sfx(score, lifecycle, library) == ()
+
+
+def test_sfx_sample_rejects_decoded_length_mismatch(monkeypatch):
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import sfx
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+    )
+
+    entry = SimpleNamespace(
+        kind="sample",
+        meta={
+            "frames": 1,
+            "channels": 2,
+            "sampleRate": 48_000,
+            "codec": "flac",
+        },
+    )
+    library = object.__new__(SfxLibrary)
+    library.pack = SimpleNamespace(
+        entries={"bad": entry},
+        read=lambda _name: b"flac",
+    )
+    library.ffmpeg = "ffmpeg"
+    library._wav = {}
+    library._sample_meta = {}
+    monkeypatch.setattr(
+        sfx.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(stdout=b"\0" * 8),
+    )
+    with pytest.raises(ValueError, match="长度与元数据不一致"):
+        library.sample_wav("bad")
+
+
 def test_real_sfx_pack_expands_public_cue_scripts():
     pack_path = (
         Path(__file__).parents[1]

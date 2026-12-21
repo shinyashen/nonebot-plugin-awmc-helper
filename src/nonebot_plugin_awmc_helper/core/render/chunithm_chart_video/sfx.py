@@ -6,12 +6,14 @@ import io
 import json
 import wave
 import subprocess
+from typing import Any
 from dataclasses import dataclass
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 
 import numpy as np
 
 from .pack import Pack
+from .sfx_schedule import build_cue_timeline
 from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuAir,
     LxchuNote,
@@ -20,6 +22,7 @@ from ...games.chunithm.chart_preview.lxchu_events import (
 )
 from ...games.chunithm.chart_preview.lxchu_lifecycle import (
     LxchuJudgment,
+    LxchuLifecycle,
     LxchuJudgeComponent,
 )
 
@@ -66,6 +69,17 @@ class SfxCueClip:
     delay_ms: float
     wav: bytes
     gain: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class SfxVoiceTrack:
+    """一个 cue 实际选中的样本及其停止/循环参数。"""
+
+    sample: str
+    delay_ms: float
+    release_ms: float
+    release_curve: int
+    release_amount: float
 
 
 class SfxLibrary:
@@ -134,9 +148,11 @@ class SfxLibrary:
         else:
             raise ValueError(f"不支持的 SFX codec：{meta.get('codec')}")
         expected = frames * channels * 2
-        if len(pcm) < expected:
-            raise ValueError(f"SFX 样本 PCM 长度不足：{sample_name}")
-        pcm = pcm[:expected]
+        if len(pcm) != expected:
+            raise ValueError(
+                f"SFX 样本 PCM 长度与元数据不一致：{sample_name}"
+                f"（{len(pcm)} != {expected}）"
+            )
         if channels == 1:
             mono = np.frombuffer(pcm, dtype="<i2")
             pcm = np.repeat(mono[:, None], 2, axis=1).reshape(-1).tobytes()
@@ -163,6 +179,61 @@ class SfxLibrary:
         clips: list[SfxCueClip] = []
         self._expand_cue(cue_id, seconds, 0.0, stop_after_ms, clips)
         return tuple(clips)
+
+    def cue_voices(
+        self,
+        cue_id: int,
+        *,
+        seconds: float,
+        combo_state: MutableMapping[int, tuple[int, int]] | None = None,
+    ) -> tuple[SfxVoiceTrack, ...]:
+        """选取本行实际发声的 voice，不在这里做 script 展开或停止裁切。"""
+        cue = self.cues.get(str(cue_id))
+        if not isinstance(cue, Mapping):
+            return ()
+        raw_voices = cue.get("voices")
+        voices = (
+            [voice for voice in raw_voices if isinstance(voice, Mapping)]
+            if isinstance(raw_voices, list)
+            else []
+        )
+        combo = cue.get("combo")
+        if isinstance(combo, Mapping):
+            index = self._pick_combo_voice(
+                cue_id,
+                combo,
+                seconds,
+                len(voices),
+                state=combo_state,
+            )
+            voices = [voices[index]] if index < len(voices) else []
+        result: list[SfxVoiceTrack] = []
+        for voice in voices:
+            sample = voice.get("sample")
+            if not isinstance(sample, str):
+                continue
+            delay = voice.get("delayMilliseconds", 0)
+            release = voice.get("releaseMilliseconds", 0)
+            curve = voice.get("releaseCurve", 0)
+            amount = voice.get("releaseAmount", 1)
+            if not isinstance(delay, (int, float)):
+                delay = 0
+            if not isinstance(release, (int, float)):
+                release = 0
+            if type(curve) is not int:
+                curve = 0
+            if not isinstance(amount, (int, float)):
+                amount = 1
+            result.append(
+                SfxVoiceTrack(
+                    sample=sample,
+                    delay_ms=float(delay),
+                    release_ms=float(release),
+                    release_curve=curve,
+                    release_amount=float(amount),
+                )
+            )
+        return tuple(result)
 
     def _expand_cue(
         self,
@@ -236,6 +307,8 @@ class SfxLibrary:
         combo: Mapping[str, object],
         seconds: float,
         voice_count: int,
+        *,
+        state: MutableMapping[int, tuple[int, int]] | None = None,
     ) -> int:
         """复刻 `pickComboTrack` 的逐次递增、30ms reset 与 wrap 规则。"""
         if voice_count <= 0:
@@ -246,7 +319,8 @@ class SfxLibrary:
         if not isinstance(reset, (int, float)) or not isinstance(initial, int):
             return 0
         microseconds = math_round_120(seconds)
-        prior_index, prior_us = self._combo_state.get(cue_id, (-1, initial))
+        store = self._combo_state if state is None else state
+        prior_index, prior_us = store.get(cue_id, (-1, initial))
         index = prior_index + 1
         if index >= voice_count:
             index = 0 if wrap == 0xFFFF or not isinstance(wrap, int) else wrap
@@ -254,7 +328,7 @@ class SfxLibrary:
             index = 0
         if index < 0 or index >= voice_count:
             index = 0
-        self._combo_state[cue_id] = (index, microseconds)
+        store[cue_id] = (index, microseconds)
         return index
 
     def _stopped_wav(
@@ -279,6 +353,23 @@ class SfxLibrary:
             loop_end=loop_end if type(loop_end) is int else 0,
             release_curve=release_curve,
             release_amount=release_amount,
+        )
+
+    def stopped_voice_wav(
+        self,
+        track: SfxVoiceTrack,
+        data: bytes,
+        *,
+        play_ms: float,
+    ) -> bytes:
+        """对一个已选 voice 按 cue 停止点施加最短 5ms release。"""
+        return self._stopped_wav(
+            track.sample,
+            data,
+            play_ms=max(0.0, play_ms),
+            release_ms=max(5.0, track.release_ms),
+            release_curve=track.release_curve,
+            release_amount=track.release_amount,
         )
 
 
@@ -328,7 +419,7 @@ def _slice_looped_wav(
     release_curve: int,
     release_amount: float,
 ) -> bytes:
-    """裁出 stop 前的 PCM，按循环区延长，再对 stop 后段应用 release。"""
+    """裁出 stop 前的 PCM，按循环区延长，再仅对 stop 后段应用 release。"""
     with wave.open(io.BytesIO(data), "rb") as source:
         params = source.getparams()
         pcm = np.frombuffer(
@@ -339,31 +430,42 @@ def _slice_looped_wav(
     release_frames = max(0, round(release_ms / 1000.0 * params.framerate))
     total = play_frames + release_frames
     if total <= 0:
-        samples = pcm[:0]
-    elif loop_end > loop_start and total > pcm.shape[0]:
+        return _wav_bytes(params, pcm[:0])
+
+    loop_end = min(loop_end, pcm.shape[0])
+    loop_start = min(loop_start, loop_end)
+    if loop_end > loop_start and total > pcm.shape[0]:
         prefix = pcm[:loop_end]
         loop = pcm[loop_start:loop_end]
         missing = max(0, total - prefix.shape[0])
         repeats = (missing + loop.shape[0] - 1) // loop.shape[0]
-        samples = np.concatenate((prefix, np.tile(loop, (repeats, 1))))[:total]
+        base = np.concatenate((prefix, np.tile(loop, (repeats, 1))))[:total]
     else:
-        samples = pcm[: min(total, pcm.shape[0])]
-        total = samples.shape[0]
-    if release_frames > 0 and samples.size:
-        start = max(0, total - release_frames)
-        count = total - start
-        if count > 0:
-            control = np.linspace(0.0, 1.0, count, dtype="f4")
-            gain = np.array(
-                [
-                    1.0 - _release_progress(release_curve, float(x), release_amount)
-                    for x in control
-                ],
-                dtype="f4",
-            )
-            samples = samples.astype("f4")
-            samples[start:] *= gain[:, None]
-            samples = np.clip(samples, -32768, 32767).astype("<i2")
+        base = pcm[: min(total, pcm.shape[0])]
+
+    # 上游从 cue 的 stop 时刻启动 release；若 one-shot 更短，它只自然结束，
+    # 不能把 release 反向锚到样本末尾而在 stop 前提前淡出。
+    if release_frames > 0 and base.shape[0] > play_frames:
+        tail = base[play_frames:].astype("f4")
+        control = np.linspace(0.0, 1.0, release_frames, dtype="f4")[: tail.shape[0]]
+        gain = np.array(
+            [
+                1.0 - _release_progress(release_curve, float(x), release_amount)
+                for x in control
+            ],
+            dtype="f4",
+        )
+        tail *= gain[:, None]
+        samples = np.concatenate(
+            (base[:play_frames], np.clip(tail, -32768, 32767).astype("<i2"))
+        )
+    else:
+        samples = base
+    return _wav_bytes(params, samples)
+
+
+def _wav_bytes(params: Any, samples: np.ndarray) -> bytes:
+    """把已裁切的 PCM 序列写回原参数 WAV。"""
     output = io.BytesIO()
     with wave.open(output, "wb") as target:
         target.setparams(params)
@@ -425,40 +527,52 @@ def cue_for_judgment(note: LxchuNote, judgment: LxchuJudgment) -> tuple[int, ...
 
 def autoplay_sfx(
     score: LxchuScore,
-    judgments: tuple[LxchuJudgment, ...],
+    lifecycle: LxchuLifecycle,
     library: SfxLibrary,
 ) -> tuple[SfxEvent, ...]:
-    """由确定性判定事件生成整曲离线音效。"""
+    """按落雪 cue 调度与停止语义生成整曲离线音效。"""
+    timeline = build_cue_timeline(
+        score,
+        lifecycle,
+        difficulty=score.document.difficulty.value,
+    )
+    stop_steps = {item.row: item.step for item in timeline.stops}
+    combo_state: dict[int, tuple[int, int]] = {}
     events: list[SfxEvent] = []
-    tail_by_note: dict[int, float] = {}
-    for judgment in judgments:
-        if judgment.phase >= 2:
-            tail_by_note.setdefault(judgment.note_index, judgment.time_ms)
-    for judgment in judgments:
-        if judgment.note_index < 0 or judgment.note_index >= len(score.notes):
-            continue
-        note = score.notes[judgment.note_index]
-        stop_after_ms: float | None = None
-        long_head = judgment.phase == 0 and (
-            note.kind in {LxchuObjectKind.HOLD, LxchuObjectKind.SLIDE}
-            or judgment.component
-            in {LxchuJudgeComponent.AIR_HOLD, LxchuJudgeComponent.AIR_SLIDE}
+    for row in timeline.rows:
+        seconds = row.step / 120
+        voices = library.cue_voices(
+            row.cue,
+            seconds=seconds,
+            combo_state=combo_state,
         )
-        if long_head and (tail := tail_by_note.get(judgment.note_index)) is not None:
-            stop_after_ms = max(0.0, tail - judgment.time_ms)
-        for cue in cue_for_judgment(note, judgment):
-            for clip in library.cue_clips(
-                cue,
-                seconds=judgment.time_ms / 1000,
-                stop_after_ms=stop_after_ms,
-            ):
-                events.append(
-                    SfxEvent(
-                        judgment.time_ms + clip.delay_ms,
-                        clip.wav,
-                        clip.gain,
-                    )
+        if not voices:
+            continue
+        stop_step = stop_steps.get(row.index)
+        stop_ms = stop_step * 1000.0 / 120 if stop_step is not None else None
+        for voice in voices:
+            start_ms = row.step * 1000.0 / 120 + voice.delay_ms
+            data = library.sample_wav(voice.sample)
+            with wave.open(io.BytesIO(data), "rb") as source:
+                if source.getnframes() <= 1:
+                    continue
+            if stop_ms is not None:
+                if stop_ms <= start_ms:
+                    continue
+                if stop_ms + max(5.0, voice.release_ms) <= start_ms:
+                    continue
+                data = library.stopped_voice_wav(
+                    voice,
+                    data,
+                    play_ms=stop_ms - start_ms,
                 )
+            events.append(
+                SfxEvent(
+                    start_ms,
+                    data,
+                    row.gain,
+                )
+            )
     return tuple(events)
 
 

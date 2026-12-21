@@ -123,3 +123,38 @@ def make_chu_catalog() -> "dict[int, Any]":
         make_otoge_live(), make_otoge_intl(), make_otoge_deleted()
     )
     return fusion.fuse(songs, otoge_data)
+
+
+def make_chu_judge_timing(
+    *,
+    threshold: float = -0.5,
+    guide_offset: float = -1.0,
+    hold_centre: float = -0.5,
+) -> bytes:
+    """构造覆盖生命周期/音效对拍所需字段的 0xb0c 字节判定配置。
+
+    默认值取自当前落雪 ``judge-timing.bin`` 的默认行；其余字段保持 0，
+    合成用例只依赖这里显式写入的字段。
+    """
+    import struct
+
+    data = bytearray(0xB0C)
+    fields = {
+        0x588: -6.0,
+        0x5C0: -5.0,
+        0x5F8: -6.0,
+        0x630: -5.0,
+        0x70C: -2.0,
+        0x720: 9.999999747378752e-06,
+        0x87C: hold_centre,
+        0xB00: guide_offset,
+        0xB04: threshold,
+    }
+    for offset, value in fields.items():
+        struct.pack_into("<f", data, offset, value)
+    early_rows = (-10.0, -16.0, -10.0, -16.0, -10.0, -16.0, -16.0, -16.0)
+    for row, early in enumerate(early_rows):
+        base = 0x898 + 60 * row
+        struct.pack_into("<f", data, base, 0.0)
+        struct.pack_into("<f", data, base + 0x14, early)
+    return bytes(data)

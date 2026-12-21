@@ -1,5 +1,6 @@
 """共享「谱面预览」的中二动态分派与静态源回归测试。"""
 
+import asyncio
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -202,6 +203,44 @@ async def test_shared_command_we_prefix_by_entry_id(app: App, chu_env):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("text", "expected_id"), [("紫+3", 3), ("WE+8090", 8090)])
+async def test_chu_video_renderer_receives_chart_resource_id(
+    chu_env, tmp_path, monkeypatch, text, expected_id
+):
+    """普通谱用曲 id；WE 用 WE 条目 id，宿主 id 不能拿来取 chart_5。"""
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        ChartVideoResult,
+    )
+
+    captured: dict[str, object] = {}
+
+    async def _fake_worker(job, *, timeout):
+        captured.update(job)
+        out = Path(str(job["out_path"]))
+        await asyncio.to_thread(out.write_bytes, b"mp4")
+        return ChartVideoResult(
+            path=out,
+            duration_seconds=1.0,
+            frames=30,
+            fingerprint="test",
+            object_count=1,
+            judgment_count=1,
+        )
+
+    monkeypatch.setattr(chu_video, "cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(chu_video, "_run_render_worker", _fake_worker)
+
+    target = await chu_video.resolve_chu_video_target(text)
+    item = await chu_video.render_chu_video_target(target)
+    if item.lease is not None:
+        item.lease.release()
+
+    assert captured["music_id"] == expected_id
+    assert captured["difficulty"] == target.chart.difficulty.value
+
+
+@pytest.mark.asyncio
 async def test_shared_command_we_without_static_link_still_renders(app: App, chu_env):
     """动态渲染只依赖 lxchu，不再被 sdvx chart_link 缺失挡住。"""
     from nonebot_plugin_awmc_helper.plugins.chart_preview import chart_preview
@@ -316,3 +355,51 @@ async def test_shared_command_chu_video_falls_back_to_media_plus_text(
     assert sent[2][0].type == "text"
     assert "【歌曲信息】" in sent[2][0].text
     assert "【使用提示】" in sent[2][0].text
+
+
+@pytest.mark.asyncio
+async def test_shared_command_chu_video_failure_prefers_static_fallback(
+    app: App,
+    chu_env,
+    monkeypatch,
+):
+    from nonebot.exception import FinishedException
+
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import (
+        matchers,
+        chart_preview,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        ChartVideoResourceError,
+    )
+
+    fallback: list[object] = []
+
+    async def _fail(_target):
+        raise ChartVideoResourceError("dynamic failed")
+
+    async def _prepare_static(_text):
+        return object()
+
+    async def _deliver_static(_bot, _event, item, **kwargs):
+        fallback.append((item, kwargs))
+        raise FinishedException
+
+    monkeypatch.setattr(matchers, "render_chu_video_target", _fail)
+    monkeypatch.setattr(
+        matchers,
+        "prepare_chu_static_preview",
+        _prepare_static,
+    )
+    monkeypatch.setattr(matchers, "_deliver_chu_static", _deliver_static)
+
+    event = fake_group_message_event_v11(message="谱面预览 紫+3")
+    async with app.test_matcher(chart_preview) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        _expect_session_api(ctx)
+        _expect_progress(ctx, event, bot)
+        ctx.receive_event(bot, event)
+        ctx.should_finished()
+
+    assert len(fallback) == 1
+    assert fallback[0][1]["notice"] == ("动态视频生成失败，本次已降级为静态谱面图。")
