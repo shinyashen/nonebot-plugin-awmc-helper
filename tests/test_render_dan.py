@@ -116,6 +116,25 @@ def test_explicit_cover_overrides():
 
 
 @requires_assets
+def test_reward_logo_trims_padding_before_fill():
+    """奖励栏版本 logo 先裁透明留白：同一可见图形在不同留白画布上结果相同。"""
+    from nonebot_plugin_awmc_helper.core.render.dan import _draw_reward
+
+    color = (80, 160, 140, 255)
+    tight = Image.new("RGBA", (80, 40), (0, 0, 0, 0))
+    tight.paste(color, (0, 0, 80, 40))
+    padded = Image.new("RGBA", (400, 240), (0, 0, 0, 0))
+    padded.paste(color, (200, 100, 280, 140))
+
+    tight_card = Image.new("RGBA", (1200, 1000), (0, 0, 0, 0))
+    padded_card = Image.new("RGBA", (1200, 1000), (0, 0, 0, 0))
+    _draw_reward(tight_card, "ura_kaiden", tight)
+    _draw_reward(padded_card, "ura_kaiden", padded)
+
+    assert tight_card.tobytes() == padded_card.tobytes()
+
+
+@requires_assets
 def test_damage_pill_self_drawn():
     """扣血药丸自绘：尺寸/缓存同对象、三张体色互异、白字与爱心同落 y24 中线。"""
     from nonebot_plugin_awmc_helper.core.render.dan import _build_damage_pill

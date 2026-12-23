@@ -219,21 +219,29 @@ def fit_version_logo(
     img: Image.Image,
     box: tuple[int, int] = (182, 90),
     *,
-    min_h: int = 72,
-    min_w: int = 140,
+    min_h: int | None = 72,
+    min_w: int | None = 140,
 ) -> Image.Image:
-    """版本 logo 等比适配槽位：裁透明留白 → 内容双下限（高≥min_h 且 宽≥min_w，
-    取大者）→ 不超槽位。
+    """版本 logo 等比适配槽位：裁透明留白 → 按策略等比缩放 → 不超槽位。
 
     各世代素材画布的留白量与宽高比差异很大（国服 AR 1.2~4.9、日服 1.4~2.8），
     直接 resize 到槽位（比例 2.02）会带来 10~140% 的拉伸变形；按内容双下限
     等比缩放才能兼顾不变形与整组 logo 视觉大小一致。linfo 节点小槽
     （46/88、box(112,56)）同算法不同常量，经参数复用本函数。
+
+    ``min_h`` / ``min_w`` 为可见内容的最小高、宽；省略某项即不设该项下限。
+    两者均为 ``None`` 时跳过视觉下限，裁切后直接等比适配整个槽位（段位卡
+    奖励栏的填槽策略）。
     """
     if bb := threshold_bbox(img, 16):
         img = img.crop(bb)
-    scale = max(min_h / img.height, min_w / img.width)
-    scale = min(scale, box[0] / img.width, box[1] / img.height)
+    fit_scale = min(box[0] / img.width, box[1] / img.height)
+    floors = [
+        limit / size
+        for limit, size in ((min_h, img.height), (min_w, img.width))
+        if limit is not None
+    ]
+    scale = min(max(floors), fit_scale) if floors else fit_scale
     return img.resize(
         (round(img.width * scale), round(img.height * scale)),
         Image.Resampling.LANCZOS,
