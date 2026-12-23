@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 import os
-import sys
 import json
 import signal
 import asyncio
 import hashlib
 import weakref
 import tempfile
+import multiprocessing
+import concurrent.futures
+from typing import Any, cast
 from pathlib import Path
 from dataclasses import field, replace, dataclass
+from concurrent.futures.process import BrokenProcessPool
 
+from pebble import ProcessPool, ProcessExpired
 from nonebot import logger
+
+from awmc_chu_worker import (
+    RenderJob,
+    RevisionJob,
+    run_job,
+    render_job,
+    revision_job,
+)
 
 from .preview import (
     CacheLease,
@@ -38,10 +50,8 @@ from ...core.render.chunithm_chart_video import (
     ChartVideoResult,
     ChartVideoOptions,
     ChartVideoEnvironmentError,
-    ChartVideoUnsupportedError,
 )
 from ...core.games.chunithm.chart_preview import parse_static_chart_query
-from ...core.render.chunithm_chart_video.encoder import ChartVideoEncodingError
 from ...core.render.chunithm_chart_video.resources import ChartVideoResourceError
 
 _CACHE_PREFIX = "chunithm"
@@ -99,6 +109,10 @@ def _renderer_revision() -> str:
         for path in sorted(directory.rglob("*.py")):
             digest.update(path.name.encode())
             digest.update(path.read_bytes())
+    worker_domain = Path(__file__).resolve().parents[3] / "awmc_chu_worker"
+    for path in sorted(worker_domain.rglob("*.py")):
+        digest.update(path.relative_to(worker_domain).as_posix().encode())
+        digest.update(path.read_bytes())
     return digest.hexdigest()[:12]
 
 
@@ -249,131 +263,105 @@ def _render_timeout_seconds() -> float | None:
     return float(timeout) if timeout > 0 else None
 
 
-def _render_worker_command() -> list[str]:
-    """返回隔离子进程命令；测试可替换为阻塞桩验证硬超时。"""
-    worker = Path(__file__).resolve().parents[2] / "_chu_render_worker.py"
-    return [sys.executable, "-B", str(worker)]
-
-
-async def _terminate_render_process(
-    process: asyncio.subprocess.Process,
-) -> None:
-    """杀掉 worker 整个进程组，连同其中仍存活的 ffmpeg 子进程。"""
-    if process.returncode is None:
-        if os.name == "posix":
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        else:
-            process.kill()
+def _kill_job_process_group(marker: Path) -> None:
+    """Pebble 只杀 Python worker；这里补杀其独立进程组中的 ffmpeg。"""
+    if os.name != "posix":
+        return
     try:
-        await process.wait()
+        raw = json.loads(marker.read_text(encoding="utf-8"))
+        pid = int(raw["pid"])
+        pgid = int(raw["pgid"])
+        isolated = bool(raw["isolated"])
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return
+    if not isolated or pgid != pid:
+        return
+    try:
+        os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+    except PermissionError as exc:
+        logger.warning(f"无法清理中二渲染进程组 {pgid}：{exc!r}")
 
 
-async def _run_worker_message(
-    job: dict[str, object],
-    *,
-    timeout: float | None,
-    operation: str,
-) -> dict[str, object]:
-    """在独立进程执行任务；超时/取消时 SIGKILL 整个进程组后立即返回。"""
-    payload = json.dumps(job, ensure_ascii=False).encode()
-    with tempfile.TemporaryDirectory(prefix="awmc-chu-job-") as workspace:
-        environment = os.environ.copy()
-        environment.update(
-            {
-                "TMPDIR": workspace,
-                "TEMP": workspace,
-                "TMP": workspace,
-            }
-        )
-        process = await asyncio.create_subprocess_exec(
-            *_render_worker_command(),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=environment,
-            start_new_session=os.name == "posix",
-        )
+def _stop_process_pool(pool: ProcessPool) -> None:
+    try:
+        pool.stop()
+    except BaseException as exc:
+        logger.warning(f"停止 Pebble 渲染进程池失败：{exc!r}")
+    try:
+        pool.join(timeout=10.0)
+    except TimeoutError:
+        logger.warning("Pebble 渲染进程池未在 10 秒内完全退出")
+    except BaseException as exc:
+        logger.warning(f"等待 Pebble 渲染进程池退出失败：{exc!r}")
+
+
+async def _finish_cleanup(cleanup_task: asyncio.Task[None]) -> None:
+    """清理期间即使再次收到取消，也先等独立线程完成 stop/join。"""
+    cancelled = False
+    while not cleanup_task.done():
         try:
-            communicate = process.communicate(payload)
-            stdout, stderr = (
-                await communicate
-                if timeout is None
-                else await asyncio.wait_for(communicate, max(0.0, timeout))
+            await asyncio.shield(cleanup_task)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    cleanup_task.result()
+
+
+async def _run_pebble_job(function, args: tuple[object, ...], *, timeout, operation):
+    """用一任务一 worker 的 Pebble 池执行可 pickle 任务并回收进程组。"""
+    with tempfile.TemporaryDirectory(prefix="awmc-chu-worker-") as workspace:
+        marker = Path(workspace) / "process.json"
+        context = multiprocessing.get_context("spawn")
+        # typeshed 的 PipeConnection 与 Pebble 声明的 multiprocessing 协议不兼容。
+        pool = ProcessPool(
+            max_workers=1,
+            max_tasks=1,
+            context=cast(Any, context),
+        )
+        future = None
+        try:
+            future = pool.schedule(
+                run_job,
+                args=(str(marker), function, *args),
+                timeout=timeout,
             )
-        except asyncio.TimeoutError as exc:
-            await _terminate_render_process(process)
+            return await asyncio.wrap_future(future)
+        except asyncio.CancelledError:
+            if future is not None:
+                future.cancel()
+            raise
+        except concurrent.futures.TimeoutError as exc:
             raise ChuVideoRenderTimeout(
                 f"中二{operation}超时，已停止本次任务。"
             ) from exc
-        except asyncio.CancelledError:
-            await _terminate_render_process(process)
-            raise
-        except BaseException:
-            await _terminate_render_process(process)
-            raise
-    if process.returncode != 0:
-        detail = stderr.decode("utf-8", errors="replace").strip()[-2000:]
-        raise RuntimeError(
-            f"中二{operation}子进程异常退出：{detail or process.returncode}"
-        )
-    try:
-        message = json.loads(stdout)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError("中二视频渲染子进程没有返回合法结果") from exc
-    if not isinstance(message, dict):
-        raise RuntimeError("中二视频渲染子进程返回格式错误")
-    if not message.get("ok"):
-        error_type = str(message.get("error_type") or "RuntimeError")
-        detail = str(message.get("message") or "")
-        if error_type == ChartVideoEncodingError.__name__:
-            raise ChartVideoEncodingError(detail)
-        if error_type == ChartVideoResourceError.__name__:
-            status = message.get("status_code")
-            raise ChartVideoResourceError(
-                detail,
-                status_code=status if type(status) is int else None,
-            )
-        if error_type == ChartVideoEnvironmentError.__name__:
-            raise ChartVideoEnvironmentError(detail)
-        if error_type in {
-            ChartVideoUnsupportedError.__name__,
-            "UnsupportedEffectProgram",
-        }:
-            raise ChartVideoUnsupportedError(detail)
-        if error_type == "ValueError":
-            raise ValueError(detail)
-        raise RuntimeError(f"{error_type}: {detail}")
-    raw_result = message.get("result")
-    if not isinstance(raw_result, dict):
-        raise RuntimeError(f"中二{operation}子进程缺少 result")
-    return raw_result
+        except (ProcessExpired, BrokenProcessPool) as exc:
+            raise ChartVideoEnvironmentError(
+                f"中二{operation} worker 异常退出：{exc}"
+            ) from exc
+        finally:
+            _kill_job_process_group(marker)
+            cleanup = asyncio.create_task(asyncio.to_thread(_stop_process_pool, pool))
+            await _finish_cleanup(cleanup)
 
 
 async def _run_render_worker(
-    job: dict[str, object],
+    job: RenderJob,
     *,
     timeout: float | None,
 ) -> ChartVideoResult:
-    """在隔离子进程渲染整曲，并把返回字段还原为强类型结果。"""
-    raw_result = await _run_worker_message(
-        job,
+    """由 Pebble 在无 NoneBot 初始化的 worker 中渲染整曲。"""
+    result = await _run_pebble_job(
+        render_job,
+        (job,),
         timeout=timeout,
         operation="视频渲染",
     )
-    return ChartVideoResult(
-        path=Path(str(raw_result["path"])),
-        duration_seconds=float(raw_result["duration_seconds"]),
-        frames=int(raw_result["frames"]),
-        fingerprint=str(raw_result["fingerprint"]),
-        object_count=int(raw_result["object_count"]),
-        judgment_count=int(raw_result["judgment_count"]),
-        source_revision=str(raw_result.get("source_revision", "")),
-    )
+    if not isinstance(result, ChartVideoResult):
+        raise RuntimeError("中二视频渲染 worker 返回类型错误")
+    return result
 
 
 async def _run_revision_worker(
@@ -400,21 +388,22 @@ async def _run_revision_worker(
         remaining = (
             None if timeout is None else max(0.0, timeout - (loop.time() - started))
         )
-        result = await _run_worker_message(
-            {
-                "action": "revision",
-                "music_id": music_id,
-                "difficulty": difficulty,
-                "cache_dir": str(cache_dir() / "chunithm-engine"),
-            },
+        revision = await _run_pebble_job(
+            revision_job,
+            (
+                RevisionJob(
+                    music_id=music_id,
+                    difficulty=difficulty,
+                    cache_dir=str(cache_dir() / "chunithm-engine"),
+                ),
+            ),
             timeout=remaining,
             operation="资源版本复核",
         )
     finally:
         semaphore.release()
-    revision = result.get("source_revision")
     if not isinstance(revision, str):
-        raise RuntimeError("中二资源版本复核子进程缺少 source_revision")
+        raise RuntimeError("中二资源版本复核 worker 返回类型错误")
     return revision
 
 
@@ -462,7 +451,8 @@ async def resolve_chu_video_target(text: str) -> ChuVideoTarget:
             logger.warning(f"中二谱面视频缓存版本复核失败：{exc}")
         result = _cache_result_for_revision(out, result, current_revision)
         if result is None:
-            lease.release()
+            if lease is not None:
+                lease.release()
             lease = None
             discard_cache_files(out, _stats_path(out))
     return ChuVideoTarget(
@@ -551,24 +541,22 @@ async def render_chu_video_target(target: ChuVideoTarget) -> ChuVideoPreview:
         lease = acquire_cache_lease(target.path)
         try:
             result = await _run_render_worker(
-                {
-                    "music_id": _chart_resource_id(target.row, target.chart),
-                    "difficulty": target.chart.difficulty.value,
-                    "cache_dir": str(cache_dir() / "chunithm-engine"),
-                    "out_path": str(staged_video),
-                    "options": {
-                        "width": options.width,
-                        "height": options.height,
-                        "fps": options.fps,
-                        "music_gain": options.music_gain,
-                        "sfx_gain": options.sfx_gain,
-                        "crf": options.crf,
-                        "preset": options.preset,
-                        "limit_seconds": options.limit_seconds,
-                    },
-                    "font_path": str(font),
-                    "ffmpeg": plugin_config.awmc_chart_preview_ffmpeg,
-                },
+                RenderJob(
+                    music_id=_chart_resource_id(target.row, target.chart),
+                    difficulty=target.chart.difficulty.value,
+                    cache_dir=str(cache_dir() / "chunithm-engine"),
+                    out_path=str(staged_video),
+                    width=options.width,
+                    height=options.height,
+                    fps=options.fps,
+                    music_gain=options.music_gain,
+                    sfx_gain=options.sfx_gain,
+                    crf=options.crf,
+                    preset=options.preset,
+                    limit_seconds=options.limit_seconds,
+                    font_path=str(font),
+                    ffmpeg=plugin_config.awmc_chart_preview_ffmpeg,
+                ),
                 timeout=remaining,
             )
             staged_result = replace(result, path=staged_video)

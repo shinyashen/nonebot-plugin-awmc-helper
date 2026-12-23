@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import sys
+import json
 import time
 import asyncio
 import threading
 from pathlib import Path
 
 import pytest
+import spawn_helpers
 
 
 def _target(tmp_path, name="video.mp4"):
@@ -59,7 +60,7 @@ async def test_chu_video_renders_are_globally_serialized(tmp_path, monkeypatch):
         state["calls"] += 1
         await asyncio.sleep(0.04)
         state["active"] -= 1
-        out = Path(str(job["out_path"]))
+        out = Path(job.out_path)
         await asyncio.to_thread(out.write_bytes, b"video")
         return _result(out)
 
@@ -108,7 +109,7 @@ async def test_chu_video_cancel_waits_for_worker_cleanup_and_releases_lock(
     assert finished.is_set()
 
     async def _quick_worker(job, *, timeout):
-        out = Path(str(job["out_path"]))
+        out = Path(job.out_path)
         await asyncio.to_thread(out.write_bytes, b"video")
         return _result(out)
 
@@ -122,54 +123,132 @@ async def test_chu_video_cancel_waits_for_worker_cleanup_and_releases_lock(
 
 
 @pytest.mark.asyncio
-async def test_render_worker_hard_timeout_kills_blocked_process(monkeypatch):
-    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+def _process_alive(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return stat.rsplit(")", 1)[1].strip().split()[0] != "Z"
 
-    monkeypatch.setattr(
-        chu_video,
-        "_render_worker_command",
-        lambda: [sys.executable, "-B", "-c", "import time; time.sleep(30)"],
-    )
 
-    started = time.monotonic()
-    with pytest.raises(chu_video.ChuVideoRenderTimeout, match="渲染超时"):
-        await chu_video._run_render_worker({}, timeout=0.10)
-    assert time.monotonic() - started < 1.0
+async def _wait_pid_file(path: Path) -> dict[str, int]:
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        try:
+            raw = await asyncio.to_thread(path.read_text, encoding="utf-8")
+        except FileNotFoundError:
+            raw = None
+        if raw is not None:
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError:
+                pass
+        await asyncio.sleep(0.02)
+    raise TimeoutError("worker PID marker was not written")
 
 
 @pytest.mark.asyncio
-async def test_render_worker_cancel_kills_blocked_process(monkeypatch):
+async def test_render_worker_hard_timeout_kills_process_group(tmp_path):
     from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
 
-    monkeypatch.setattr(
-        chu_video,
-        "_render_worker_command",
-        lambda: [sys.executable, "-B", "-c", "import time; time.sleep(30)"],
+    marker = tmp_path / "pids.json"
+    started = time.monotonic()
+    with pytest.raises(chu_video.ChuVideoRenderTimeout, match="测试超时"):
+        await chu_video._run_pebble_job(
+            spawn_helpers.hang_with_child,
+            (str(marker), 30.0),
+            timeout=0.20,
+            operation="测试超时",
+        )
+    assert time.monotonic() - started < 1.0
+    values = await _wait_pid_file(marker)
+    await asyncio.sleep(0.05)
+    assert not _process_alive(values["worker_pid"])
+    assert not _process_alive(values["child_pid"])
+
+
+@pytest.mark.asyncio
+async def test_render_worker_cancel_kills_process_group(tmp_path):
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+
+    marker = tmp_path / "pids.json"
+    task = asyncio.create_task(
+        chu_video._run_pebble_job(
+            spawn_helpers.hang_with_child,
+            (str(marker), 30.0),
+            timeout=None,
+            operation="测试取消",
+        )
     )
-    task = asyncio.create_task(chu_video._run_render_worker({}, timeout=None))
-    await asyncio.sleep(0.10)
+    values = await _wait_pid_file(marker)
     started = time.monotonic()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert time.monotonic() - started < 1.0
+    await asyncio.sleep(0.05)
+    assert not _process_alive(values["worker_pid"])
+    assert not _process_alive(values["child_pid"])
 
 
 @pytest.mark.asyncio
-async def test_render_worker_command_executes_isolated_entry(tmp_path):
+async def test_pebble_job_returns_pickled_result_and_exits_worker(tmp_path):
     from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
 
-    with pytest.raises(RuntimeError, match="找不到 ffmpeg"):
+    marker = tmp_path / "pid.json"
+    worker_pid = await chu_video._run_pebble_job(
+        spawn_helpers.current_pid,
+        (str(marker),),
+        timeout=5.0,
+        operation="测试结果",
+    )
+    assert isinstance(worker_pid, int)
+    await asyncio.sleep(0.05)
+    assert not _process_alive(worker_pid)
+
+
+@pytest.mark.asyncio
+async def test_pebble_worker_crash_maps_to_environment_error():
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        ChartVideoEnvironmentError,
+    )
+
+    with pytest.raises(ChartVideoEnvironmentError, match="worker 异常退出"):
+        await chu_video._run_pebble_job(
+            spawn_helpers.crash_worker,
+            (),
+            timeout=5.0,
+            operation="崩溃测试",
+        )
+
+
+@pytest.mark.asyncio
+async def test_render_worker_imports_core_without_nonebot(tmp_path):
+    from awmc_chu_worker import RenderJob
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        ChartVideoEnvironmentError,
+    )
+
+    with pytest.raises(ChartVideoEnvironmentError, match="找不到 ffmpeg"):
         await chu_video._run_render_worker(
-            {
-                "music_id": 3,
-                "difficulty": 3,
-                "cache_dir": str(tmp_path / "cache"),
-                "out_path": str(tmp_path / "out.mp4"),
-                "options": {"limit_seconds": None},
-                "font_path": None,
-                "ffmpeg": str(tmp_path / "missing-ffmpeg"),
-            },
+            RenderJob(
+                music_id=3,
+                difficulty=3,
+                cache_dir=str(tmp_path / "cache"),
+                out_path=str(tmp_path / "out.mp4"),
+                width=1280,
+                height=720,
+                fps=60,
+                music_gain=0.8,
+                sfx_gain=0.6,
+                crf=20,
+                preset="ultrafast",
+                limit_seconds=None,
+                font_path=None,
+                ffmpeg=str(tmp_path / "missing-ffmpeg"),
+            ),
             timeout=10.0,
         )
 
@@ -181,17 +260,18 @@ async def test_revision_workers_are_bounded(tmp_path, monkeypatch):
     active = 0
     maximum = 0
 
-    async def _fake_message(job, *, timeout, operation):
+    async def _fake_pebble(function, args, *, timeout, operation):
         nonlocal active, maximum
-        assert job["action"] == "revision"
+        assert function.__name__ == "revision_job"
+        assert args[0].music_id == 3
         active += 1
         maximum = max(maximum, active)
         await asyncio.sleep(0.03)
         active -= 1
-        return {"source_revision": "revision"}
+        return "revision"
 
     monkeypatch.setattr(chu_video, "cache_dir", lambda: tmp_path)
-    monkeypatch.setattr(chu_video, "_run_worker_message", _fake_message)
+    monkeypatch.setattr(chu_video, "_run_pebble_job", _fake_pebble)
     values = await asyncio.gather(
         *(chu_video._run_revision_worker(3, 3, timeout=None) for _ in range(5))
     )
@@ -228,7 +308,7 @@ async def test_new_revision_waits_for_old_cache_readers_before_publish(
     )
 
     async def _fake_worker(job, *, timeout):
-        out = Path(str(job["out_path"]))
+        out = Path(job.out_path)
         await asyncio.to_thread(out.write_bytes, b"new-video")
         return _result(out)
 

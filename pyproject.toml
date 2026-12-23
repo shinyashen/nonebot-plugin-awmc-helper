@@ -22,6 +22,7 @@ dependencies = [
   "nonebot2>=2.4.3,<3.0.0",
   "numpy>=1.26.0",                            # 猜歌曲绘 FFT 裁剪
   "opencc>=1.4.2,<2.0.0",                     # 运行时字符变体图与汉字骨架查歌
+  "pebble>=5.2.3,<6.0.0",                     # 可终止 worker 的进程池与任务超时
   "pillow>=10.0.0",                           # PIL 绘图
   "pyyaml>=6.0.4",                            # 段位认定 gallery.yaml 解析
   "sqlmodel>=0.0.16",                         # 统一 SQLite ORM
@@ -60,6 +61,9 @@ nonebug = { git = "https://github.com/nonebot/nonebug" }
 # PyPI 1.1.1 的 Pydantic v2 scope 校验器与当前版本不兼容；
 # 上游修复 e8d5bd823a 尚未发版，发布后删除此项并恢复 PyPI 来源。
 nonebot-plugin-filehost = { git = "https://github.com/nonebot/plugin-filehost.git", rev = "e8d5bd823a4b82acad34497e5e60012599d26ba3" }
+
+[tool.uv.build-backend]
+module-name = ["nonebot_plugin_awmc_helper", "awmc_chu_worker"]
 
 [tool.bumpversion]
 current_version = "0.1.0"

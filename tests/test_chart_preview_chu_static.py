@@ -216,8 +216,9 @@ async def test_chu_video_renderer_receives_chart_resource_id(
     captured: dict[str, object] = {}
 
     async def _fake_worker(job, *, timeout):
-        captured.update(job)
-        out = Path(str(job["out_path"]))
+        captured["music_id"] = job.music_id
+        captured["difficulty"] = job.difficulty
+        out = Path(job.out_path)
         await asyncio.to_thread(out.write_bytes, b"mp4")
         return ChartVideoResult(
             path=out,
