@@ -288,27 +288,80 @@ async def test_error_mapping_privacy(db, songs):
 
 
 @pytest.mark.asyncio
-async def test_minfo_lxns_missing_developer_token_maps_to_lxns_config(
-    db, songs, monkeypatch
-):
-    """落雪仅有 QQ、无好友码且缺开发者 Token：minfo 补查好友码失败时，
-    应提示落雪部署配置，不能误报成水鱼 OAuth 应用凭据问题。"""
+async def test_lxns_missing_credentials_rejected_without_waterfish_fallback(db, songs):
+    """落雪连接无本地凭据时先被绑定层拒绝，不落到水鱼查分器取成绩。"""
+    from nonebot_plugin_awmc_helper.core import store
     from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
     from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await binding_service.ensure("OneBot V11", "30001")
+    binding.service = "lxns"
+    await store.save_binding(binding)
+    song = await song_service.by_id(199)
+    assert song is not None
+
+    with pytest.raises(
+        UserScoreError,
+        match="当前数据源为落雪，但落雪凭据为空",
+    ):
+        await score_service.get_minfo(song, binding)
+
+
+@pytest.mark.asyncio
+async def test_b50_lxns_not_authorized_does_not_fallback_to_divingfish(
+    db, songs, monkeypatch
+):
+    """落雪授权失败留在落雪源报错，不拿水鱼公开 B50 冒充同一数据源。"""
+    from maimai_py.exceptions import PlayerNotAuthorizedError
+
+    from nonebot_plugin_awmc_helper.core import sources
+    from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
     from nonebot_plugin_awmc_helper.core.client import lxns_provider
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("OneBot V11", "30001")
-    await binding_service.bind_lxns(binding, token=None, friend_code=None)
-    song = await song_service.by_id(199)
-    assert song is not None
-    monkeypatch.setattr(lxns_provider, "developer_token", None)
+    await binding_service.bind_lxns(binding, token="jwt-token", friend_code=123)
+    providers = []
 
-    with pytest.raises(
-        UserScoreError,
-        match="落雪开发者 Token 无效或缺失，请联系管理员检查部署配置",
-    ):
-        await score_service.get_minfo(song, binding)
+    async def not_authorized(identifier, provider=None):
+        providers.append(provider)
+        raise PlayerNotAuthorizedError("not authorized")
+
+    monkeypatch.setattr(sources.client, "bests", not_authorized)
+    with pytest.raises(UserScoreError, match="落雪未授权读取该玩家成绩"):
+        await score_service.get_b50(binding)
+    assert providers == [lxns_provider]
+
+
+@pytest.mark.asyncio
+async def test_b50_divingfish_keeps_public_fallback(db, songs, monkeypatch):
+    """水鱼 OAuth 未授权时仍只回退同站公开查询，不改变既有水鱼行为。"""
+    from maimai_py import PlayerBests
+    from maimai_py.exceptions import PlayerNotAuthorizedError
+
+    from nonebot_plugin_awmc_helper.core import sources
+    from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await binding_service.ensure("qq", "10001")
+    binding.divingfish_oauth = True
+    binding.divingfish_ref = "ref:subject"
+    providers = []
+
+    async def oauth_denied(identifier, provider=None):
+        providers.append(provider)
+        if provider is sources.divingfish_provider:
+            raise PlayerNotAuthorizedError("consent required")
+        return PlayerBests(0, 0, 0, [], [])
+
+    monkeypatch.setattr(sources.client, "bests", oauth_denied)
+    bests = await score_service.get_b50(binding)
+    assert providers == [
+        sources.divingfish_provider,
+        sources.divingfish_public_provider,
+    ]
+    assert bests.rating == 0
 
 
 @pytest.mark.asyncio
@@ -464,6 +517,7 @@ async def test_run_retry_ladder_after_refresh(db, songs, monkeypatch):
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("OneBot V11", "30009")
+    await binding_service.bind_lxns(binding, token="token", friend_code=123)
 
     sleeps: list[float] = []
 

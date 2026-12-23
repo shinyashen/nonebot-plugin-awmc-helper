@@ -179,6 +179,108 @@ async def test_default_theme_migration_to_circle_is_one_shot(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_normalize_invalid_service_preferences(tmp_path: Path):
+    """迁移留下的悬空数据源必须清空；有效凭据选择保持原值。"""
+    from nonebot_plugin_awmc_helper.core import store
+
+    db = tmp_path / "service-normalize.db"
+    store.set_db_file(db)
+    try:
+        await store.init_db()
+        bindings = [
+            store.UserBinding(
+                platform="OneBot V11",
+                user_id="invalid-lxns",
+                service="lxns",
+            ),
+            store.UserBinding(
+                platform="OneBot V11",
+                user_id="valid-df",
+                service="divingfish",
+                divingfish_oauth=True,
+                divingfish_ref="ref:subject",
+            ),
+            store.UserBinding(
+                platform="OneBot V11",
+                user_id="valid-lxns",
+                service="lxns",
+                lxns_friend_code=123456789012,
+            ),
+            store.UserBinding(
+                platform="OneBot V11",
+                user_id="invalid-net",
+                service="net",
+                net_sega_id="sega",
+            ),
+        ]
+        for binding in bindings:
+            await store.save_binding(binding)
+        profiles = [
+            store.UserGameProfile(
+                platform="OneBot V11",
+                user_id="invalid-lxns",
+                game="maimai",
+                service="lxns",
+                theme="circle",
+            ),
+            store.UserGameProfile(
+                platform="OneBot V11",
+                user_id="invalid-lxns",
+                game="chunithm",
+                service="lxns",
+                theme="mint",
+                lxns_friend_code=345678901234,
+            ),
+            store.UserGameProfile(
+                platform="OneBot V11",
+                user_id="valid-df",
+                game="chunithm",
+                service="divingfish",
+                theme="mint",
+            ),
+            store.UserGameProfile(
+                platform="OneBot V11",
+                user_id="invalid-net",
+                game="maimai",
+                service="net",
+                theme="circle",
+            ),
+            store.UserGameProfile(
+                platform="OneBot V11",
+                user_id="invalid-net",
+                game="chunithm",
+                service="net",
+                theme="mint",
+            ),
+        ]
+        for profile in profiles:
+            await store.save_profile(profile)
+
+        await store.init_db()
+
+        async def services(platform: str, user_id: str):
+            binding = await store.get_binding(platform, user_id)
+            maimai = await store.get_profile(platform, user_id, "maimai")
+            chunithm = await store.get_profile(platform, user_id, "chunithm")
+            return (
+                binding.service if binding else "<missing>",
+                maimai.service if maimai else None,
+                chunithm.service if chunithm else None,
+            )
+
+        assert await services("OneBot V11", "invalid-lxns") == ("", "", "lxns")
+        assert await services("OneBot V11", "valid-df") == (
+            "divingfish",
+            None,
+            "divingfish",
+        )
+        assert await services("OneBot V11", "valid-lxns") == ("lxns", None, None)
+        assert await services("OneBot V11", "invalid-net") == ("", "", "")
+    finally:
+        store.set_db_file(None)
+
+
+@pytest.mark.asyncio
 async def test_init_db_idempotent(tmp_path: Path):
     """连续两次 init_db：不报错、不重复加列（列集不变）。"""
     from nonebot_plugin_awmc_helper.core import store

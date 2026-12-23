@@ -61,6 +61,7 @@ from .binding import (
     SERVICE_NET,
     SERVICE_LXNS,
     SERVICE_DIVINGFISH,
+    INVALID_SERVICE_HINT,
     UserBinding,
     BindingError,
     UserGameProfile,
@@ -256,10 +257,15 @@ def _map_error(e: Exception, service: str | None = None) -> UserScoreError:
         return UserScoreError(str(e))
     if isinstance(e, PlayerNotAuthorizedError):
         # 水鱼 OAuth 未授权（consent_required 与「用户不存在」服务端有意不可区分）；
-        # scores/plates 层有单条文案收口，b50 有公开键回退，此处是漏网兜底
+        # scores/plates 层有单条文案收口，b50 仅水鱼允许公开键回退。
+        if service == SERVICE_LXNS:
+            return UserScoreError(
+                "落雪未授权读取该玩家成绩，请重新「绑定落雪」完成授权"
+            )
         return UserScoreError(_DF_OAUTH_HINT)
     if isinstance(e, RateLimitError):
-        return UserScoreError("水鱼今日查询配额已用完（按 UTC 日重置），请明天再试")
+        source_name = "落雪" if service == SERVICE_LXNS else "水鱼"
+        return UserScoreError(f"{source_name}今日查询配额已用完，请明天再试")
     if isinstance(e, InvalidPlayerIdentifierError):
         return UserScoreError(
             "没有找到这个玩家，请确认绑定信息（水鱼用户名/QQ、落雪好友码或个人 Token）"
@@ -298,13 +304,14 @@ async def _run(
     ``propagate_identifier_error``：401 合流异常（InvalidPlayerIdentifierError，
     水鱼即 token 已重置/凭据身份不存在）不做映射直接上抛，由调用方单条文案
     收口——仅对**非落雪**绑定生效，落雪恒走续期阶梯。
-    入口先做落雪 token 预检（JWT exp 已过/临近则先续期，省掉必败首跳；
-    best-effort 不上抛）。续期成功后走 :func:`_retry_after_refresh` 阶梯
+    入口仅对落雪数据源做 token 预检（JWT exp 已过/临近则先续期，省掉必败
+    首跳；best-effort 不上抛），水鱼请求不触碰落雪凭据。续期成功后走
+    :func:`_retry_after_refresh` 阶梯
     （落雪对新令牌的生效有短延迟：实测通常 ≤10s、偶发长至数分钟）；
     ``notify_slow`` 在等待超过预期时被调用一次（handler 传发送回调，供
     用户侧提示）。
     """
-    if binding is not None:
+    if binding is not None and binding.service == SERVICE_LXNS:
         await binding_service.preflight_lxns(binding)
     try:
         return await make_coro()
@@ -319,8 +326,10 @@ async def _run(
             raise _map_error(e) from e
         if not isinstance(e, InvalidPlayerIdentifierError):
             raise _map_error(e, binding.service) from e
-        if propagate_identifier_error and binding.service != SERVICE_LXNS:
-            raise
+        if binding.service != SERVICE_LXNS:
+            if propagate_identifier_error:
+                raise
+            raise _map_error(e, binding.service) from e
         status = await binding_service.refresh_lxns(binding)
         if status == "refreshed":
             return await _retry_after_refresh(make_coro, e, notify_slow)
@@ -381,7 +390,7 @@ async def _run_full(binding: UserBinding, make, notify_slow=None):
             propagate_identifier_error=True,
         )
     except PlayerNotAuthorizedError as e:
-        raise UserScoreError(_DF_OAUTH_HINT) from e
+        raise _map_error(e, binding.service) from e
     except InvalidPlayerIdentifierError as e:
         if binding.service != SERVICE_DIVINGFISH:
             # 落雪：维持「没有找到」既有语义
@@ -537,10 +546,13 @@ class ProberSource(SourceBase):
                 ),
                 notify_slow,
             )
-        except PlayerNotAuthorizedError:
-            # 1.6.0 起 subject 走 Bearer b50（公开 /query/player 不收 subject）：
-            # 未授权用户回退公开键 + 无凭据 provider——无凭据是必须的，否则裸
-            # username 会被拼成 username: subject 再走 Bearer，回退必败
+        except PlayerNotAuthorizedError as e:
+            # 水鱼 1.6.0 起 subject 走 Bearer b50（公开 /query/player 不收
+            # subject）：未授权用户回退公开键 + 无凭据 provider——无凭据是
+            # 必须的，否则裸 username 会被拼成 username: subject 再走 Bearer，
+            # 回退必败。该回退只属于水鱼，落雪必须留在落雪视图内报错。
+            if binding.service != SERVICE_DIVINGFISH:
+                raise _map_error(e, binding.service) from e
             return await _run(
                 binding,
                 make(
@@ -559,25 +571,14 @@ class ProberSource(SourceBase):
     ) -> PlayerSong | None:
         await song_service.ensure_loaded()
 
-        # 有无公开键只用于结果过滤（装配期判定，凭据刷新不改变有无）；
-        # 工厂内每次尝试重新装配 ident，401 续期后阶梯重试才用得上新 token
-        has_ident = (
-            binding_service.identifier_or_none(binding) is not None
-            if binding is not None
-            else False
-        )
-
         def factory():
-            ident = (
-                binding_service.identifier_or_none(binding)
-                if binding is not None
-                else None
-            )
-            if ident is None or binding is None:
-                # 公开键（无凭据）一律走水鱼公开 provider
-                provider = divingfish_provider
-            else:
-                provider = binding_service.provider(binding)
+            if binding is None:
+                # 未绑定容错形态只返回纯谱面，不查询任何数据源。
+                return client.minfo(song, None, provider=divingfish_provider)
+            # 先按当前视图取 provider，再装配该源所需标识；缺凭据直接在本源
+            # 报错，不能因为 identifier 为空就换水鱼 provider。
+            provider = binding_service.provider(binding)
+            ident = binding_service.identifier(binding)
             return client.minfo(song, ident, provider=provider)
 
         try:
@@ -585,10 +586,12 @@ class ProberSource(SourceBase):
         except PlayerNotAuthorizedError as e:
             # 单曲只有 OAuth Bearer 形态，无回退路径：未覆盖用户给专项文案
             # （minfo 变体 = 收口常量把「查询成绩」替换为「查询单曲成绩」）
+            if binding is None or binding.service != SERVICE_DIVINGFISH:
+                raise _map_error(e, binding.service if binding else None) from e
             raise UserScoreError(
                 _DF_OAUTH_HINT.replace("查询成绩", "查询单曲成绩")
             ) from e
-        if not has_ident or result is None:
+        if binding is None or result is None:
             return result
         return result if _has_scores(result.scores, song_type) else None
 
@@ -1413,14 +1416,14 @@ SOURCES: dict[tuple[str, str], SourceBase] = {
 def source_of(service: str) -> SourceBase:
     """service 键 → 舞萌面适配器（D13 兼容层：签名与语义不变）。
 
-    未知键回落水鱼（与 binding_service.provider 同口径）。兄弟仓
-    score-updater 与第三方经 require 消费本函数，勿改签名；跨游戏查表走
-    :func:`source_for`。
+    未知键显式报错，不回落水鱼——数据源视图必须严格对应绑定选择，否则
+    落雪缺凭据时展示水鱼成绩会伪装成同一份数据。兄弟仓 score-updater 与
+    第三方经 require 消费本函数，勿改签名；跨游戏查表走 :func:`source_for`。
     """
-    return (
-        SOURCES.get((GAME_MAIMAI, service))
-        or SOURCES[(GAME_MAIMAI, SERVICE_DIVINGFISH)]
-    )
+    source = SOURCES.get((GAME_MAIMAI, service))
+    if source is None:
+        raise UserScoreError(INVALID_SERVICE_HINT)
+    return source
 
 
 def source_for(game: str, service: str) -> "SourceBase | None":

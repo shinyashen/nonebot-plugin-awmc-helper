@@ -680,7 +680,7 @@ async def _(_: NoTail, session: Session = UniSession()):
     binding = await binding_service.get(platform, user_id)
     if binding is None:
         await UniMessage.text(" 尚未绑定").finish(at_sender=True)
-    service_name = SERVICE_ZH.get(binding.service, binding.service)
+    service_name = SERVICE_ZH.get(binding.service) or "未选择（请重新设置数据源）"
     active_game = GAME_DISPLAY.get(binding.active_game, GAME_DISPLAY[GAME_MAIMAI])
     lines = [f" 当前游戏：{active_game}", f"数据源：{service_name}"]
     if binding.divingfish_username:

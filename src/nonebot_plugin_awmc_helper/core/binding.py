@@ -27,6 +27,7 @@ from ..config import plugin_config
 from ..constants import (
     THEMES,
     SERVICE_NET,
+    QQ_PLATFORMS,
     SERVICE_LXNS,
     DEFAULT_THEME,
     SERVICE_DISPLAY,
@@ -42,9 +43,12 @@ if TYPE_CHECKING:
 # NET 数据源仅覆盖 b50；其余指令在 score/binding 层统一拦截
 NET_UNSUPPORTED_HINT = "日服数据源（NET）暂不支持该指令，敬请期待后续版本"
 
-# user_id 可作 QQ 号的平台：qq 为 Hoshino 迁移数据的历史键；OneBot v11 是
-# uninfo 单平台适配器（Session.platform 恒为 None，适配器标识即平台语义）
-QQ_PLATFORMS = frozenset({"qq", "OneBot V11"})
+INVALID_SERVICE_HINT = (
+    "当前数据源设置已失效，请先重新绑定对应查分器，或发送「数据源 <0|1|2>」重新选择"
+)
+"""迁移清理后的悬空 service 文案；只在门禁/装配处暴露，不猜别的数据源。"""
+
+_SERVICES = frozenset({SERVICE_DIVINGFISH, SERVICE_LXNS, SERVICE_NET})
 
 # 每游戏的档案默认值（D6 拆表：service/theme 按游戏独立记忆）：
 # service 取部署级默认（舞萌 awmc_default_provider、中二
@@ -142,6 +146,10 @@ async def resolve_query_binding(
     :func:`query_binding` / :class:`SessionQueryBinding`。
     """
     binding, at_target = await resolve_session_query(session, event)
+    if binding is not None and binding.service not in _SERVICES:
+        from nonebot_plugin_alconna.uniseg import UniMessage
+
+        await UniMessage.text(f" {INVALID_SERVICE_HINT}").finish(at_sender=True)
     if binding is not None and binding_service.has_usable_credentials(binding):
         return binding, at_target
     from nonebot_plugin_alconna.uniseg import UniMessage
@@ -587,11 +595,22 @@ class BindingService:
 
     async def set_service(self, binding: UserBinding, service: str) -> None:
         """切换查分器：目标数据源未配置凭据时拒绝。"""
+        if service not in _SERVICES:
+            raise BindingError("数据源参数错误：0 = 水鱼，1 = 落雪，2 = 日服")
+        if service == SERVICE_DIVINGFISH and not (
+            self.qq_of(binding) is not None
+            or binding.divingfish_username
+            or binding.divingfish_import_token
+            or (binding.divingfish_oauth and self.divingfish_subject(binding))
+        ):
+            raise BindingError("尚未绑定水鱼查分器，无法切换数据源")
         if service == SERVICE_LXNS and not (
             binding.lxns_token or binding.lxns_friend_code
         ):
             raise BindingError("尚未绑定落雪查分器，无法切换数据源")
-        if service == SERVICE_NET and not binding.net_sega_id:
+        if service == SERVICE_NET and not (
+            binding.net_sega_id and binding.net_password
+        ):
             raise BindingError("尚未绑定日服 NET，无法切换数据源")
         binding.service = service
         await self._save(binding)
@@ -633,7 +652,9 @@ class BindingService:
         if profile is not None:
             return profile
         if ensure:
-            return await self.create_profile(binding.platform, binding.user_id, game)
+            return await self.create_profile(
+                binding.platform, binding.user_id, game, binding=binding
+            )
         if game != GAME_MAIMAI and binding.platform in QQ_PLATFORMS:
             _, theme = _game_profile_defaults(game)
             return UserGameProfile(
@@ -646,16 +667,33 @@ class BindingService:
         return None
 
     async def create_profile(
-        self, platform: str, user_id: str, game: str
+        self,
+        platform: str,
+        user_id: str,
+        game: str,
+        *,
+        binding: UserBinding | None = None,
     ) -> UserGameProfile:
-        """按游戏默认值建档并落库（舞萌档默认 service 取部署默认查分器）。"""
+        """建档并落库；舞萌档存在绑定行时镜像其现值，避免悬空选择被默认值复活。"""
         service, theme = _game_profile_defaults(game)
+        lxns_friend_code = None
+        net_sega_id = None
+        net_password = None
+        if game == GAME_MAIMAI and binding is not None:
+            service = binding.service
+            theme = binding.theme
+            lxns_friend_code = binding.lxns_friend_code
+            net_sega_id = binding.net_sega_id
+            net_password = binding.net_password
         profile = UserGameProfile(
             platform=platform,
             user_id=user_id,
             game=game,
             service=service,
             theme=theme,
+            lxns_friend_code=lxns_friend_code,
+            net_sega_id=net_sega_id,
+            net_password=net_password,
         )
         await store.save_profile(profile)
         return profile
@@ -673,6 +711,8 @@ class BindingService:
         或中二好友码（开发者 API）；中二水鱼公开键 QQ 平台恒可用、非 QQ
         平台需已绑水鱼用户名。
         """
+        if service not in {SERVICE_DIVINGFISH, SERVICE_LXNS}:
+            raise BindingError("数据源参数错误：0 = 水鱼，1 = 落雪")
         if profile.game == GAME_CHUNITHM:
             binding = await store.get_binding(profile.platform, profile.user_id)
             if service == SERVICE_LXNS and not (
@@ -797,6 +837,8 @@ class BindingService:
         NET 数据源不走 maimai-py（官方站直连），到此即说明上游未拦截，
         给出能力边界提示而非「尚未绑定」的误导文案。
         """
+        if binding.service not in _SERVICES:
+            raise BindingError(INVALID_SERVICE_HINT)
         if binding.service == SERVICE_NET:
             raise BindingError(NET_UNSUPPORTED_HINT)
         qq = self.qq_of(binding)
@@ -812,6 +854,10 @@ class BindingService:
             else:
                 ident = PlayerIdentifier(qq=qq)
         else:
+            if not (binding.lxns_token or binding.lxns_friend_code):
+                raise BindingError(
+                    "当前数据源为落雪，但落雪凭据为空：请重新「绑定落雪」或切换数据源"
+                )
             ident = PlayerIdentifier(
                 friend_code=binding.lxns_friend_code,
                 qq=qq,
@@ -852,6 +898,8 @@ class BindingService:
         （consent_required）都是「重新授权 / 换绑 token」的文案场景。
         b50/单曲公开查询不经本方法（:meth:`identifier`）。落雪与公开键相同。
         """
+        if binding.service not in _SERVICES:
+            raise BindingError(INVALID_SERVICE_HINT)
         if binding.service == SERVICE_NET:
             raise BindingError(NET_UNSUPPORTED_HINT)
         if binding.service == SERVICE_DIVINGFISH:
@@ -883,7 +931,7 @@ class BindingService:
         由 identifier 的专项文案引导，见上）。
         """
         if binding.service == SERVICE_NET:
-            return bool(binding.net_sega_id)
+            return bool(binding.net_sega_id and binding.net_password)
         if binding.service == SERVICE_DIVINGFISH and binding.divingfish_import_token:
             return True
         return self.identifier_or_none(binding) is not None
@@ -1011,7 +1059,11 @@ class BindingService:
         """按绑定取数据源 provider（与 core.client 的单例同源）。"""
         from .client import lxns_provider, divingfish_provider
 
-        return lxns_provider if binding.service == SERVICE_LXNS else divingfish_provider
+        if binding.service == SERVICE_DIVINGFISH:
+            return divingfish_provider
+        if binding.service == SERVICE_LXNS:
+            return lxns_provider
+        raise BindingError(INVALID_SERVICE_HINT)
 
     def _freeze_divingfish_ref(self, binding: UserBinding) -> None:
         """consent 已建立而 subject 未冻结时，冻结**当前**派生值（不落库）。
@@ -1120,6 +1172,12 @@ class BindingService:
         friend_code: int | None,
         refresh_token: str | None = None,
     ) -> None:
+        if (
+            token is None
+            and friend_code is None
+            and not (binding.lxns_token or binding.lxns_friend_code)
+        ):
+            raise BindingError("落雪绑定结果缺少可用的 Token 或好友码")
         binding.service = SERVICE_LXNS
         if token is not None:
             binding.lxns_token = token

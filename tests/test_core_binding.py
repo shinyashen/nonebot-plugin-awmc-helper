@@ -86,6 +86,24 @@ async def test_binding_ensure_and_identifier(db):
 
 
 @pytest.mark.asyncio
+async def test_missing_maimai_profile_preserves_unselected_service(db):
+    """清理后的空 service 懒建档时保持为空，不能被部署默认值暗中复活。"""
+    from nonebot_plugin_awmc_helper.core import store
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = store.UserBinding(
+        platform="OneBot V11",
+        user_id="10001",
+        service="",
+    )
+    await store.save_binding(binding)
+
+    profile = await binding_service.resolve_profile(binding, "maimai", ensure=True)
+    assert profile is not None
+    assert profile.service == ""
+
+
+@pytest.mark.asyncio
 async def test_identifier_qq_semantics(db):
     """OneBot v11 运行时键为适配器标识 "OneBot V11"（uninfo 不填 platform，
     adapter 名即平台语义，session_keys 统一产出）：user_id 应照常按 QQ 号装配

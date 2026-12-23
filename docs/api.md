@@ -124,7 +124,7 @@ await score_service.notify_fetch_if_needed(binding)           # NET 慢查询前
 # 数据源注册表（能力域由各 Source 声明，适用性标注自动派生）
 class Capability(str, Enum)   # B50/MINFO/SCORES_ALL/PLATES/PLAYER/MY_RANKING
 SOURCES: dict[str, SourceBase]
-source_of(service) -> SourceBase
+source_of(service) -> SourceBase      # 未知键抛 UserScoreError，不回落水鱼
 command_hints(service) -> str     # 指令支持清单（帮助「数据源」详情用）
 support_note(cap) -> str | None   # 能力不支持时的用户提示（无则 None）
 UserScoreError                    # message 为用户可读文案（sources 定义）
@@ -301,7 +301,7 @@ chu_song_service.aliases_of(song_id) -> tuple[native, inherited]
 ```python
 # core.sources（数据源注册表，键 = (game, service) 二维）
 SOURCES: dict[tuple[str, str], SourceBase]
-source_of(service) -> SourceBase             # 舞萌面兼容层（D13 签名不变）
+source_of(service) -> SourceBase             # 舞萌面兼容层；未知键抛 UserScoreError（D13 签名不变）
 source_for(game, service) -> SourceBase | None   # 二维查表；该游戏无此源返回 None
 Capability(str, Enum)                        # B50/MINFO/SCORES_ALL/PLATES/PLAYER
                                              # /MY_RANKING/TREND（TREND 仅落雪中二）

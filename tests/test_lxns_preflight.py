@@ -191,6 +191,26 @@ async def test_run_preflight_first_attempt_uses_new_token(db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_run_waterfish_does_not_touch_lxns_credentials(db, monkeypatch):
+    """当前视图为水鱼时，即使账号另存落雪凭据也不触发落雪续期。"""
+    from nonebot_plugin_awmc_helper.core import sources
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await _lxns_binding("50009", _jwt({"exp": time.time() - 10}))
+    binding.service = "divingfish"
+
+    async def unexpected_preflight(_binding):
+        raise AssertionError("水鱼查询不应触碰落雪凭据")
+
+    monkeypatch.setattr(binding_service, "preflight_lxns", unexpected_preflight)
+
+    async def make_coro():
+        return "ok"
+
+    assert await sources._run(binding, make_coro) == "ok"
+
+
+@pytest.mark.asyncio
 async def test_run_fallback_retry_uses_refreshed_ident(db, monkeypatch):
     """scores/plates 回退链：401 续期后重试重新装配 ident（闭包修复回归）。"""
     _oauth_configured(monkeypatch)

@@ -66,7 +66,12 @@ def test_registry_shape():
         SERVICE_LXNS,
         SERVICE_DIVINGFISH,
     )
-    from nonebot_plugin_awmc_helper.core.sources import SOURCES, source_of, source_for
+    from nonebot_plugin_awmc_helper.core.sources import (
+        SOURCES,
+        UserScoreError,
+        source_of,
+        source_for,
+    )
 
     assert set(SOURCES) == {
         ("maimai", SERVICE_DIVINGFISH),
@@ -79,8 +84,9 @@ def test_registry_shape():
     assert source_of(SERVICE_NET).view == "jp"
     assert source_of(SERVICE_LXNS).view == "cn"
     assert source_of(SERVICE_DIVINGFISH).view == "cn"
-    # 未知键回落水鱼（与 binding_service.provider 同口径）
-    assert source_of("??").key == SERVICE_DIVINGFISH
+    # 未知键显式报错，不跨源回落水鱼
+    with pytest.raises(UserScoreError, match="当前数据源设置已失效"):
+        source_of("??")
     # 二维查表：中二双源可达、未知 game/service None（无跨游戏回落）
     assert source_for("chunithm", SERVICE_LXNS) is not None
     assert source_for("chunithm", SERVICE_DIVINGFISH) is not None
