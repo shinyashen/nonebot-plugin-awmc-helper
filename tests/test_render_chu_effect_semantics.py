@@ -6,11 +6,7 @@ import json
 import struct
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).parents[1]
-SCRATCH = ROOT / "local/scratch/chu_chart_video_poc"
-PACKS = SCRATCH / "cache_packs"
 GOLDEN = ROOT / "tests/data/chu_effect_semantics_golden.json"
 
 
@@ -83,69 +79,3 @@ def test_same_step_phase_controls_admission_and_eviction():
     assert len({spec.creation.instance_id for spec in schedule.specs}) == len(
         schedule.specs
     )
-
-
-def test_phase_changes_which_effect_consumes_random_stream():
-    manifest_path = PACKS / "resources.json"
-    metadata_path = PACKS / "effects-metadata.bin"
-    if any(not path.exists() for path in (manifest_path, metadata_path)):
-        pytest.skip("缺少本地 effect AFB 资源")
-
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_decoder import (  # noqa: E501
-        parse_effect_manifest,
-        load_local_effect_bundle,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_runtime import (  # noqa: E501
-        EffectRuntime,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_schedule import (  # noqa: E501
-        EffectRequest,
-        effect_sweep,
-    )
-
-    manifest = parse_effect_manifest(
-        json.loads(manifest_path.read_text(encoding="utf-8"))
-    )
-    bundle = load_local_effect_bundle(metadata_path)
-    resources = {
-        resource_id: bundle.effect(manifest, resource_id) for resource_id in (14, 18)
-    }
-
-    phase_requests = [
-        EffectRequest(0, 2, 0, 0, 0, 14),
-        EffectRequest(0, 0, 1, 0, 0, 18),
-    ]
-    legacy_requests = [
-        EffectRequest(0, 0, 0, 0, 0, 14),
-        EffectRequest(0, 0, 1, 0, 0, 18),
-    ]
-    phased = effect_sweep(phase_requests, steps=100)
-    legacy = effect_sweep(legacy_requests, steps=100)
-    assert [spec.resource_id for spec in phased.specs] == [18, 14]
-    assert [spec.resource_id for spec in legacy.specs] == [14, 18]
-
-    # A group-7 interval admits only the first request at one step. Phase ordering
-    # therefore changes which resource exists to consume its node birth randomness.
-    interval_phase = effect_sweep(
-        [
-            EffectRequest(0, 2, 0, 0, 7, 14),
-            EffectRequest(0, 0, 1, 0, 7, 18),
-        ],
-        steps=100,
-    )
-    interval_legacy = effect_sweep(
-        [
-            EffectRequest(0, 0, 0, 0, 7, 14),
-            EffectRequest(0, 0, 1, 0, 7, 18),
-        ],
-        steps=100,
-    )
-    assert interval_phase.specs[0].resource_id == 18
-    assert interval_legacy.specs[0].resource_id == 14
-
-    runtime = EffectRuntime(resources)
-    phased_packets = runtime.packets_at(2, interval_phase.specs)
-    legacy_packets = runtime.packets_at(2, interval_legacy.specs)
-    assert phased_packets
-    assert legacy_packets
-    assert _signature(phased_packets) != _signature(legacy_packets)

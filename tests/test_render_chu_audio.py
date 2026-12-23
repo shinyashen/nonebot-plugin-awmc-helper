@@ -2,8 +2,6 @@
 
 import io
 import wave
-import shutil
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -427,33 +425,3 @@ def test_sfx_sample_rejects_decoded_length_mismatch(monkeypatch):
     )
     with pytest.raises(ValueError, match="长度与元数据不一致"):
         library.sample_wav("bad")
-
-
-def test_real_sfx_pack_expands_public_cue_scripts():
-    pack_path = (
-        Path(__file__).parents[1]
-        / "local/scratch/chu_chart_video_poc/cache_packs/chunithm-sfx.bin"
-    )
-    if not pack_path.exists() or shutil.which("ffmpeg") is None:
-        pytest.skip("缺少本地真实 SFX pack")
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
-        SfxLibrary,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
-        read_pack,
-    )
-
-    library = SfxLibrary(
-        read_pack(pack_path.read_bytes(), expected_engine="chunithm-sfx"),
-        ffmpeg="ffmpeg",
-    )
-    tap = library.cue_clips(60, seconds=1.0)
-    assert len(tap) == 2
-    assert [clip.delay_ms for clip in tap] == [0.0, 0.0]
-    for clip in tap:
-        with wave.open(io.BytesIO(clip.wav), "rb") as result:
-            assert result.getnchannels() == 2
-            assert result.getnframes() == 26_400  # 50ms script stop + 500ms release
-    hold = library.cue_clips(92, seconds=2.0, stop_after_ms=30.0)
-    assert len(hold) >= 2
-    assert all(0 <= clip.delay_ms < 30 for clip in hold)

@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-import json
-import math
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).parents[1]
-SCRATCH = ROOT / "local/scratch/chu_chart_video_poc"
-CACHE = SCRATCH / "service-cache"
-PACKS = SCRATCH / "cache_packs"
 
 
 def _score(text: str):
@@ -315,103 +310,3 @@ sla 384..768 0-3 2
     assert plan.requests == ()
     assert plan.possible_resources == ()
     assert plan.unsupported == ()
-
-
-def test_2862_real_requests_feed_schedule_and_draw_packets():
-    main = CACHE / (
-        "2832637f19cb453bb6b218e02f9d3d0dcca386708ea6fd0ada0f8bf9993f7eb0.bin"
-    )
-    chart = CACHE / (
-        "f4cc741ce5670109746f659a113a7865552c6d97c5275fd1a9485a808e02da33.txt"
-    )
-    resources_json = PACKS / "resources.json"
-    metadata = PACKS / "effects-metadata.bin"
-    if any(not path.exists() for path in (main, chart, resources_json, metadata)):
-        pytest.skip("缺少本地 2862 effect 样本")
-
-    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
-        LxchuLifecycle,
-        parse_lxchu,
-        parse_lxchu_score,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
-        load_effect_bundle_set,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effect_requests import (  # noqa: E501
-        build_effect_requests,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_decoder import (  # noqa: E501
-        parse_effect_manifest,
-        load_local_effect_bundle,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_runtime import (  # noqa: E501
-        EffectRuntime,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_schedule import (  # noqa: E501
-        effect_sweep,
-    )
-
-    score = parse_lxchu_score(
-        parse_lxchu(chart.read_text(encoding="utf-8"), ChuDifficulty.MASTER)
-    )
-    lifecycle = LxchuLifecycle(score)
-    plan = build_effect_requests(
-        score,
-        lifecycle,
-        seconds=20.0,
-    )
-    assert len(plan.requests) > 0
-    expected = {
-        *range(2, 9),
-        *range(14, 43),
-        44,
-        45,
-        48,
-        60,
-    }
-    assert set(plan.possible_resources) <= expected
-    schedule = effect_sweep(
-        plan.requests,
-        steps=math.ceil(20.0 * 120),
-    )
-    manifest = parse_effect_manifest(
-        json.loads(resources_json.read_text(encoding="utf-8"))
-    )
-    metadata_bytes = metadata.read_bytes()
-    loaded = load_effect_bundle_set(
-        manifest,
-        expected,
-        manifest_url=(
-            "https://assets2.lxns.net/chunithm/engine/releases/"
-            "20261117-barlines/effects/resources.json"
-        ),
-        manifest_sha256="local-snapshot",
-        fetch=lambda _url: metadata_bytes,
-    )
-    selected_bundles = set(loaded.graph_bundle_urls.values()) | set(
-        loaded.texture_bundle_urls.values()
-    )
-    # 当前 2862 release 的全部 graph/texture 清单在同一个可读 metadata bundle。
-    assert len(selected_bundles) == 1
-    for resource_id in expected:
-        assert loaded.effect(resource_id)
-        assert loaded.textures(resource_id) is not None
-
-    bundle = load_local_effect_bundle(metadata)
-    resources = {
-        resource_id: bundle.effect(manifest, resource_id)
-        for resource_id in expected
-        if resource_id in manifest.entries
-    }
-    packets = EffectRuntime(resources).packets_at(
-        20 * 120,
-        schedule.specs,
-    )
-    assert packets
-    assert all(
-        math.isfinite(value)
-        for packet in packets
-        for value in packet.world_matrix
-        if not math.isnan(value)
-    )

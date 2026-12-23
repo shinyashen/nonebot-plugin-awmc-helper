@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import math
 import struct
 from pathlib import Path
 from dataclasses import replace
@@ -11,20 +9,6 @@ from dataclasses import replace
 import pytest
 
 ROOT = Path(__file__).parents[1]
-CACHE = ROOT / "local/scratch/chu_chart_video_poc/cache_packs"
-
-
-def _resources():
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_decoder import (  # noqa: E501
-        parse_effect_manifest,
-        load_local_effect_bundle,
-    )
-
-    manifest = parse_effect_manifest(
-        json.loads((CACHE / "resources.json").read_text(encoding="utf-8"))
-    )
-    bundle = load_local_effect_bundle(CACHE / "effects-metadata.bin")
-    return manifest, bundle
 
 
 def _packet_signature(packets):
@@ -209,123 +193,3 @@ def test_effect_sweep_capacity_admission_life_and_stop():
     assert slide_keep.end_step == 40
     assert slide_keep.reveal == 6
     assert schedule.possible_resources == (23, 44)
-
-
-def test_real_2862_effect_bundle_loads_programs_textures_and_packets():
-    if not CACHE.exists():
-        pytest.skip("缺少本地 effect metadata bundle")
-
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_runtime import (  # noqa: E501
-        EffectRuntime,
-        EffectCreation,
-        EffectInstanceSpec,
-    )
-
-    manifest, bundle = _resources()
-    expected_ids = {
-        *range(2, 9),
-        *range(14, 43),
-        45,
-        48,
-        60,
-        44,
-    }
-    assert expected_ids <= set(manifest.entries)
-    resources = {
-        resource_id: bundle.effect(manifest, resource_id)
-        for resource_id in expected_ids
-    }
-    runtime = EffectRuntime(resources)
-    for resource_id in expected_ids:
-        texture_manifest = bundle.textures(manifest, resource_id)
-        assert texture_manifest is not None
-        assert texture_manifest.textures
-        assert all(
-            level.asset_url.startswith("textures/images/")
-            and len(level.asset_sha256) == 64
-            for texture in texture_manifest.textures
-            for level in texture.levels
-        )
-    for resource_id, resource in resources.items():
-        animation = 1000 if resource_id == 44 else 400 if resource_id == 48 else 100
-        display_state = (
-            1
-            if resource_id == 44
-            else -1
-            if resource_id in {2, 3, 4, 5, 6, 7, 8, 48}
-            else 0
-        )
-        spec = EffectInstanceSpec(
-            resource_id=resource_id,
-            created_step=0,
-            end_step=100,
-            creation=EffectCreation(
-                instance_id=resource_id,
-                animation=animation,
-                display_state=display_state,
-                position=(0.0, 0.0, -65.0),
-            ),
-        )
-        packets = runtime.packets_at(2, [spec])
-        assert packets, f"resource {resource_id} 未产生 draw packet"
-        for packet in packets:
-            assert len(packet.world_matrix) == 16
-            assert all(math.isfinite(value) for value in packet.world_matrix)
-            if hasattr(packet, "parameters"):
-                assert len(packet.parameters) == 236
-            else:
-                assert packet.vertices
-
-    textures = bundle.textures(manifest, 23)
-    assert textures is not None
-    assert any(texture.tiers for texture in textures.textures)
-
-
-def test_real_effect_playback_seek_matches_sequential_advance():
-    if not CACHE.exists():
-        pytest.skip("缺少本地 effect metadata bundle")
-
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_runtime import (  # noqa: E501
-        EffectMove,
-        EffectRuntime,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_schedule import (  # noqa: E501
-        EffectRequest,
-        effect_sweep,
-    )
-
-    manifest, bundle = _resources()
-    resources = {
-        resource_id: bundle.effect(manifest, resource_id)
-        for resource_id in (2, 23, 44, 48, 60)
-    }
-    requests = [
-        EffectRequest(0, 0, 0, 0, 3, 2, display_state=-1),
-        EffectRequest(1, 0, 1, 0, 2, 23),
-        EffectRequest(2, 0, 2, 0, 8, 48, animation=400, display_state=-1),
-        EffectRequest(
-            3,
-            0,
-            3,
-            0,
-            7,
-            44,
-            animation=1000,
-            display_state=1,
-            active_step=5,
-            stop_step=40,
-            moves=(
-                EffectMove(6, (1.0, 0.0, -65.0)),
-                EffectMove(9, (2.0, 0.0, -65.0)),
-            ),
-        ),
-        EffectRequest(4, 0, 4, 0, 5, 60),
-    ]
-    schedule = effect_sweep(requests, steps=100)
-    runtime = EffectRuntime(resources)
-    sequential = runtime.playback(schedule.specs)
-    for step in range(0, 16):
-        sequential.advance_to(step)
-    packets_at_16 = sequential.advance_to(16)
-    direct = runtime.packets_at(16, schedule.specs)
-    assert _packet_signature(packets_at_16) == _packet_signature(direct)

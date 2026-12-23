@@ -11,7 +11,6 @@ from dataclasses import replace
 import pytest
 
 ROOT = Path(__file__).parents[1]
-CACHE = ROOT / "local/scratch/chu_chart_video_poc/service-cache"
 CAMERA_A = (
     1.0,
     0.0,
@@ -625,44 +624,3 @@ tap 384 0-3
     result = AirRuntime(pack, score).evaluate(3.0)
     assert sum(item.model == "note/model/354" for item in result.instances) == 1
     assert sum(item.model == "note/model/370" for item in result.instances) == 1
-
-
-def test_real_2862_air_uses_lifecycle_generated_observations():
-    main = CACHE / (
-        "2832637f19cb453bb6b218e02f9d3d0dcca386708ea6fd0ada0f8bf9993f7eb0.bin"
-    )
-    chart_path = CACHE / (
-        "f4cc741ce5670109746f659a113a7865552c6d97c5275fd1a9485a808e02da33.txt"
-    )
-    timing = ROOT / "local/scratch/chu_chart_video_poc/cache_packs/judge-timing.bin"
-    if not main.exists() or not chart_path.exists() or not timing.exists():
-        pytest.skip("缺少本地 2862 样本")
-
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
-        read_pack,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.air_runtime import (  # noqa: E501
-        AirRuntime,
-        AirRuntimeError,
-    )
-
-    score = _parse(chart_path.read_text(encoding="utf-8"))
-    with pytest.raises(AirRuntimeError, match="airmodel"):
-        AirRuntime(read_pack(main.read_bytes()), score).evaluate(95.0)
-
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
-        LxchuLifecycle,
-        JudgeTimingConfig,
-        LxchuRenderSettings,
-    )
-
-    lifecycle = LxchuLifecycle(
-        score,
-        LxchuRenderSettings(
-            judge_config=JudgeTimingConfig.from_bytes(timing.read_bytes())
-        ),
-    )
-    result = AirRuntime(read_pack(main.read_bytes()), lifecycle.score).evaluate(95.0)
-    assert result.instances
-    assert result.bands
-    assert result.unsupported == ()

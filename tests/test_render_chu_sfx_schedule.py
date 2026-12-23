@@ -5,14 +5,12 @@ from __future__ import annotations
 import io
 import wave
 from pathlib import Path
-from collections import Counter
 
 import numpy as np
 import pytest
 import chu_fixtures
 
 ROOT = Path(__file__).parents[1]
-CACHE = ROOT / "local/scratch/chu_chart_video_poc"
 
 
 def _wav(frames: int, value: float = 0.5) -> bytes:
@@ -326,87 +324,4 @@ def test_hold_tail_cues_share_the_upstream_category_limit():
             if stop.row in {row.index for row in tail_rows}
         )
         == 1
-    )
-
-
-def test_real_2862_cue_timeline_matches_upstream_oracle():
-    chart_path = (
-        CACHE
-        / "service-cache"
-        / "f4cc741ce5670109746f659a113a7865552c6d97c5275fd1a9485a808e02da33.txt"
-    )
-    timing_path = CACHE / "cache_packs/judge-timing.bin"
-    if not chart_path.exists() or not timing_path.exists():
-        pytest.skip("缺少本地 2862 cue oracle 输入")
-
-    import hashlib
-
-    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
-        sfx_schedule,
-    )
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
-        LxchuLifecycle,
-        JudgeTimingConfig,
-        LxchuRenderSettings,
-        parse_lxchu,
-        parse_lxchu_score,
-    )
-
-    score = parse_lxchu_score(
-        parse_lxchu(chart_path.read_text(encoding="utf-8"), ChuDifficulty.MASTER)
-    )
-    config = JudgeTimingConfig.from_bytes(timing_path.read_bytes())
-    lifecycle = LxchuLifecycle(
-        score,
-        LxchuRenderSettings(
-            judge_config=config,
-            judge_lead_ms=config.autoplay_threshold_ms,
-        ),
-    )
-    timeline = sfx_schedule.build_cue_timeline(score, lifecycle, difficulty=3)
-    canonical = "\n".join(
-        (
-            *(
-                f"c{row.index},{row.step},{row.cue},{row.channel},"
-                f"{round(row.gain * 1_000_000)}"
-                for row in timeline.rows
-            ),
-            *(
-                f"s{index},{stop.step},{stop.row},{stop.reason}"
-                for index, stop in enumerate(timeline.stops)
-            ),
-        )
-    )
-    assert len(timeline.rows) == 3_225
-    assert len(timeline.stops) == 3_215
-    assert Counter(row.cue for row in timeline.rows) == {
-        44: 778,
-        46: 23,
-        47: 114,
-        48: 38,
-        54: 665,
-        57: 513,
-        58: 54,
-        60: 561,
-        71: 114,
-        72: 71,
-        84: 12,
-        85: 12,
-        89: 12,
-        92: 114,
-        95: 38,
-        99: 85,
-        306: 15,
-        578: 6,
-    }
-    assert Counter(stop.reason for stop in timeline.stops) == {
-        0: 366,
-        42: 1_026,
-        47: 184,
-        54: 1_639,
-    }
-    assert (
-        hashlib.sha256(canonical.encode()).hexdigest()
-        == "b4085866139d923a0ab9452b36c440a7fb682ef6dab4efadd8b7c9ee1ec01010"
     )

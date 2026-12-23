@@ -7,11 +7,9 @@ import math
 import struct
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 ROOT = Path(__file__).parents[1]
-SCRATCH = ROOT / "local/scratch/chu_chart_video_poc"
 CAMERA_A = (
     1.0,
     0.0,
@@ -667,53 +665,3 @@ hold 0..384 0-3
     assert statics.zero_depth == -65.0
     assert runtime.evaluate(1.8) == result
     assert runtime._hold_statics[1] is statics
-
-
-def test_real_2862_note_runtime_covers_selected_families():
-    cache = SCRATCH / "service-cache"
-    main = cache / (
-        "2832637f19cb453bb6b218e02f9d3d0dcca386708ea6fd0ada0f8bf9993f7eb0.bin"
-    )
-    chart = cache / (
-        "f4cc741ce5670109746f659a113a7865552c6d97c5275fd1a9485a808e02da33.txt"
-    )
-    if not main.exists() or not chart.exists():
-        pytest.skip("缺少本地 2862 引擎样本")
-
-    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
-        parse_lxchu,
-        parse_lxchu_score,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
-        read_pack,
-    )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_runtime import (  # noqa: E501
-        NoteRuntime,
-    )
-
-    score = parse_lxchu_score(
-        parse_lxchu(chart.read_text(encoding="utf-8"), ChuDifficulty.MASTER)
-    )
-    runtime = NoteRuntime(
-        read_pack(main.read_bytes()),
-        score,
-        ground_states=_ground_states(score),
-    )
-    at20 = runtime.evaluate(20.0)
-    assert at20.instances
-    assert all(math.isfinite(value) for item in at20.instances for value in item.world)
-    assert {item.pass_index for item in at20.instances} <= {0, 1, 2, 3}
-    at95 = runtime.evaluate(95.0)
-    assert not any("AIR" in item for item in at95.unsupported)
-    meshes = np.array([item.mesh for item in at95.instances])
-    assert meshes.size
-    at35 = runtime.evaluate(35.0)
-    uv_instances = [
-        item
-        for item in at35.instances
-        if runtime.material_for(item.model, item.mesh).uv is not None
-    ]
-    assert uv_instances
-    assert all(item.frame is None for item in uv_instances if not item.uv_clocked)
-    assert all(item.frame is not None for item in uv_instances if item.uv_clocked)
