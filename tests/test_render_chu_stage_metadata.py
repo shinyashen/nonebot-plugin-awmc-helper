@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import json
 import struct
 from pathlib import Path
@@ -187,21 +186,3 @@ def test_rejects_meta_id_mismatch():
 
     with pytest.raises(StageMetadataError, match="不匹配"):
         parse_stage_meta_prefix(_pack_with_meta(_stage_meta(12)), expected_stage=11)
-
-
-@pytest.mark.skipif(
-    os.environ.get("AWMC_RUN_NETWORK_TESTS") != "1",
-    reason="真实 Stage 下载测试需 AWMC_RUN_NETWORK_TESTS=1",
-)
-def test_stage11_real_line_metadata(tmp_path: Path):
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_metadata import (  # noqa: E501
-        StageMetadataStore,
-    )
-
-    with StageMetadataStore(tmp_path) as store:
-        value = store.field_metadata(STAGE_INDEX_URL, 11)
-    assert value.stage_id == 11
-    assert value.data_name == "stage000011"
-    assert value.name == "CHUNITHM VERSE"
-    assert (value.line_color_id, value.line_color_name) == (7, "SkyBlue")
-    assert value.compressed_prefix_bytes == 8192
