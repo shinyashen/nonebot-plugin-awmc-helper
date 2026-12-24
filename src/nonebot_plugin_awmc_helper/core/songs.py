@@ -732,8 +732,8 @@ class SongService:
             )
             index: dict[str, set[int]] = {}
             for sid, (native_aliases, inherited_aliases) in groups.items():
-                for alias in (*native_aliases, *inherited_aliases):
-                    index.setdefault(normalize_text(alias), set()).add(sid)
+                for alias_text in (*native_aliases, *inherited_aliases):
+                    index.setdefault(normalize_text(alias_text), set()).add(sid)
             self._jp_alias_cache = (cache_key, index)
         index = self._jp_alias_cache[1]
         # 宴 kanji 集随日服视图指纹缓存
