@@ -61,5 +61,5 @@ class MaimaiAdapter:
         return [brief_of_song(self.game, s) for s in songs]
 
     async def aliases_of(self, song_id: int) -> tuple[list[str], list[str]]:
-        aliases = await song_service.aliases_of(song_id)
-        return (list(aliases) if aliases is not None else []), []
+        groups = await song_service.alias_groups_of(song_id)
+        return groups if groups is not None else ([], [])

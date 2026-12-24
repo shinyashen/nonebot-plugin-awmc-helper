@@ -67,30 +67,46 @@ def _ids_text(song) -> str:
     return "、".join(map(str, song_service.available_ids(song)))
 
 
-async def _send_song_aliases(song_id: int, hint: str = "") -> None:
-    """发送某曲目的全部别名（柚子 + 落雪 + MuNET + 本地合并视图），ID 展示全部可用 id。
+def _alias_block(native: list[str], inherited: list[str]) -> str | None:
+    """格式化别名；只有发生跨游戏继承时才分组，保持原纯舞萌输出兼容。"""
+    if not native and not inherited:
+        return None
+    if not inherited:
+        return "\n".join(native)
+    sections: list[str] = []
+    if native:
+        sections.append("◆ 本游戏别名：\n" + "\n".join(f"- {a}" for a in native))
+    sections.append(
+        "◆ 跨游戏共用（继承自同曲挂接）：\n" + "\n".join(f"- {a}" for a in inherited)
+    )
+    return "\n".join(sections)
 
-    国服视图未命中（仅日服曲目）时回退日服视图取曲、合并库取别名，
-    ID 行追加「（日服限定）」标注。
+
+async def _send_song_aliases(song_id: int, hint: str = "") -> None:
+    """发送某曲目的全部别名，ID 展示全部可用 id。
+
+    输入可为本体 id、SD/DX 展示 id 或六位宴谱 id；统一先解析到宿主根 id。
+    国服视图未命中时回退日服视图，ID 行追加「（日服限定）」标注。
     """
-    song = await song_service.by_id(song_id)
-    aliases: list[str] | None
-    if song is not None:
-        aliases = await song_service.aliases_of(song_id)
-        jp_note = ""
-    else:
-        song = await song_service.jp_by_id(song_id)
-        if song is None:
-            await UniMessage.text(NOT_FOUND_ALIAS).finish(at_sender=True)
-        aliases = await song_service.jp_aliases_of(song_id)
-        jp_note = "（日服限定）"
-    if not aliases:
+    hit = await song_service.resolve_raw_chart(song_id)
+    if hit is None:
+        await UniMessage.text(NOT_FOUND_ALIAS).finish(at_sender=True)
+    song, _prefer, jp_only, _utage_diff = hit
+    groups = (
+        await song_service.jp_alias_groups_of(song.id)
+        if jp_only
+        else await song_service.alias_groups_of(song.id)
+    )
+    if groups is None:
+        await UniMessage.text(NOT_FOUND_ALIAS).finish(at_sender=True)
+    native, inherited = groups
+    block = _alias_block(native, inherited)
+    if block is None:
         await UniMessage.text(" 该曲目没有别名").finish(at_sender=True)
+    jp_note = "（日服限定）" if jp_only else ""
     suffix = f"\n{hint}" if hint else ""
     await UniMessage.text(
-        f" 该曲目有以下别名：\nID：{_ids_text(song)}{jp_note}\n"
-        + "\n".join(aliases)
-        + suffix
+        f" 该曲目有以下别名：\nID：{_ids_text(song)}{jp_note}\n" + block + suffix
     ).finish(at_sender=True)
 
 
@@ -142,12 +158,18 @@ async def _(bot: Bot, session: Session = UniSession(), groups: tuple = RegexGrou
         return
     assert name is not None
     keyword = name.strip()
-    songs, strip_info = await song_service.by_alias_detail(keyword)
-    jp_only = False
-    if not songs:
-        # 国服视图未命中 → 日服视图别名兜底（仅日服曲目，既定回退口径）
-        songs, strip_info = await song_service.jp_by_alias_detail(keyword)
-        jp_only = True
+    # 与查歌共用「国服/日服别名 → 国服/日服标题」链；标题也走完整归一与
+    # 汉字骨架，不再把「有什么别名」限制为只能输入已收录别名。
+    songs, strip_info = await song_service.songs_for_name(keyword, cn_title=True)
+    song_groups: list[tuple[object, tuple[list[str], list[str]] | None, bool]] = []
+    alias_groups: tuple[list[str], list[str]] | None
+    for song in songs:
+        jp_only = await song_service.by_id(song.id) is None
+        if jp_only:
+            alias_groups = await song_service.jp_alias_groups_of(song.id)
+        else:
+            alias_groups = await song_service.alias_groups_of(song.id)
+        song_groups.append((song, alias_groups, jp_only))
     hint = ""
     if strip_info:
         # 前缀/后缀剥离命中：提醒别名库已合并，无需再加谱面前后缀
@@ -157,29 +179,31 @@ async def _(bot: Bot, session: Session = UniSession(), groups: tuple = RegexGrou
             f"提示：别名库已合并同一歌曲的标准/DX/宴谱面别名，"
             f"无需添加「{matched}」{pos}，直接搜索「{stripped}」即可。"
         )
-    if len(songs) > 1:
-        if jp_only:
-            alias_map = await song_service.jp_aliases_of_many(
-                [item.id for item in songs]
-            )
-        else:
-            alias_map = await song_service.aliases_of_many([item.id for item in songs])
+    if len(song_groups) > 1:
         blocks = [
             f"ID：{_ids_text(item)}{'（日服限定）' if jp_only else ''}\n"
-            + "\n".join(alias_map.get(item.id) or [])
-            for item in songs
+            + ((_alias_block(*alias_groups) or "") if alias_groups is not None else "")
+            for item, alias_groups, jp_only in song_groups
         ]
         if hint:
             blocks[-1] += f"\n{hint}"
-        header = f"找到{len(songs)}个相同别名的曲目："
+        header = f"找到{len(song_groups)}个相同别名的曲目："
         # 多曲命中：合并转发（仅 OB11 走转发，core/forward 统一构造，与别名
         # 推送同口径）；不支持/发送失败降级普通消息
         if not await try_send_forward_session(bot, [header, *blocks], session):
             msg = header + "\n" + "\n======\n".join(blocks)
             await UniMessage.text(msg).finish(at_sender=True)
         return
-    if songs:
-        await _send_song_aliases(songs[0].id, hint)
+    if song_groups:
+        song, alias_groups, jp_only = song_groups[0]
+        block = _alias_block(*alias_groups) if alias_groups is not None else None
+        if block is None:
+            await UniMessage.text(" 该曲目没有别名").finish(at_sender=True)
+        suffix = f"\n{hint}" if hint else ""
+        await UniMessage.text(
+            f" 该曲目有以下别名：\nID：{_ids_text(song)}"
+            f"{'（日服限定）' if jp_only else ''}\n{block}{suffix}"
+        ).finish(at_sender=True)
         return
     if keyword.isdigit():
         await _send_song_aliases(int(keyword))
@@ -341,8 +365,8 @@ help_registry.declare(
         CommandSpec(
             matcher=alias_song,
             games=frozenset({GAME_MAIMAI, GAME_CHUNITHM}),
-            name="<名称|id>有什么别名",
-            brief="查询某曲全部别名（多曲命中走合并转发；按当前游戏标注）",
+            name="<别名|曲名|id>有什么别名",
+            brief="按别名、曲名或 id 查询某曲全部别名（多曲合并转发）",
         ),
         CommandSpec(
             matcher=alias_local_apply,

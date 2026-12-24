@@ -443,6 +443,45 @@ async def test_local_alias_hot_reload_normalized(songs):
 
 
 @pytest.mark.asyncio
+async def test_inherited_alias_index_and_adapter(songs):
+    """舞萌 CN 索引与游戏适配器都消费 ``music_work`` 的中二原生别名。"""
+    from nonebot_plugin_awmc_helper.core import work, store
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.games.registry import adapter_of
+
+    async with store.session() as session:
+        session.add(
+            store.SongRow(
+                id=8,
+                title="True Love Song",
+                artist="Kai/クラシック「G線上のアリア」",
+            )
+        )
+        session.add(
+            store.ChuSongRow(
+                id=2601,
+                title="True Love Song",
+                artist="Kai/クラシック「G線上のアリア」",
+            )
+        )
+        await session.commit()
+    await store.save_chu_aliases("lxns", {2601: ["中二共享"]})
+    await work.rebuild_music_work()
+
+    groups = await song_service.alias_groups_of(8)
+    assert groups is not None
+    assert "糖糖" in groups[0]
+    assert groups[1] == ["中二共享"]
+    assert [song.id for song in await song_service.by_alias("中二共享")] == [8]
+
+    adapter = adapter_of("maimai")
+    assert adapter is not None
+    native, inherited = await adapter.aliases_of(8)
+    assert "糖糖" in native
+    assert inherited == ["中二共享"]
+
+
+@pytest.mark.asyncio
 async def test_jp_title_fallback(songs, tmp_path):
     """国服标题未命中 → 日服视图标题子串匹配（Q32）。"""
     from nonebot_plugin_awmc_helper.core import store

@@ -367,11 +367,14 @@ class SongService:
         self._alias_provider = _ALIAS_PROVIDER
         self._jp_view: dict[int, Song] = {}
         self._jp_fingerprint: str | None = None
-        self._jp_alias_cache: tuple[dict, dict] | None = None
+        self._jp_alias_cache: tuple[tuple[int, int], dict[str, set[int]]] | None = None
         self._jp_kanji: set[str] = set()
         self._jp_kanji_cache_fp: str | None = None
+        self._alias_cache_epoch = 0
         # JP 视图宴谱索引（随日服视图指纹缓存）
         self._jp_utage_index: dict[int, int] = {}
+        # 别名索引重建所用的 CN 曲对象；只承载当前运行时视图，不改变 provider 缓存
+        self._alias_source_songs: list[Song] = []
 
     # -- 生命周期 ----------------------------------------------------------
 
@@ -462,12 +465,17 @@ class SongService:
         return await self.load()
 
     async def reload_alias_index(self) -> None:
-        """本地别名变更后热更新（只重读本地部分，避免重拉曲库）。
+        """别名或同曲挂接变化后重建索引，不重拉曲库。
 
-        键归一必须与全量重建（``_apply_to_cache``）及查询键一致用
-        ``normalize_text``：``.lower()`` 不做 NFKC/简繁转换，含全角/繁体/
-        和制汉字的本地别名热更后必 miss，直到下次全量重建才恢复。
+        原生别名来自曲对象上已合并的 provider 视图；``core.work`` 再批量叠加
+        本地别名、跨游戏继承与黑名单。键归一必须与全量重建和查询键一致用
+        ``normalize_text``，否则全角/繁体/和制汉字会热更 miss。
         """
+        if self._ready.is_set() and self._alias_source_songs:
+            await self._rebuild_alias_cache(self._alias_source_songs)
+            return
+        # 未加载时沿用轻量热更：不拉起整库，但让已存在的局部索引及时看到
+        # 新写的本地别名（纯舞萌启动或测试构造均依赖这一幂等行为）。
         for la in await store.get_local_aliases():
             self._alias_index.setdefault(normalize_text(la.alias), set()).add(
                 la.song_id
@@ -496,24 +504,35 @@ class SongService:
         await self._apply_to_cache(songs)
 
     async def _apply_to_cache(self, all_songs: list[Song]) -> None:
-        index: dict[str, set[int]] = {}
+        await self._rebuild_alias_cache(all_songs)
         utage_kanji: set[str] = set()
         utage_index: dict[int, int] = {}
         for song in all_songs:
-            for alias in song.aliases or []:
-                index.setdefault(normalize_text(alias), set()).add(song.id)
             for diff in song.get_difficulties(SongType.UTAGE):
                 if isinstance(diff, SongDifficultyUtage):
                     utage_index[diff.diff_id] = song.id
                     if diff.kanji:
                         utage_kanji.add(diff.kanji)
                         utage_kanji.add(normalize_text(diff.kanji))  # 简体形态
-        for la in await store.get_local_aliases():
-            index.setdefault(normalize_text(la.alias), set()).add(la.song_id)
-        self._alias_index = index
         self._utage_kanji = utage_kanji
         self._utage_index = utage_index
         self._ready.set()
+
+    async def _rebuild_alias_cache(self, songs: list[Song]) -> None:
+        """由运行时曲对象、本地别名与 ``music_work`` 重建舞萌别名索引。"""
+        from . import work
+
+        native = {song.id: list(song.aliases or []) for song in songs}
+        groups = await work.alias_groups_many(
+            "maimai", list(native), native_override=native
+        )
+        index: dict[str, set[int]] = {}
+        for song_id, (native_aliases, inherited_aliases) in groups.items():
+            for alias in (*native_aliases, *inherited_aliases):
+                index.setdefault(normalize_text(alias), set()).add(song_id)
+        self._alias_index = index
+        self._alias_source_songs = list(songs)
+        self._alias_cache_epoch += 1
 
     # -- 快照 --------------------------------------------------------------
 
@@ -648,6 +667,8 @@ class SongService:
         self._jp_kanji = set()
         self._jp_kanji_cache_fp = None
         self._jp_utage_index = {}
+        self._alias_cache_epoch = 0
+        self._alias_source_songs = []
 
     async def jp_all(self) -> list[Song]:
         """日服视图全量曲目（日服数据源 NET 记录映射用，随指纹缓存）。"""
@@ -699,13 +720,21 @@ class SongService:
         if not jp:
             return [], None
         lib = await self._merged_lib()
-        # 别名索引随合并库对象缓存（每次查询重建全量索引是 O(全库)）
-        if self._jp_alias_cache is None or self._jp_alias_cache[0] is not lib:
+        cache_key = (id(lib), self._alias_cache_epoch)
+        if self._jp_alias_cache is None or self._jp_alias_cache[0] != cache_key:
+            # 日服视图不进 CN 运行时 provider；以合并库为原生覆盖，再统一
+            # 叠加本地别名与 music_work 跨游戏继承。
+            from . import work
+
+            native = {sid: list(lib.get(sid) or []) for sid in jp}
+            groups = await work.alias_groups_many(
+                "maimai", list(native), native_override=native
+            )
             index: dict[str, set[int]] = {}
-            for sid, aliases in lib.items():
-                for a in aliases:
-                    index.setdefault(normalize_text(a), set()).add(sid)
-            self._jp_alias_cache = (lib, index)
+            for sid, (native_aliases, inherited_aliases) in groups.items():
+                for alias in (*native_aliases, *inherited_aliases):
+                    index.setdefault(normalize_text(alias), set()).add(sid)
+            self._jp_alias_cache = (cache_key, index)
         index = self._jp_alias_cache[1]
         # 宴 kanji 集随日服视图指纹缓存
         if self._jp_kanji_cache_fp != songdb.CURRENT_FINGERPRINT:
@@ -913,14 +942,38 @@ class SongService:
             out.append(jp if jp is not None and _lacks(song, jp) else song)
         return out
 
-    async def entries_for_name(
+    async def songs_for_name(
         self, name: str, *, scope: Scope = "cn", cn_title: bool = False
-    ) -> list[ChartEntry]:
-        """非数字查询键（别名/曲名）→ 谱面类型条目（查歌/查分共用的定位链）。
+    ) -> tuple[list[Song], tuple[str, str, str] | None]:
+        """非数字查询键 → 曲目与别名剥离信息，供谱面条目及别名族共用。
 
         链：``scope="cn"`` 国服别名 → 日服别名 →（``cn_title`` 时）国服标题 →
         日服标题兜底；``scope="jp"`` 只走日服视图——NET 数据源以日服
         口径出卡，混入国服曲对象会带错定数与版本。
+        """
+        songs: list[Song] = []
+        strip_info: tuple[str, str, str] | None = None
+        if scope == "cn":
+            songs, strip_info = await self.by_alias_detail(name)
+        if not songs:
+            songs, strip_info = await self.jp_by_alias_detail(name)
+        if not songs:
+            # 进入标题检索后不再保留别名前后缀命中文案，避免把恰好以 dx/宴
+            # 等字符开头的真实曲名误报成别名剥离结果。
+            strip_info = None
+            if scope == "cn" and cn_title:
+                songs = await self.by_title_fuzzy(name, include_utage=True)
+            if not songs:
+                songs = await self.jp_by_title_fuzzy(name, include_utage=True)
+        songs = await self._complete_chart_types(songs)
+        # 补齐缺失谱面组后按前缀指向性再收口一次（别名层收口先于此，缺组曲
+        # 在彼处判不出双类型）
+        return _prefix_priority_songs(songs, strip_info), strip_info
+
+    async def entries_for_name(
+        self, name: str, *, scope: Scope = "cn", cn_title: bool = False
+    ) -> list[ChartEntry]:
+        """非数字查询键（别名/曲名）→ 谱面类型条目（查歌/查分共用的定位链）。
 
         末尾按谱面前缀（dx/标准/标/宴）把条目收敛到对应类型：双谱曲不带前缀时
         保留 SD/DX 双条目交调用方列出 id 让用户指定，带前缀时直接定位该类型
@@ -935,20 +988,9 @@ class SongService:
         曲名未收录为别名时仍可列出宴条目 id——别名流是宴谱的专用入口之一，
         与查歌族搜索域排宴（DEVELOPMENT_PLAN §4.2）的分界在此。
         """
-        songs: list[Song] = []
-        strip_info: tuple[str, str, str] | None = None
-        if scope == "cn":
-            songs, strip_info = await self.by_alias_detail(name)
-        if not songs:
-            songs, strip_info = await self.jp_by_alias_detail(name)
-        if not songs and cn_title and scope == "cn":
-            songs = await self.by_title_fuzzy(name, include_utage=True)
-        if not songs:
-            songs = await self.jp_by_title_fuzzy(name, include_utage=True)
-        songs = await self._complete_chart_types(songs)
-        # 补齐缺失谱面组后按前缀指向性再收口一次（别名层收口先于此，缺组曲
-        # 在彼处判不出双类型）
-        songs = _prefix_priority_songs(songs, strip_info)
+        songs, strip_info = await self.songs_for_name(
+            name, scope=scope, cn_title=cn_title
+        )
         entries = chart_entries_many(songs)
         if not strip_info:
             return entries
@@ -1075,72 +1117,101 @@ class SongService:
             song.id
         ]  # 无任何谱面的异常数据兜底，避免展示空 ID
 
-    async def aliases_of(self, song_id: int) -> list[str] | None:
-        """某曲目的全部别名（柚子 + 本地）；曲目不存在返回 None。
+    async def _alias_groups_for_songs(
+        self,
+        songs: dict[int, Song],
+        *,
+        native_override: dict[int, list[str]],
+    ) -> dict[int, tuple[list[str], list[str]]]:
+        """按 ``work`` 口径批量分组，并去掉与各游戏曲名归一相同的别名。"""
+        from . import work
 
-        标题本身不计入别名——剥前后缀后与歌名相同的形态同样与歌名重复
-        （如「标准39」剥出的「39」），按归一化比对去除（大小写/全角/简繁）。
-        """
-        return (await self.aliases_of_many([song_id])).get(song_id)
+        raw = await work.alias_groups_many(
+            "maimai", list(songs), native_override=native_override
+        )
+        result: dict[int, tuple[list[str], list[str]]] = {}
+        for song_id, song in songs.items():
+            native, inherited = raw[song_id]
+            title_key = normalize_text(song.title)
+            result[song_id] = (
+                [a for a in native if normalize_text(a) != title_key],
+                [a for a in inherited if normalize_text(a) != title_key],
+            )
+        return result
+
+    async def alias_groups_of_many(
+        self, song_ids: list[int]
+    ) -> dict[int, tuple[list[str], list[str]] | None]:
+        """CN 视图多曲别名，返回 ``(native, inherited)``；不存在为 None。"""
+        songs: dict[int, Song] = {}
+        for raw_id in song_ids:
+            song = await self.by_id(root_song_id(raw_id))
+            if song is not None:
+                songs[song.id] = song
+        groups = await self._alias_groups_for_songs(
+            songs,
+            native_override={
+                song_id: list(song.aliases or []) for song_id, song in songs.items()
+            },
+        )
+        return {raw_id: groups.get(root_song_id(raw_id)) for raw_id in song_ids}
+
+    async def alias_groups_of(self, song_id: int) -> tuple[list[str], list[str]] | None:
+        return (await self.alias_groups_of_many([song_id]))[song_id]
 
     async def aliases_of_many(self, song_ids: list[int]) -> dict[int, list[str] | None]:
-        """多曲别名批量查询：本地别名表整表读一次（原先每曲全表读，N 曲 N 次）。"""
-        base_by_song: dict[int, list[str]] = {}
-        titles: dict[int, str] = {}
-        for song_id in song_ids:
-            song = await self.by_id(song_id)
-            if song is None:
-                continue
-            base_by_song[song_id] = list(song.aliases or [])
-            titles[song_id] = song.title
-        return await self._merge_aliases(base_by_song, song_ids, titles=titles)
+        """多曲全部别名（原生在前、跨游戏继承在后）；不存在返回 None。"""
+        groups = await self.alias_groups_of_many(song_ids)
+        return {
+            song_id: (
+                group[0] + group[1]
+                if (group := groups.get(song_id)) is not None
+                else None
+            )
+            for song_id in song_ids
+        }
 
-    async def jp_aliases_of(self, song_id: int) -> list[str] | None:
-        """日服视图某曲目的全部别名；曲目不在日服视图返回 None。"""
-        return (await self.jp_aliases_of_many([song_id])).get(song_id)
+    async def aliases_of(self, song_id: int) -> list[str] | None:
+        """某曲目的全部别名；标题同形项已在分组出口过滤。"""
+        return (await self.aliases_of_many([song_id])).get(song_id)
+
+    async def jp_alias_groups_of_many(
+        self, song_ids: list[int]
+    ) -> dict[int, tuple[list[str], list[str]] | None]:
+        """JP 视图多曲别名，返回 ``(native, inherited)``；不存在为 None。"""
+        lib = await self._merged_lib()
+        jp = await self._jp_songs_map()
+        songs = {
+            root: jp[root]
+            for raw_id in song_ids
+            if (root := root_song_id(raw_id)) in jp
+        }
+        groups = await self._alias_groups_for_songs(
+            songs,
+            native_override={sid: list(lib.get(sid) or []) for sid in songs},
+        )
+        return {raw_id: groups.get(root_song_id(raw_id)) for raw_id in song_ids}
+
+    async def jp_alias_groups_of(
+        self, song_id: int
+    ) -> tuple[list[str], list[str]] | None:
+        return (await self.jp_alias_groups_of_many([song_id]))[song_id]
 
     async def jp_aliases_of_many(
         self, song_ids: list[int]
     ) -> dict[int, list[str] | None]:
-        """日服视图多曲别名批量查询（合并库 + 本地，标题去重口径与 CN 侧一致）。
+        groups = await self.jp_alias_groups_of_many(song_ids)
+        return {
+            song_id: (
+                group[0] + group[1]
+                if (group := groups.get(song_id)) is not None
+                else None
+            )
+            for song_id in song_ids
+        }
 
-        JP 视图曲对象 ``aliases`` 恒为空（规范表物化不挂别名），别名从合并库
-        （含仅日服曲目条目）与本地别名表读取。
-        """
-        lib = await self._merged_lib()
-        jp = await self._jp_songs_map()
-        base_by_song = {sid: list(lib.get(sid) or []) for sid in song_ids if sid in jp}
-        titles = {sid: song.title for sid, song in jp.items() if sid in base_by_song}
-        return await self._merge_aliases(base_by_song, song_ids, titles=titles)
-
-    async def _merge_aliases(
-        self,
-        base_by_song: dict[int, list[str]],
-        song_ids: list[int],
-        *,
-        titles: dict[int, str],
-    ) -> dict[int, list[str] | None]:
-        """别名合并公共底座：基础别名 ∪ 本地别名 → 剥与歌名归一相同的形态。
-
-        基础来源两视图不同（CN 曲对象 ``aliases`` / JP 合并库），本地叠加与
-        标题去重口径在此单源；不在 ``base_by_song`` 的 id = 该视图无此曲，
-        统一返回 None。
-        """
-        local_by_song: dict[int, list[str]] = {}
-        for la in await store.get_local_aliases():
-            local_by_song.setdefault(la.song_id, []).append(la.alias)
-        result: dict[int, list[str] | None] = {}
-        for song_id in song_ids:
-            aliases = base_by_song.get(song_id)
-            if aliases is None:
-                result[song_id] = None
-                continue
-            for alias in local_by_song.get(song_id, []):
-                if alias not in aliases:
-                    aliases.append(alias)
-            title_key = normalize_text(titles[song_id])
-            result[song_id] = [a for a in aliases if normalize_text(a) != title_key]
-        return result
+    async def jp_aliases_of(self, song_id: int) -> list[str] | None:
+        return (await self.jp_aliases_of_many([song_id])).get(song_id)
 
 
 song_service = SongService()

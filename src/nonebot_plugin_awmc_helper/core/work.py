@@ -138,12 +138,16 @@ async def rebuild_music_work() -> dict:
         )
         canonicals[work_id] = titles.get((chosen.game, chosen.song_id), ("", ""))
     orphan_works = await store.rebuild_work_tables(auto_members, canonicals)
-    return {
+    result = {
         "auto_pairs": auto_pairs,
         "manual_kept": len(manual),
         "works": len(canonicals),
         "orphan_works": orphan_works,
     }
+    # 挂接变化会改变两端继承别名。这里直接刷新已加载索引；未加载侧由
+    # reload_alias_indexes 保持不拉起，等下次自然加载时再读取新挂接。
+    await reload_alias_indexes()
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -151,23 +155,45 @@ async def rebuild_music_work() -> dict:
 # ---------------------------------------------------------------------------
 
 
-async def _native_aliases(game: str, song_id: int) -> list[str]:
-    """游戏原生别名（远端快照合并 + 本地别名）。"""
+async def _native_aliases_many(
+    game: str,
+    song_ids: set[int],
+    *,
+    override: "dict[int, list[str]] | None" = None,
+) -> dict[int, list[str]]:
+    """批量读取游戏原生别名，并按需叠加调用方已持有的合并视图。
+
+    ``override`` 供曲库服务传入运行时曲对象上的别名，避免 provider 刚从远端
+    合并、尚未写库的短暂窗口漏别名；本地别名仍从库内追加。
+    """
+    if not song_ids:
+        return {}
     if game == GAME_CHUNITHM:
-        base = (await store.load_chu_aliases(["lxns"])).get(song_id, [])
+        base = await store.load_chu_aliases(["lxns"]) if override is None else {}
     else:
         from .provider import ALIAS_SOURCES
 
-        base = (await store.load_song_aliases(list(ALIAS_SOURCES))).get(song_id, [])
-    result = list(base)
+        base = (
+            await store.load_song_aliases(list(ALIAS_SOURCES))
+            if override is None
+            else {}
+        )
+    source = override if override is not None else base
+    result = {song_id: list(source.get(song_id, [])) for song_id in song_ids}
     for la in await store.get_local_aliases(game):
-        if la.song_id == song_id and la.alias not in result:
-            result.append(la.alias)
+        aliases = result.get(la.song_id)
+        if aliases is not None and la.alias not in aliases:
+            aliases.append(la.alias)
     return result
 
 
-async def aliases_of(game: str, song_id: int) -> tuple[list[str], list[str]]:
-    """读时继承融合：返回 ``(native, inherited)`` 两组别名。
+async def alias_groups_many(
+    game: str,
+    song_ids: "list[int] | set[int]",
+    *,
+    native_override: "dict[int, list[str]] | None" = None,
+) -> dict[int, tuple[list[str], list[str]]]:
+    """批量返回 ``(native, inherited)``，供曲库索引与展示共用同一口径。
 
     继承规则（D7）：同 ``music_work`` 其他游戏成员的别名经 ``strip_chart_prefix``
     剥一层谱面类型前后缀（舞萌宴汉字动态集，剥自**对方曲**的谱面形态）→
@@ -175,27 +201,56 @@ async def aliases_of(game: str, song_id: int) -> tuple[list[str], list[str]]:
     同形（如「标准39」剥后与曲名相同）交由展示层过滤，此处不裁（原生组
     同口径）。
     """
-    native = await _native_aliases(game, song_id)
-    peers = await store.work_peers_of(game, song_id)
-    if not peers:
-        return native, []
-    excludes = (await store.load_alias_excludes(game)).get(song_id, set())
+    wanted = set(song_ids)
+    if not wanted:
+        return {}
+    native_by_game = {
+        game: await _native_aliases_many(game, wanted, override=native_override)
+    }
+    members = await store.load_music_work_members()
+    by_work: dict[int, list[store.MusicWorkMember]] = {}
+    for member in members:
+        by_work.setdefault(member.work_id, []).append(member)
+
+    peers_by_song: dict[int, list[store.MusicWorkMember]] = {}
+    peer_ids_by_game: dict[str, set[int]] = {}
+    for member in members:
+        if member.game != game or member.song_id not in wanted:
+            continue
+        peers = [peer for peer in by_work[member.work_id] if peer.game != game]
+        peers_by_song[member.song_id] = peers
+        for peer in peers:
+            peer_ids_by_game.setdefault(peer.game, set()).add(peer.song_id)
+    for peer_game, peer_ids in peer_ids_by_game.items():
+        native_by_game[peer_game] = await _native_aliases_many(peer_game, peer_ids)
+
     utage_kanji = await store.get_utage_kanji()
-    seen = {normalize_text(a) for a in native}
-    seen.discard("")
-    inherited: list[str] = []
-    for peer in peers:
-        peer_aliases = await _native_aliases(peer.game, peer.song_id)
-        extra = utage_kanji.get(peer.song_id, set())
-        for alias in peer_aliases:
-            stripped = strip_chart_prefix(alias, extra_prefixes=extra)
-            text = stripped[0] if stripped else alias
-            norm = normalize_text(text)
-            if not norm or norm in seen or norm in excludes:
-                continue
-            seen.add(norm)
-            inherited.append(text)
-    return native, inherited
+    excludes_by_song = await store.load_alias_excludes(game)
+    result: dict[int, tuple[list[str], list[str]]] = {}
+    for song_id in wanted:
+        native = list(native_by_game.get(game, {}).get(song_id, []))
+        seen = {normalize_text(a) for a in native}
+        seen.discard("")
+        inherited: list[str] = []
+        excluded = excludes_by_song.get(song_id, set())
+        for peer in peers_by_song.get(song_id, []):
+            peer_aliases = native_by_game.get(peer.game, {}).get(peer.song_id, [])
+            extra = utage_kanji.get(peer.song_id, set())
+            for alias in peer_aliases:
+                stripped = strip_chart_prefix(alias, extra_prefixes=extra)
+                text = stripped[0] if stripped else alias
+                norm = normalize_text(text)
+                if not norm or norm in seen or norm in excluded:
+                    continue
+                seen.add(norm)
+                inherited.append(text)
+        result[song_id] = (native, inherited)
+    return result
+
+
+async def aliases_of(game: str, song_id: int) -> tuple[list[str], list[str]]:
+    """读时继承单曲出口；批量计算口径见 :func:`alias_groups_many`。"""
+    return (await alias_groups_many(game, [song_id]))[song_id]
 
 
 async def excluded_norms(game: str, song_id: int) -> set[str]:
@@ -209,8 +264,8 @@ async def reload_alias_indexes() -> None:
     ``store.add_local_alias`` 对已挂接同曲默认给对方游戏一并写行，而两个
     曲库服务各持一份内存索引：只重建当前游戏会让对方侧（原生组与继承组）
     滞后到下次全量重建——「添加本地别名」两个分支统一调本函数。对方曲库
-    未加载时不触发加载（中二侧按就绪态跳过；舞萌侧为幂等追加，曲库加载
-    时本就全量重建索引）。
+    未加载时不触发加载：舞萌侧只幂等追加本地别名，中二侧按就绪态跳过；
+    已加载侧则按最新挂接与别名快照全量重建索引。
     """
     from .songs import song_service
     from .chunithm_songs import chu_song_service
