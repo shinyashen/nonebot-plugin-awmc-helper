@@ -79,7 +79,10 @@ def _we_label(chart: ChuChartData) -> str:
 
 
 async def _select_normal_chart(
-    name: str, difficulty: ChuDifficulty
+    name: str,
+    difficulty: ChuDifficulty,
+    *,
+    require_static: bool = True,
 ) -> tuple[ChuSongData, ChuChartData]:
     rows = await chu_song_service.preview_candidates(name)
     if not rows:
@@ -91,18 +94,22 @@ async def _select_normal_chart(
     chart = select_static_chart(row, difficulty)
     if chart is None:
         raise ChuStaticNotice(f"该曲目没有 {label} 难度。")
-    if not chart.chart_link:
+    if require_static and not chart.chart_link:
         raise ChuStaticNotice(_NO_STATIC_IMAGE)
     return row, chart
 
 
-async def _select_we_chart(name: str) -> tuple[ChuSongData, ChuChartData]:
+async def _select_we_chart(
+    name: str,
+    *,
+    require_static: bool = True,
+) -> tuple[ChuSongData, ChuChartData]:
     # 直接给 WE 条目 id 时优先解析：WE-only 行（不在普通搜索域）也能定位。
     if name.isdigit():
         hit = await chu_song_service.find_we_chart(int(name))
         if hit is not None:
             row, chart, _jp = hit
-            if not chart.chart_link:
+            if require_static and not chart.chart_link:
                 raise ChuStaticNotice(_NO_STATIC_IMAGE)
             return row, chart
 
@@ -114,7 +121,7 @@ async def _select_we_chart(name: str) -> tuple[ChuSongData, ChuChartData]:
         raise ChuStaticNotice("该曲目没有 WORLD'S END 谱。")
     if len(matches) == 1:
         row, chart, _jp = matches[0]
-        if not chart.chart_link:
+        if require_static and not chart.chart_link:
             raise ChuStaticNotice(_NO_STATIC_IMAGE)
         return row, chart
 

@@ -9,9 +9,11 @@ keywords = ["nonebot", "maimai", "maimaidx", "舞萌DX", "maimai-py"]
 dependencies = [
   "aiosqlite>=0.19.0",                        # 统一 SQLite 异步驱动
   "beautifulsoup4>=4.12.0",                   # gamerch wiki 页面解析
+  "brotli>=1.1.0",                            # 落雪引擎资源 br 解压
   "httpx>=0.27.0,<1.0.0",
   "lark>=1.3.1",
-  "maimai-py>=1.6.1",                         # 数据层唯一基础：跟随 PyPI 最新版，不锁上界（下限随升级推进，只写旧下限 pip 视作已满足不会动）
+  "maimai-py>=1.7.0",                         # 数据层唯一基础：跟随 PyPI 最新版，不锁上界（下限随升级推进，只写旧下限 pip 视作已满足不会动）
+  "moderngl>=5.12.0,<6.0.0",                  # CPU llvmpipe + GLSL ES 300 谱面渲染
   "nonebot-plugin-alconna>=0.60.0,<1.0.0",    # 跨平台命令解析拓展
   "nonebot-plugin-apscheduler>=0.5.0,<1.0.0", # 定时任务
   "nonebot-plugin-filehost>=1.1.1,<2.0.0",   # 跨容器大媒体临时 HTTP 托管
@@ -55,8 +57,6 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 nonebug = { git = "https://github.com/nonebot/nonebug" }
-# 未发版窗口临时跟随上游 develop；lock 钉具体 commit，PyPI 发布后删除。
-maimai-py = { git = "https://github.com/TrueRou/maimai.py.git", branch = "develop" }
 # PyPI 1.1.1 的 Pydantic v2 scope 校验器与当前版本不兼容；
 # 上游修复 e8d5bd823a 尚未发版，发布后删除此项并恢复 PyPI 来源。
 nonebot-plugin-filehost = { git = "https://github.com/nonebot/plugin-filehost.git", rev = "e8d5bd823a4b82acad34497e5e60012599d26ba3" }
