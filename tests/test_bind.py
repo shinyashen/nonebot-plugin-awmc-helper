@@ -803,6 +803,26 @@ async def test_lxns_bind_syncs_chunithm_profile(app: App, db, monkeypatch):
         is not None
     )  # best-effort 同步已建档，仅好友码未落
 
+    # 3) 授权响应缺 refresh_token：明确拒绝，不落半截 OAuth 凭据链
+    async def fake_fetch_no_refresh(_code: str):
+        return lxns_ext.LxnsToken(
+            access_token="only-access",
+            refresh_token=None,
+            friend_code=2223334445556,
+        )
+
+    monkeypatch.setattr(lxns_ext, "fetch_token", fake_fetch_no_refresh)
+    await _assert_reply(
+        app,
+        bind.lx_code,
+        "落雪授权码 VWXY-ZABC-DEFG",
+        "落雪授权未返回完整 OAuth 令牌（缺少 access/refresh token），"
+        "请重新发送「绑定落雪」",
+        user_id=33445566,
+    )
+    # 缺 refresh_token 时在落库前拒绝，不创建半截绑定行
+    assert await binding_service.get("OneBot V11", "33445566") is None
+
 
 @pytest.mark.asyncio
 async def test_chu_provider_theme_and_mybind_isolated(app: App, db):

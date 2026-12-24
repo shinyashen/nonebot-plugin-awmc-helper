@@ -355,12 +355,18 @@ async def _complete_lxns(
         token = await lxns_ext.fetch_token(code)
     except Exception as e:
         await UniMessage.text(f" 落雪授权失败：{e}").finish(at_sender=True)
+    refresh_token = token.refresh_token
+    if not token.access_token or not refresh_token:
+        await UniMessage.text(
+            " 落雪授权未返回完整 OAuth 令牌（缺少 access/refresh token），"
+            "请重新发送「绑定落雪」"
+        ).finish(at_sender=True)
     binding = await binding_service.ensure(platform, user_id)
     await binding_service.bind_lxns(
         binding,
         token=token.access_token,
         friend_code=token.friend_code,
-        refresh_token=token.refresh_token,
+        refresh_token=refresh_token,
     )
     pending_bindings.discard(platform, user_id)
     if sync_chu:
