@@ -31,11 +31,28 @@ async def songs(db):
     song_service._ready.clear()
 
 
+@pytest.fixture
+async def df_oauth(monkeypatch):
+    """水鱼 OAuth 配置桩（b50 换票走 provider 内的 OAuth 分支）。"""
+    from nonebot_plugin_awmc_helper.config import plugin_config
+    from nonebot_plugin_awmc_helper.core.client import client as maimai_client
+    from nonebot_plugin_awmc_helper.core.client import divingfish_provider
+
+    monkeypatch.setattr(plugin_config, "awmc_divingfish_oauth_client_id", "cid")
+    monkeypatch.setattr(plugin_config, "awmc_divingfish_oauth_client_secret", "sec")
+    monkeypatch.setattr(divingfish_provider, "client_id", "cid", raising=False)
+    monkeypatch.setattr(divingfish_provider, "client_secret", "sec", raising=False)
+    await maimai_client._cache.clear(namespace="divingfish_oauth")
+    yield
+    await maimai_client._cache.clear(namespace="divingfish_oauth")
+
+
 @pytest.mark.asyncio
-async def test_get_b50_divingfish(db, songs):
+async def test_get_b50_divingfish(db, songs, df_oauth):
     """水鱼 B50：respx mock query/player，经真实 maimai-py 客户端。"""
     from nonebot_plugin_awmc_helper.core.score import score_service
     from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.ext.divingfish import RECORDS_URL
 
     binding = await binding_service.ensure("qq", "10001")
     score = {
@@ -57,8 +74,15 @@ async def test_get_b50_divingfish(db, songs):
         "additional_rating": 1,
         "charts": {"sd": [], "dx": [score]},
     }
+    from mocks import seed_divingfish_oauth
+
+    await seed_divingfish_oauth(binding, "tester")
     with respx.mock(assert_all_called=False) as m:
         m.post(f"{BASE_DF}/query/player").respond(json=player_payload)
+        m.post("https://auth.diving-fish.com/oauth/token").respond(
+            json={"access_token": "at", "expires_in": 300}
+        )
+        m.get(RECORDS_URL).respond(json={"records": [score]})
         player = await score_service.get_player(binding)
         bests = await score_service.get_b50(binding)
 
@@ -275,10 +299,13 @@ async def test_score_service_filters_invalid_full_scores(db, songs, monkeypatch)
 @pytest.mark.asyncio
 async def test_error_mapping_privacy(db, songs):
     """水鱼 403（非协议类）→ 水鱼专属隐私指引（按绑定数据源给站点文案）。"""
+    from mocks import seed_divingfish_oauth
+
     from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("qq", "10001")
+    await seed_divingfish_oauth(binding, "tester")
     with respx.mock(assert_all_called=False) as m:
         m.post(f"{BASE_DF}/query/player").respond(
             status_code=403, json={"message": "未授权"}
@@ -303,7 +330,7 @@ async def test_lxns_missing_credentials_rejected_without_waterfish_fallback(db, 
 
     with pytest.raises(
         UserScoreError,
-        match="当前数据源为落雪，但落雪凭据为空",
+        match="落雪查分器仅支持 OAuth 绑定",
     ):
         await score_service.get_minfo(song, binding)
 
@@ -321,7 +348,9 @@ async def test_b50_lxns_not_authorized_does_not_fallback_to_divingfish(
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("OneBot V11", "30001")
-    await binding_service.bind_lxns(binding, token="jwt-token", friend_code=123)
+    await binding_service.bind_lxns(
+        binding, token="jwt-token", refresh_token="rt", friend_code=123
+    )
     providers = []
 
     async def not_authorized(identifier, provider=None):
@@ -335,33 +364,27 @@ async def test_b50_lxns_not_authorized_does_not_fallback_to_divingfish(
 
 
 @pytest.mark.asyncio
-async def test_b50_divingfish_keeps_public_fallback(db, songs, monkeypatch):
-    """水鱼 OAuth 未授权时仍只回退同站公开查询，不改变既有水鱼行为。"""
-    from maimai_py import PlayerBests
+async def test_b50_divingfish_has_no_public_fallback(db, songs, monkeypatch):
+    """水鱼 OAuth 未授权时不再回退公开查询，避免绕过 OAuth-only 约束。"""
+    from mocks import seed_divingfish_oauth
     from maimai_py.exceptions import PlayerNotAuthorizedError
 
     from nonebot_plugin_awmc_helper.core import sources
-    from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("qq", "10001")
-    binding.divingfish_oauth = True
-    binding.divingfish_ref = "ref:subject"
+    await seed_divingfish_oauth(binding, "tester")
     providers = []
 
     async def oauth_denied(identifier, provider=None):
         providers.append(provider)
-        if provider is sources.divingfish_provider:
-            raise PlayerNotAuthorizedError("consent required")
-        return PlayerBests(0, 0, 0, [], [])
+        raise PlayerNotAuthorizedError("consent required")
 
     monkeypatch.setattr(sources.client, "bests", oauth_denied)
-    bests = await score_service.get_b50(binding)
-    assert providers == [
-        sources.divingfish_provider,
-        sources.divingfish_public_provider,
-    ]
-    assert bests.rating == 0
+    with pytest.raises(UserScoreError, match="未授权本 bot"):
+        await score_service.get_b50(binding)
+    assert providers == [sources.divingfish_provider]
 
 
 @pytest.mark.asyncio
@@ -374,7 +397,6 @@ async def test_lxns_token_auto_refresh(db, songs, monkeypatch):
     import httpx
     import respx
 
-    from nonebot_plugin_awmc_helper.core import store
     from nonebot_plugin_awmc_helper.config import plugin_config
     from nonebot_plugin_awmc_helper.core.score import score_service
     from nonebot_plugin_awmc_helper.core.binding import binding_service
@@ -385,12 +407,11 @@ async def test_lxns_token_auto_refresh(db, songs, monkeypatch):
 
     binding = await binding_service.ensure("OneBot V11", "30003")
     await binding_service.bind_lxns(
-        binding, token="old-token", friend_code=979740832727161
+        binding,
+        token="old-token",
+        refresh_token="rt-old",
+        friend_code=979740832727161,
     )
-    binding.lxns_refresh_token = (
-        "rt-old"  # 直绑路径无 refresh_token，OAuth 迁移绑定才有
-    )
-    await store.save_binding(binding)
 
     score_payload = {
         "id": 10199,
@@ -451,11 +472,9 @@ async def test_lxns_refresh_failure_falls_through(db, songs, monkeypatch):
     monkeypatch.setattr(plugin_config, "awmc_lxns_redirect_uri", "http://localhost/cb")
 
     binding = await binding_service.ensure("OneBot V11", "30003")
-    await binding_service.bind_lxns(binding, token="old-token", friend_code=123456)
-    binding.lxns_refresh_token = "rt-dead"
-    from nonebot_plugin_awmc_helper.core import store
-
-    await store.save_binding(binding)
+    await binding_service.bind_lxns(
+        binding, token="old-token", refresh_token="rt-dead", friend_code=123456
+    )
 
     scores_url = "https://maimai.lxns.net/api/v0/user/maimai/player/scores"
     with respx.mock(assert_all_called=False) as m:
@@ -475,7 +494,6 @@ async def test_lxns_refresh_dead_oauth_error_body(db, songs, monkeypatch):
 
     查询路径对 dead 给「重新绑定落雪」文案而非「没有找到玩家」——rt 30 天
     过期死局的准确定位（Q43 ②；2026-09-28 服务器实测回归）。"""
-    from nonebot_plugin_awmc_helper.core import store
     from nonebot_plugin_awmc_helper.config import plugin_config
     from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
     from nonebot_plugin_awmc_helper.core.binding import binding_service
@@ -485,9 +503,9 @@ async def test_lxns_refresh_dead_oauth_error_body(db, songs, monkeypatch):
     monkeypatch.setattr(plugin_config, "awmc_lxns_redirect_uri", "http://localhost/cb")
 
     binding = await binding_service.ensure("OneBot V11", "30008")
-    await binding_service.bind_lxns(binding, token="expired-token", friend_code=123)
-    binding.lxns_refresh_token = "rt-dead"
-    await store.save_binding(binding)
+    await binding_service.bind_lxns(
+        binding, token="expired-token", refresh_token="rt-dead", friend_code=123
+    )
 
     scores_url = "https://maimai.lxns.net/api/v0/user/maimai/player/scores"
     with respx.mock(assert_all_called=False) as m:
@@ -517,7 +535,9 @@ async def test_run_retry_ladder_after_refresh(db, songs, monkeypatch):
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("OneBot V11", "30009")
-    await binding_service.bind_lxns(binding, token="token", friend_code=123)
+    await binding_service.bind_lxns(
+        binding, token="token", refresh_token="rt", friend_code=123
+    )
 
     sleeps: list[float] = []
 

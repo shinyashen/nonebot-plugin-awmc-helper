@@ -29,7 +29,6 @@ from ...core.combo import (
 )
 from ...core.score import UserScoreError, score_service
 from ...core.songs import song_service
-from ...core.store import UserBinding
 from ...core.utils import parse_page, slow_notice, handle_errors, run_with_progress
 from ...core.plates import (
     norm_plate,
@@ -40,7 +39,6 @@ from ...core.plates import (
     plate_is_jp_leading,
 )
 from ...core.binding import (
-    SessionQueryBinding,
     at_tolerant,
     query_binding,
     strip_at_segments,
@@ -187,7 +185,6 @@ def _parse_chu_cond(cond_text: str):
 async def _(
     bot: Bot,
     event: Event | None = None,
-    binding: UserBinding = SessionQueryBinding(),
     groups: tuple = RegexGroup(),
     session: Session = UniSession(),
 ):
@@ -288,6 +285,7 @@ async def _(
             # 不进口径提示文案）。国服查「未」仅完成表降级为预览放行
             # （sheet 侧强制日服视图、不计达成），进度总览维持拒绝。丸/回
             # 已随国服 2027 实装，走正常国服查询。
+            binding = await query_binding(session, event)
             jp = score_service.view_of(binding.service) == "jp"
             preview = not jp and suffix == "完成表" and plate_is_jp_leading(version)
             if not plate_in_roster(version, jp=jp) and not preview:
@@ -328,6 +326,7 @@ async def _(
             f" {'、'.join(c.label for c in bad)} 不适用于{suffix}"
         ).finish(at_sender=True)
 
+    binding = await query_binding(session, event)
     if suffix == "进度":
         await combo_progress_card(binding, parsed, cond_text, category, page)
         return

@@ -5,7 +5,7 @@ from typing import ClassVar
 from pathlib import Path
 
 import pytest
-from mocks import requires_assets
+from mocks import requires_assets, seed_divingfish_oauth
 from nonebug import App
 from maimai_py import SongType
 
@@ -137,6 +137,10 @@ async def test_ds_table_command(app: App, songs):
     from nonebot_plugin_awmc_helper.plugins import tables
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import table_template
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
 
     # 与 handler 相同的调用路径 → 相同数据 → 相同渲染（NB 版式网格）；
     # 先清掉真实目录可能残留的预渲染底图，固定走实时生成分支（xdist 下
@@ -325,7 +329,7 @@ async def test_score_table_at_target(app: App, db, songs, monkeypatch):
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     target = await binding_service.ensure("OneBot V11", "99999999")
-    await binding_service.bind_divingfish_username(target, "fishuser")
+    await seed_divingfish_oauth(target, "fishuser")
 
     captured = {}
 
@@ -486,7 +490,7 @@ async def test_plate_cn_circle_roster_accepted(app: App, db, monkeypatch):
 
     # 显式钉水鱼绑定：口径限制按绑定数据源收口（默认残留行不可依赖）
     binding = await binding_service.ensure("OneBot V11", "12345678")
-    await binding_service.bind_divingfish_username(binding, "tester")
+    await seed_divingfish_oauth(binding, "tester")
 
     async def fake_get_plates(b, plate, notify_slow=None):
         assert plate == "丸将"
@@ -640,7 +644,7 @@ async def test_plate_completion_sheet_scope_split(app: App, db, songs, monkeypat
 
     calls.clear()
     cn_binding = await binding_service.ensure("OneBot V11", "12345679")
-    await binding_service.bind_divingfish_username(cn_binding, "tester")
+    await seed_divingfish_oauth(cn_binding, "tester")
     await binding_service.set_theme(cn_binding, THEME_CIRCLE)
     with pytest.raises(_Sentinel):
         await sheet.plate_completion_sheet(None, None, cn_binding, "超", "将", 1)
@@ -664,7 +668,7 @@ async def test_plate_cn_preview_routing(app: App, db, monkeypatch):
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     binding = await binding_service.ensure("OneBot V11", "12345678")
-    await binding_service.bind_divingfish_username(binding, "tester")
+    await seed_divingfish_oauth(binding, "tester")
 
     captured = {}
 
@@ -779,7 +783,7 @@ async def test_plate_completion_cn_preview_sheet(app: App, db, songs, monkeypatc
     await seed_service(song_service, [*sample_songs(), magical])
 
     cn = await binding_service.ensure("OneBot V11", "12345678")
-    await binding_service.bind_divingfish_username(cn, "tester")
+    await seed_divingfish_oauth(cn, "tester")
 
     async def _call(*args, **kw):
         with pytest.raises(FinishedException):
@@ -841,7 +845,7 @@ async def test_score_list_at_trailing_space(app: App, db, songs, monkeypatch):
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     target = await binding_service.ensure("OneBot V11", "99999999")
-    await binding_service.bind_divingfish_username(target, "fishuser")
+    await seed_divingfish_oauth(target, "fishuser")
 
     captured = {}
 
@@ -961,7 +965,7 @@ async def test_combo_progress_renders(app: App, db, songs, monkeypatch):
     from nonebot_plugin_awmc_helper.core.render.score import DrawScore
 
     binding = await binding_service.ensure("OneBot V11", "12345678")
-    await binding_service.bind_divingfish_username(binding, "tester")
+    await seed_divingfish_oauth(binding, "tester")
 
     scores = _fake_scores()
     completed = [scores[0]]  # 199 SD 紫（东方曲、≥80%）
@@ -1059,7 +1063,7 @@ async def test_combo_score_table_cond(app: App, db, songs, monkeypatch):
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
     binding = await binding_service.ensure("OneBot V11", "12345678")
-    await binding_service.bind_divingfish_username(binding, "tester")
+    await seed_divingfish_oauth(binding, "tester")
 
     async def fake_scores_all(b, notify_slow=None):
         return SimpleNamespace(scores=[])
@@ -1149,7 +1153,8 @@ async def test_combo_score_table_single_level_not_emptied(
     from nonebot_plugin_awmc_helper.plugins.tables import sheet as sheet_mod
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
-    await binding_service.ensure("OneBot V11", "12345678")
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
     # 全库替换为 220 张 13+（定数 13.7）：>200 触发旧收缩、<400 不触发 MASTER 收缩
     await song_service.inject(make_bulk_level_songs(220))
 
@@ -1241,7 +1246,8 @@ async def test_combo_score_table_paged_forward(app: App, db, songs, monkeypatch)
     from nonebot_plugin_awmc_helper.plugins.tables import sheet as sheet_mod
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
-    await binding_service.ensure("OneBot V11", "12345678")
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
     await song_service.inject(
         make_bulk_level_songs(400, level="14", level_value=14.2)
         + make_bulk_level_songs(400, level="13+", level_value=13.7, song_id_base=31000)
@@ -1329,7 +1335,8 @@ async def test_combo_score_table_paged_forward_fallback(
     from nonebot_plugin_awmc_helper.plugins.tables import sheet as sheet_mod
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
-    await binding_service.ensure("OneBot V11", "12345678")
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
     await song_service.inject(
         make_bulk_level_songs(400, level="14", level_value=14.2)
         + make_bulk_level_songs(400, level="13+", level_value=13.7, song_id_base=31000)
@@ -1406,7 +1413,8 @@ async def test_wu_plate_completion_full_pages_forward(app: App, db, songs, monke
     from nonebot_plugin_awmc_helper.plugins.tables import sheet as sheet_mod
     from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
 
-    await binding_service.ensure("OneBot V11", "12345678")
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
     # 舞牌范围 = 旧作全集（≤19900）：两组各 300 曲（14 级 → 页1 / 12 级 → 页2，
     # 按等级 13 分界），SD 条目；曲数 600 与页界无关（首节点计数按曲）
 
@@ -1746,8 +1754,13 @@ async def chu_env(tmp_path, monkeypatch):
     await chu_song_service.inject(chu_fixtures.make_chu_catalog())
     binding = await binding_mod.binding_service.ensure("OneBot V11", "12345678")
     await binding_mod.binding_service.set_active_game(binding, "chunithm")
-    # C3 成绩染色门禁：默认中二源=落雪需凭据（好友码即过 has_game_credentials；
-    # 成绩本体走 _score_map_of 桩，不触 API）
+    # C3 成绩染色门禁：中二源也只认 OAuth；成绩本体走 _score_map_of 桩，不触 API
+    await binding_mod.binding_service.bind_lxns(
+        binding,
+        token="jwt-chu",
+        refresh_token="rt-chu",
+        friend_code=1234567890123,
+    )
     profile = await binding_mod.binding_service.profile_of(binding, "chunithm")
     await binding_mod.binding_service.bind_chunithm_friend_code(profile, 1234567890123)
 

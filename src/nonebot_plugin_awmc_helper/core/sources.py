@@ -60,8 +60,10 @@ from .songdb import Scope
 from .binding import (
     SERVICE_NET,
     SERVICE_LXNS,
+    DF_OAUTH_ONLY_HINT,
     SERVICE_DIVINGFISH,
     INVALID_SERVICE_HINT,
+    LXNS_OAUTH_ONLY_HINT,
     UserBinding,
     BindingError,
     UserGameProfile,
@@ -108,15 +110,6 @@ _DF_OAUTH_HINT = (
 """全量路径**未授权**（consent_required）收口文案：subject 路径的失败形态
 （oauth=1 用户 consent 被撤、或无 token 档的公开键 subject 尝试未命中快照）。"""
 
-_DF_TOKEN_HINT = (
-    "水鱼 Import-Token 已失效（可能已在水鱼侧重置）：\n"
-    "请发送「绑定水鱼token <新token>」换绑\n"
-    "（获取：水鱼个人页 → 设置 → Import-Token），\n"
-    "或发送「绑定水鱼」改用授权绑定（推荐，全功能可用）"
-)
-"""全量路径 **token 失效**（400「导入token有误」）收口文案：路由到 token 的
-绑定专属——两类失败凭路由天然可分，各自给最直接的行动指引。"""
-
 # ------------------------------------------- 数据站拒绝访问（协议 / 隐私，子插件共用）
 
 DF_AGREEMENT_HINT = (
@@ -140,13 +133,13 @@ _DF_PRIVACY_HINT = (
 
 _LX_PRIVACY_HINT = (
     "该玩家在落雪查分器设置了隐私限制，落雪拒绝了本次访问：\n"
-    "请在 落雪查分器 → 隐私设置 中允许通过好友码查询后再试"
+    "请在落雪查分器 → 隐私设置中允许第三方查询后再试"
 )
 
 _PRIVACY_HINT_ANY = (
     "该玩家未授权第三方查询数据：\n"
     "水鱼请到 个人页 → 隐私设置 关闭「禁止第三方查询」；\n"
-    "落雪请在 落雪查分器 → 隐私设置 中允许通过好友码查询"
+    "落雪请在落雪查分器 → 隐私设置中允许第三方查询"
 )
 """数据源不明时的隐私文案（两站指引合并）。"""
 
@@ -268,7 +261,7 @@ def _map_error(e: Exception, service: str | None = None) -> UserScoreError:
         return UserScoreError(f"{source_name}今日查询配额已用完，请明天再试")
     if isinstance(e, InvalidPlayerIdentifierError):
         return UserScoreError(
-            "没有找到这个玩家，请确认绑定信息（水鱼用户名/QQ、落雪好友码或个人 Token）"
+            "没有找到这个玩家，请重新完成对应数据源的 OAuth 绑定后再试"
         )
     if isinstance(e, InvalidDeveloperTokenError):
         # 同一异常在两端含义不同：落雪是部署级开发者 Token（仅有 QQ、无好友码
@@ -375,12 +368,8 @@ async def _run_full(binding: UserBinding, make, notify_slow=None):
     重新装配 identifier，401 续期后的阶梯重试才能用上新 token（预检救活
     首跳，生效延迟窗口内的重试靠这里保证不拿旧凭据硬撞）。
 
-    水鱼 OAuth 迁移定稿：全量成绩没有公开键形态（developer 端点已从库中
-    删除，``full_identifier`` 又按绑定标志确定性路由 subject/token），故
-    不做任何跨凭据/公开键回落——失败按异常类型区分收口：未授权
-    （PlayerNotAuthorizedError）与 token 已重置（「导入token有误」400）各自
-    给最直接的行动指引。单曲查询无公开键形态也无需凭据回退（get_minfo
-    自带专项文案）。
+    两类国服源全量成绩均只走 OAuth，不做公开键、人工 Token 或好友码回落；
+    失败按异常类型直接引导重新授权。
     """
     try:
         return await _run(
@@ -392,12 +381,9 @@ async def _run_full(binding: UserBinding, make, notify_slow=None):
     except PlayerNotAuthorizedError as e:
         raise _map_error(e, binding.service) from e
     except InvalidPlayerIdentifierError as e:
-        if binding.service != SERVICE_DIVINGFISH:
-            # 落雪：维持「没有找到」既有语义
-            raise _map_error(e, binding.service) from e
-        # 路由到 token 的绑定 401 合流＝token 已在水鱼侧重置（授权缺失走
-        # PlayerNotAuthorizedError 分支，两类失败凭路由天然可分）
-        raise UserScoreError(_DF_TOKEN_HINT) from e
+        if binding.service == SERVICE_DIVINGFISH:
+            raise UserScoreError(DF_OAUTH_ONLY_HINT) from e
+        raise _map_error(e, binding.service) from e
 
 
 async def _net_call(coro):
@@ -547,20 +533,7 @@ class ProberSource(SourceBase):
                 notify_slow,
             )
         except PlayerNotAuthorizedError as e:
-            # 水鱼 1.6.0 起 subject 走 Bearer b50（公开 /query/player 不收
-            # subject）：未授权用户回退公开键 + 无凭据 provider——无凭据是
-            # 必须的，否则裸 username 会被拼成 username: subject 再走 Bearer，
-            # 回退必败。该回退只属于水鱼，落雪必须留在落雪视图内报错。
-            if binding.service != SERVICE_DIVINGFISH:
-                raise _map_error(e, binding.service) from e
-            return await _run(
-                binding,
-                make(
-                    lambda: binding_service.identifier(binding, with_oauth=False),
-                    lambda: divingfish_public_provider,
-                ),
-                notify_slow,
-            )
+            raise _map_error(e, binding.service) from e
 
     async def get_minfo(
         self,
@@ -859,10 +832,9 @@ class NetSource(SourceBase):
 
 
 # ---------------------------------------------------------------- 中二节奏数据源（C2）
-# D5 二维注册（键 = (GAME_CHUNITHM, service)）：落雪为双修主源（个人 API Bearer
-# 零改造，Q67），水鱼为公开键备选源。凭据语义（multigame-architecture §1.14/
-# §1.15）：站点级凭据两游戏通用——落雪 token 链、水鱼 OAuth/Import-Token 都
-# 在 user_binding；每游戏独立的只有 profile 的 service/theme/中二好友码。
+# D5 二维注册（键 = (GAME_CHUNITHM, service)）：落雪/水鱼均只使用 OAuth 用户
+# 凭据。站点级凭据两游戏通用（落雪 token 链、水鱼设备码授权），都存
+# user_binding；每游戏独立的只有 profile 的 service/theme/中二好友码。
 
 
 @dataclass
@@ -891,15 +863,9 @@ _CHU_LXNS_SYNC_HINT = (
 
 _CHU_LXNS_PRIVACY_HINT = (
     "该玩家在落雪查分器设置了隐私限制，落雪拒绝了本次访问：\n"
-    "请在 落雪查分器 → 隐私设置 中允许第三方通过好友码查询中二数据后再试"
+    "请在落雪查分器 → 隐私设置中允许第三方查询中二数据后再试"
 )
-"""落雪开发者 API 403（中二侧 allow_third_party_fetch 开关，与舞萌独立）。"""
-
-_CHU_LXNS_DEV_TOKEN_HINT = (
-    "落雪开发者 Token 未配置或已失效，无法按好友码查询：请联系管理员检查部署配置\n"
-    "（对方也可自行绑定后由您直接查询）"
-)
-"""落雪开发者 API 401（开发者 token 缺失/无效，部署问题）。"""
+"""落雪个人 API 403（中二侧隐私开关，与舞萌独立）。"""
 
 _CHU_DF_AGREEMENT_HINT = (
     "该水鱼账号尚未同意水鱼查分器的用户协议，水鱼拒绝了本次访问：\n"
@@ -939,8 +905,8 @@ def _map_chu_error(e: Exception) -> UserScoreError:
 class ChuSourceBase(SourceBase):
     """中二数据源基座：查询面按 (binding, profile(game)) 装配。
 
-    与舞萌侧 SourceBase 的差异：凭据装配吃**每游戏档案**（profile 的
-    service/中二好友码），站点级凭据仍从 binding 行取（§1.15 差异①）；
+    与舞萌侧 SourceBase 的差异：来源选择吃**每游戏档案**（profile.service），
+    站点级 OAuth 凭据仍从 binding 行取（§1.15 差异①）；
     返回类型为中二领域模型（ChuPlayer/ChuBests），不经 maimai_py。
     ``capabilities`` 一致性由 test_core_sources 守护（泛用方法
     get_b50/get_player 薄委托到中二查询面）。
@@ -1002,16 +968,15 @@ class ChuSourceBase(SourceBase):
 
 
 class ChuLxnsSource(ChuSourceBase):
-    """落雪中二适配器（双修主源）：个人 API Bearer + 好友码开发者 API。
+    """落雪中二适配器（双修主源）：OAuth 后的个人 API Bearer。
 
     查询路径（凭据都在目标行内，发送者与 @ 代查同构——token 读的是令牌
     本人，与舞萌代查复用目标凭据同语义）：
 
     - 行内有落雪 OAuth token → 个人 API（Bearer；401 走续期阶梯，与舞萌
       同款 0/5/10s——落雪新令牌生效有短延迟）；好友码从中二玩家资料顺带
-      学到 profile(chunithm)（对齐舞萌侧 token 响应自动拿好友码）；
-    - 无 token 有中二好友码 → 开发者 API（好友码代查他人唯一路径；受对方
-      中二侧隐私开关控制；401 = 部署开发者 token 缺失）。
+      学到 profile(chunithm)（对齐舞萌侧 token 响应自动拿好友码），但好友码
+      不再作为独立查询凭据。
     """
 
     key = SERVICE_LXNS
@@ -1041,6 +1006,8 @@ class ChuLxnsSource(ChuSourceBase):
         )
 
         await binding_service.preflight_lxns(binding)
+        if not binding.lxns_token:
+            raise UserScoreError(LXNS_OAUTH_ONLY_HINT)
         try:
             return await make(binding.lxns_token)
         except LxnsNotFoundError:
@@ -1077,25 +1044,6 @@ class ChuLxnsSource(ChuSourceBase):
         logger.warning(f"落雪中二续期后阶梯重试（0/5/10s）仍 401：{last!r}")
         raise UserScoreError("落雪查分器暂时无法访问，请一分钟后再试") from last
 
-    async def _dev_call(self, make):
-        from .games.chunithm.lxns import (
-            LxnsError,
-            LxnsAuthError,
-            LxnsNotFoundError,
-        )
-
-        try:
-            return await make()
-        except LxnsAuthError as e:
-            # 开发者 API 无 Bearer：401 = 开发者 token 缺失/无效（部署面）
-            if e.status_code == 401:
-                raise UserScoreError(_CHU_LXNS_DEV_TOKEN_HINT) from e
-            raise UserScoreError(_CHU_LXNS_PRIVACY_HINT) from e
-        except LxnsNotFoundError as e:
-            raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
-        except (LxnsError, httpx.RequestError) as e:
-            raise _map_chu_error(e) from e
-
     async def _learn_friend_code(
         self, binding: UserBinding, profile: "UserGameProfile", player: ChuPlayer
     ) -> None:
@@ -1109,39 +1057,25 @@ class ChuLxnsSource(ChuSourceBase):
                 )
 
     async def _fetch_pair(self, binding: UserBinding, profile, notify_slow=None):
-        """(玩家资料, bests) 并行拉取：token 优先个人 API，缺 token 走
-        好友码开发者 API（门禁保证二者至少其一）。个人 API 404（未同步
-        中二数据）且有好友码时回落开发者 API。"""
+        """(玩家资料, bests) 并行拉取：仅走已授权落雪账号的个人 API。"""
         from .games.chunithm.lxns import LxnsNotFoundError
 
         client = self._client()
-        if binding.lxns_token:
-            try:
-                player, bests = await asyncio.gather(
-                    self._user_call(
-                        binding,
-                        lambda token: client.user_player(token),
-                        notify_slow,
-                    ),
-                    self._user_call(binding, lambda token: client.user_bests(token)),
-                )
-            except LxnsNotFoundError as e:
-                if profile.lxns_friend_code is None:
-                    raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
-                player, bests = await self._dev_pair(profile)
-            await self._learn_friend_code(binding, profile, player)
-            return player, bests
-        return await self._dev_pair(profile)
-
-    async def _dev_pair(self, profile):
-        client = self._client()
-        fc = profile.lxns_friend_code
-        if fc is None:  # 门禁已挡，防御
-            raise UserScoreError(_CHU_LXNS_SYNC_HINT)
-        return await asyncio.gather(
-            self._dev_call(lambda: client.player(fc)),
-            self._dev_call(lambda: client.bests(fc)),
-        )
+        if not (binding.lxns_token and binding.lxns_refresh_token):
+            raise UserScoreError(LXNS_OAUTH_ONLY_HINT)
+        try:
+            player, bests = await asyncio.gather(
+                self._user_call(
+                    binding,
+                    lambda token: client.user_player(token),
+                    notify_slow,
+                ),
+                self._user_call(binding, lambda token: client.user_bests(token)),
+            )
+        except LxnsNotFoundError as e:
+            raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
+        await self._learn_friend_code(binding, profile, player)
+        return player, bests
 
     async def chu_b50(
         self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
@@ -1161,22 +1095,16 @@ class ChuLxnsSource(ChuSourceBase):
         from .games.chunithm.lxns import LxnsNotFoundError
 
         client = self._client()
-        if binding.lxns_token:
-            try:
-                player = await self._user_call(
-                    binding, lambda token: client.user_player(token), notify_slow
-                )
-            except LxnsNotFoundError as e:
-                fc_fallback = profile.lxns_friend_code
-                if fc_fallback is None:
-                    raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
-                player = await self._dev_call(lambda: client.player(fc_fallback))
-            await self._learn_friend_code(binding, profile, player)
-            return player
-        fc = profile.lxns_friend_code
-        if fc is None:
-            raise UserScoreError(_CHU_LXNS_SYNC_HINT)
-        return await self._dev_call(lambda: client.player(fc))
+        if not (binding.lxns_token and binding.lxns_refresh_token):
+            raise UserScoreError(LXNS_OAUTH_ONLY_HINT)
+        try:
+            player = await self._user_call(
+                binding, lambda token: client.user_player(token), notify_slow
+            )
+        except LxnsNotFoundError as e:
+            raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
+        await self._learn_friend_code(binding, profile, player)
+        return player
 
     async def chu_scores_all(
         self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
@@ -1184,18 +1112,14 @@ class ChuLxnsSource(ChuSourceBase):
         from .games.chunithm.lxns import LxnsNotFoundError
 
         client = self._client()
-        if binding.lxns_token:
-            try:
-                return await self._user_call(
-                    binding, lambda token: client.user_scores(token), notify_slow
-                )
-            except LxnsNotFoundError as e:
-                if profile.lxns_friend_code is None:
-                    raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
-        fc = profile.lxns_friend_code
-        if fc is None:
-            raise UserScoreError(_CHU_LXNS_SYNC_HINT)
-        return await self._dev_call(lambda: client.scores(fc))
+        if not (binding.lxns_token and binding.lxns_refresh_token):
+            raise UserScoreError(LXNS_OAUTH_ONLY_HINT)
+        try:
+            return await self._user_call(
+                binding, lambda token: client.user_scores(token), notify_slow
+            )
+        except LxnsNotFoundError as e:
+            raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
 
     async def chu_trend(
         self,
@@ -1208,20 +1132,16 @@ class ChuLxnsSource(ChuSourceBase):
         from .games.chunithm.lxns import LxnsNotFoundError
 
         client = self._client()
-        if binding.lxns_token:
-            try:
-                return await self._user_call(
-                    binding,
-                    lambda token: client.user_trend(token, version=version),
-                    notify_slow,
-                )
-            except LxnsNotFoundError as e:
-                if profile.lxns_friend_code is None:
-                    raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
-        fc = profile.lxns_friend_code
-        if fc is None:
-            raise UserScoreError(_CHU_LXNS_SYNC_HINT)
-        return await self._dev_call(lambda: client.trend(fc, version=version))
+        if not (binding.lxns_token and binding.lxns_refresh_token):
+            raise UserScoreError(LXNS_OAUTH_ONLY_HINT)
+        try:
+            return await self._user_call(
+                binding,
+                lambda token: client.user_trend(token, version=version),
+                notify_slow,
+            )
+        except LxnsNotFoundError as e:
+            raise UserScoreError(_CHU_LXNS_SYNC_HINT) from e
 
     async def get_trend(
         self,
@@ -1249,14 +1169,13 @@ _DF_FC_MAP: dict[str, ChuFullComboType] = {
 
 
 class ChuDivingFishSource(ChuSourceBase):
-    """水鱼中二适配器（备选源）：query/player 公开查 + records 全量（Bearer/Token）。
+    """水鱼中二适配器（备选源）：OAuth 绑定后的 query/player + records。
 
     水鱼中二**无好友码维度**（KarenBot 对好友码直接返回 null）：
     - 公开 b50/player：绑定用户名优先（有用户名不带 qq，防聊天 QQ ≠ 水鱼 QQ
       查错账号），无用户名回落 QQ 号；OAuth 用户公开键查无此人时换票 Bearer
       兜底并顺带学用户名（兜底每人至多一次）；
-    - 全量成绩（SCORES_ALL）：确定性路由（``divingfish_oauth`` → Bearer，否则
-      ``divingfish_import_token`` → Import-Token 头，对齐舞萌 full_identifier）；
+    - 全量成绩（SCORES_ALL）：只走 OAuth Bearer；
     - 不声明 TREND（落雪独有，继承基类默认拒答）。
     """
 
@@ -1267,6 +1186,8 @@ class ChuDivingFishSource(ChuSourceBase):
 
     async def _query(self, binding: UserBinding) -> dict:
         """query/player：公开键优先（用户名优先不带 qq）→ OAuth Bearer 兜底。"""
+        if not binding.divingfish_oauth:
+            raise UserScoreError(DF_OAUTH_ONLY_HINT)
         username = binding.divingfish_username
         qq = None if username else binding_service.qq_of(binding)
         if username or qq is not None:
@@ -1373,23 +1294,17 @@ class ChuDivingFishSource(ChuSourceBase):
     async def chu_scores_all(
         self, binding: UserBinding, profile: "UserGameProfile", notify_slow=None
     ) -> "list[ChuScore]":
-        """水鱼中二全量成绩（GET /player/records）：OAuth Bearer 优先，否则
-        Import-Token（账号级两游戏通用，§1.14）。"""
+        """水鱼中二全量成绩（GET /player/records）：只接受 OAuth Bearer。"""
         subject = (
             binding_service.divingfish_subject(binding)
             if binding.divingfish_oauth
             else None
         )
+        if subject is None:
+            raise UserScoreError(DF_OAUTH_ONLY_HINT)
         try:
-            if subject is not None:
-                token = await df_ext.exchange_subject_token(subject)
-                data = await df_ext.fetch_chunithm_records(access_token=token)
-            elif binding.divingfish_import_token:
-                data = await df_ext.fetch_chunithm_records(
-                    import_token=binding.divingfish_import_token
-                )
-            else:
-                raise UserScoreError(_DF_OAUTH_HINT)
+            token = await df_ext.exchange_subject_token(subject)
+            data = await df_ext.fetch_chunithm_records(access_token=token)
         except df_ext.ExtError as e:
             raise _map_chu_error(e) from e
         records = data.get("records") or {}

@@ -47,13 +47,12 @@ def _oauth_configured(monkeypatch):
 
 
 async def _lxns_binding(user_id: str, token: str):
-    from nonebot_plugin_awmc_helper.core import store
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("OneBot V11", user_id)
-    await binding_service.bind_lxns(binding, token=token, friend_code=123)
-    binding.lxns_refresh_token = "rt-old"
-    await store.save_binding(binding)
+    await binding_service.bind_lxns(
+        binding, token=token, refresh_token="rt-old", friend_code=123
+    )
     return binding
 
 

@@ -1,9 +1,9 @@
 """用户绑定服务：绑定表 CRUD、PlayerIdentifier 装配、绑定回填会话（TTL）。
 
 与原版的差异（DEVELOPMENT_PLAN.md §5.3）：maimai-py 不含水鱼 OAuth 设备授权（由
-core/ext/divingfish 直连补齐）——水鱼绑定三档：「绑定水鱼」OAuth 设备码
-授权、「绑定水鱼用户名」用户名/QQ 公开查询、「绑定水鱼token」Import-Token；
-落雪为「OAuth 授权码换个人 token」或「好友码 + 开发者 token」。
+core/ext/divingfish 直连补齐）。两个国服源的用户绑定均只支持 OAuth：
+水鱼走设备码授权，落雪走授权码换 token 链；旧用户名、好友码及部署级
+开发者 Token 只服务于公开/聚合数据，不构成个人成绩查询凭据。
 """
 
 import re
@@ -47,6 +47,10 @@ INVALID_SERVICE_HINT = (
     "当前数据源设置已失效，请先重新绑定对应查分器，或发送「数据源 <0|1|2>」重新选择"
 )
 """迁移清理后的悬空 service 文案；只在门禁/装配处暴露，不猜别的数据源。"""
+
+DF_OAUTH_ONLY_HINT = "水鱼查分器仅支持 OAuth 绑定，请发送「绑定水鱼」完成授权"
+LXNS_OAUTH_ONLY_HINT = "落雪查分器仅支持 OAuth 绑定，请发送「绑定落雪」完成授权"
+"""两类国服数据源的用户认证统一收口：不再接受人工凭据输入。"""
 
 _SERVICES = frozenset({SERVICE_DIVINGFISH, SERVICE_LXNS, SERVICE_NET})
 
@@ -237,9 +241,8 @@ async def resolve_query_binding_game(
     """:func:`resolve_query_binding` 的多游戏形态：返回 (绑定, profile(game))。
 
     凭据门禁按 profile(game) 判定（:meth:`BindingService.has_game_credentials`
-    ——中二落雪需站点级 token 或好友码、中二水鱼公开键零凭据）；提示文案按
-    游戏键取专项版本。「对方未绑定」提示仅在非 QQ 平台或公开键不可得时出现
-    （QQ 平台临时水鱼档案凭 QQ 可查，不在门禁拦截，对齐舞萌口径）。
+    ——中二水鱼/落雪均要求对应站点 OAuth 凭据）；提示文案按游戏键取专项
+    版本，不再按 QQ 或好友码临时放行。
     """
     binding, profile, at_target = await resolve_session_query_game(session, event, game)
     if binding is not None and binding_service.has_game_credentials(
@@ -536,8 +539,8 @@ class BindingService:
         profile(maimai) 是 service/theme/好友码/NET 凭据五个每游戏字段的
         **权威读源**；存在即覆盖到 UserBinding 内存字段——存量
         ``binding.service`` 等消费点零改动（兄弟仓经 require 消费的公开
-        函数同样读到镜像后的值）。站点级凭据（落雪 token 链、水鱼 OAuth/
-        Import-Token/用户名）本就存 user_binding，不受拆表影响。
+        函数同样读到镜像后的值）。站点级凭据（落雪 token 链、水鱼 OAuth）
+        本就存 user_binding，不受拆表影响。
         """
         if binding is None:
             return
@@ -598,16 +601,13 @@ class BindingService:
         if service not in _SERVICES:
             raise BindingError("数据源参数错误：0 = 水鱼，1 = 落雪，2 = 日服")
         if service == SERVICE_DIVINGFISH and not (
-            self.qq_of(binding) is not None
-            or binding.divingfish_username
-            or binding.divingfish_import_token
-            or (binding.divingfish_oauth and self.divingfish_subject(binding))
+            binding.divingfish_oauth and self.divingfish_subject(binding)
         ):
-            raise BindingError("尚未绑定水鱼查分器，无法切换数据源")
+            raise BindingError(f"尚未绑定水鱼查分器：{DF_OAUTH_ONLY_HINT}")
         if service == SERVICE_LXNS and not (
-            binding.lxns_token or binding.lxns_friend_code
+            binding.lxns_token and binding.lxns_refresh_token
         ):
-            raise BindingError("尚未绑定落雪查分器，无法切换数据源")
+            raise BindingError(f"尚未绑定落雪查分器：{LXNS_OAUTH_ONLY_HINT}")
         if service == SERVICE_NET and not (
             binding.net_sega_id and binding.net_password
         ):
@@ -707,28 +707,23 @@ class BindingService:
     async def set_game_service(self, profile: UserGameProfile, service: str) -> None:
         """切换该游戏的默认查分器（中二态「数据源」指令落点）。
 
-        目标源未配置该游戏凭据时拒绝：中二落雪需站点级 lxns token（OAuth）
-        或中二好友码（开发者 API）；中二水鱼公开键 QQ 平台恒可用、非 QQ
-        平台需已绑水鱼用户名。
+        目标源未完成对应 OAuth 授权时拒绝：中二落雪需站点级 token/refresh
+        链，中二水鱼需设备码授权已完成。
         """
         if service not in {SERVICE_DIVINGFISH, SERVICE_LXNS}:
             raise BindingError("数据源参数错误：0 = 水鱼，1 = 落雪")
         if profile.game == GAME_CHUNITHM:
             binding = await store.get_binding(profile.platform, profile.user_id)
             if service == SERVICE_LXNS and not (
-                binding and (binding.lxns_token or profile.lxns_friend_code)
+                binding and binding.lxns_token and binding.lxns_refresh_token
             ):
-                raise BindingError(
-                    "尚未绑定落雪查分器，无法切换数据源（先发送「绑定落雪」）"
-                )
-            if (
-                service == SERVICE_DIVINGFISH
-                and binding is not None
-                and not (self.qq_of(binding) is not None or binding.divingfish_username)
+                raise BindingError(f"尚未绑定落雪查分器：{LXNS_OAUTH_ONLY_HINT}")
+            if service == SERVICE_DIVINGFISH and not (
+                binding
+                and binding.divingfish_oauth
+                and self.divingfish_subject(binding)
             ):
-                raise BindingError(
-                    "水鱼中二公开查询需要 QQ 号或水鱼用户名，无法切换数据源"
-                )
+                raise BindingError(f"尚未绑定水鱼查分器：{DF_OAUTH_ONLY_HINT}")
         profile.service = service
         await store.save_profile(profile)
 
@@ -756,19 +751,18 @@ class BindingService:
         """该游戏当前数据源是否已有可用凭据（查询入口门禁，按 profile(game)
         判定——中二与舞萌的凭据语义差异收口点，§1.15 差异①）。
 
-        中二落雪：站点级 OAuth token（个人 API Bearer）**或** 中二好友码
-        （开发者 API，@ 代查他人唯一路径）；
-        中二水鱼：公开键零凭据——QQ 平台 user_id 即公开键，非 QQ 平台需
-        已绑水鱼用户名（与舞萌「仅 QQ 可公开查」同构）。
+        中二两个国服源与舞萌同口径：水鱼要求设备码 OAuth 已授权，落雪要求
+        OAuth access/refresh token 链齐备；好友码与用户名只作 OAuth 完成后
+        学到的辅助标识，不再单独构成查询凭据。
         """
         if game == GAME_MAIMAI:
             return self.has_usable_credentials(binding)
         if profile is None:
             return False
         if profile.service == SERVICE_LXNS:
-            return bool(binding.lxns_token or profile.lxns_friend_code)
+            return bool(binding.lxns_token and binding.lxns_refresh_token)
         if profile.service == SERVICE_DIVINGFISH:
-            return bool(self.qq_of(binding) is not None or binding.divingfish_username)
+            return bool(binding.divingfish_oauth and self.divingfish_subject(binding))
         return False
 
     def qq_of(self, binding: UserBinding) -> int | None:
@@ -791,7 +785,7 @@ class BindingService:
         水鱼迁移快照按原值等值建映射，差一字节即 ``consent_required``
         且与「未授权」不可区分。本插件公开键口径为「用户名 > QQ 号」，此处
         同样用户名优先、否则取 QQ 号（仅 QQ 系平台）。OAuth 未配置或无可用
-        标识时返回 None（调用方回退旧路径）。
+        标识时返回 None；调用方只会因此在未授权修复入口报配置错误。
 
         ⚠️ 不检查 ``binding.service``：service 仅是查询偏好，水鱼凭据与它无关
         （score-updater 对 service=net/lxns 且已完成 OAuth 授权的用户同样凭
@@ -816,23 +810,15 @@ class BindingService:
             "ref:" + hashlib.sha256(f"{client_id}:{external_id}".encode()).hexdigest()
         )
 
-    def identifier(
-        self, binding: UserBinding, *, with_oauth: bool = True
-    ) -> PlayerIdentifier:
-        """装配 maimai-py PlayerIdentifier（**公开查询键**语义：bests/players/minfo）。
+    def identifier(self, binding: UserBinding) -> PlayerIdentifier:
+        """装配 maimai-py PlayerIdentifier（仅使用已完成的 OAuth 绑定）。
 
         水鱼公开键优先级：绑定用户名 > QQ 号——maimai_py 的
         ``PlayerIdentifier._as_diving_fish`` 中 qq 优先于 username，同时携带
         会在「聊天 QQ ≠ 水鱼账号 QQ」时静默查错账号，故有用户名时不带 qq。
-        OAuth 已配置时把 subject 放进 credentials（``with_oauth=False`` 可取
-        纯公开键，供 scores/plates 的未授权回退使用）：minfo 单曲只有 Bearer
-        形态（无公开/Import-Token 形态），靠它走 OAuth；b50/players 走公开
-        路径、忽略 credentials。「用户名 + credentials（ref: subject）」组合
-        上游 1.6.0 起可安全使用：带 subject 前缀的 credentials 字符串被
-        ``DivingFishProvider._oauth_subject`` 原样透传为 OAuth subject；无
-        前缀的 credentials（如 Import-Token）则按服务端密码/令牌登录语义
-        处理，全量成绩一律走 :meth:`full_identifier`（按绑定标志确定性路由）。
-        Import-Token 不是公开查询键，全量成绩请用 :meth:`full_identifier`。
+        subject 同时放进 credentials：公开资料端点可按用户名/QQ 取卡头，
+        成绩端点则走 OAuth Bearer。没有 OAuth 授权的旧公开键不再构成可用
+        绑定；显式公开代查（如 ``b50 <用户名>``）不经过本方法。
 
         NET 数据源不走 maimai-py（官方站直连），到此即说明上游未拦截，
         给出能力边界提示而非「尚未绑定」的误导文案。
@@ -843,7 +829,13 @@ class BindingService:
             raise BindingError(NET_UNSUPPORTED_HINT)
         qq = self.qq_of(binding)
         if binding.service == SERVICE_DIVINGFISH:
-            subject = self.divingfish_subject(binding) if with_oauth else None
+            if not binding.divingfish_oauth:
+                raise BindingError(DF_OAUTH_ONLY_HINT)
+            subject = self.divingfish_subject(binding)
+            if subject is None:
+                raise BindingError(
+                    "水鱼 OAuth 应用配置缺失，请联系管理员检查部署配置后重新授权"
+                )
             if binding.divingfish_username:
                 ident = PlayerIdentifier(
                     username=binding.divingfish_username,
@@ -854,65 +846,25 @@ class BindingService:
             else:
                 ident = PlayerIdentifier(qq=qq)
         else:
-            if not (binding.lxns_token or binding.lxns_friend_code):
-                raise BindingError(
-                    "当前数据源为落雪，但落雪凭据为空：请重新「绑定落雪」或切换数据源"
-                )
+            if not (binding.lxns_token and binding.lxns_refresh_token):
+                raise BindingError(LXNS_OAUTH_ONLY_HINT)
             ident = PlayerIdentifier(
                 friend_code=binding.lxns_friend_code,
                 qq=qq,
-                credentials=binding.lxns_token or None,
+                credentials=binding.lxns_token,
             )
         if _identifier_is_empty(ident):
-            if (
-                binding.service == SERVICE_DIVINGFISH
-                and binding.divingfish_import_token
-            ):
-                # 仅绑 Import-Token 且非 QQ 平台：全量可查，但 b50/单曲无公开键
-                raise BindingError(
-                    "水鱼 b50/单曲查询需要用户名或 QQ 号：请使用"
-                    "「绑定水鱼用户名 <用户名>」补充绑定，"
-                    "或使用「b50 <水鱼用户名>」查询"
-                )
             raise BindingError(
                 "尚未绑定查分器，请先使用「绑定水鱼」或「绑定落雪」进行绑定"
             )
         return ident
 
     def full_identifier(self, binding: UserBinding) -> PlayerIdentifier:
-        """装配**全量成绩**查询键（scores/plates 等 records 类查询）。
-
-        水鱼 OAuth 迁移定稿：按绑定标志**确定性路由**，零换票浪费、零回落阶梯。
-        水鱼侧 subject（OAuth ref 摘要）与 Import-Token 并存时的优先级路由表：
-
-        - ``divingfish_oauth=True``（完成过设备码授权，consent 在手）：
-          **subject ＞ token**——OAuth subject 全量/单曲/写全凭据，token 死了
-          也不受影响（分支 1 短路，不走 token）；
-        - ``divingfish_oauth=False``：**token ＞ subject**——token 仅剩
-          全量只读一项能力，纯 token 用户直走（实测 27/28 存活），不做无谓的
-          换票尝试（分支 2）；
-        - 两侧都缺：subject 尝试——仅 QQ 档的水鱼迁移快照或然命中（实测命中
-          率低），败则由 score 层单条可行动文案收口（分支 3）。
-
-        不做跨凭据回落：token 已重置（400「导入token有误」）与未授权
-        （consent_required）都是「重新授权 / 换绑 token」的文案场景。
-        b50/单曲公开查询不经本方法（:meth:`identifier`）。落雪与公开键相同。
-        """
+        """装配全量成绩查询键：两类国服源均只接受 OAuth 凭据。"""
         if binding.service not in _SERVICES:
             raise BindingError(INVALID_SERVICE_HINT)
         if binding.service == SERVICE_NET:
             raise BindingError(NET_UNSUPPORTED_HINT)
-        if binding.service == SERVICE_DIVINGFISH:
-            qq = self.qq_of(binding)
-            subject = self.divingfish_subject(binding)
-            if binding.divingfish_oauth and subject:
-                return PlayerIdentifier(qq=qq, credentials=subject)
-            if binding.divingfish_import_token:
-                return PlayerIdentifier(
-                    qq=qq, credentials=binding.divingfish_import_token
-                )
-            if subject:
-                return PlayerIdentifier(qq=qq, credentials=subject)
         return self.identifier(binding)
 
     def identifier_or_none(self, binding: UserBinding) -> PlayerIdentifier | None:
@@ -927,13 +879,15 @@ class BindingService:
 
         指令入口的「先绑定」检查用这个，不要用 identifier_or_none——
         它对 NET 恒为 None（NET 不走 maimai-py identifier），会误判未绑定。
-        水鱼仅绑 Import-Token 也算可用（全量可查；b50/单曲公开键缺失时
-        由 identifier 的专项文案引导，见上）。
+        两类国服源均要求完成 OAuth；旧公开键、好友码或人工 Token 均不再
+        单独构成可用凭据。
         """
         if binding.service == SERVICE_NET:
             return bool(binding.net_sega_id and binding.net_password)
-        if binding.service == SERVICE_DIVINGFISH and binding.divingfish_import_token:
-            return True
+        if binding.service == SERVICE_DIVINGFISH:
+            return bool(binding.divingfish_oauth and self.divingfish_subject(binding))
+        if binding.service == SERVICE_LXNS:
+            return bool(binding.lxns_token and binding.lxns_refresh_token)
         return self.identifier_or_none(binding) is not None
 
     async def resolve_query(
@@ -1076,19 +1030,6 @@ class BindingService:
         if binding.divingfish_oauth and binding.divingfish_ref is None:
             binding.divingfish_ref = self.divingfish_subject(binding)
 
-    async def bind_divingfish_username(
-        self, binding: UserBinding, username: str
-    ) -> None:
-        self._freeze_divingfish_ref(binding)
-        binding.service = SERVICE_DIVINGFISH
-        binding.divingfish_username = username
-        await self._save(binding)
-
-    async def bind_divingfish_token(self, binding: UserBinding, token: str) -> None:
-        binding.service = SERVICE_DIVINGFISH
-        binding.divingfish_import_token = token
-        await self._save(binding)
-
     async def bind_divingfish_oauth(
         self, binding: UserBinding, sub: str | None = None
     ) -> None:
@@ -1096,8 +1037,9 @@ class BindingService:
 
         映射本体在授权服务器侧（ref 摘要换票），本地仅存标志、水鱼用户 ID
         （sub，诊断/展示/将来 sub: 换票备胎）与**冻结 subject**（consent
-        建立时点的派生值，此后用户名修正不影响 OAuth 身份）；不改
-        service——OAuth 写凭据与默认查分器偏好无关。
+        建立时点的派生值，此后用户名修正不影响 OAuth 身份）。绑定成功同时
+        把当前数据源切到水鱼，与「绑定落雪」行为一致；完成迁移清理后重新
+        OAuth 的用户可直接查询，无需再补一次「数据源 0」。
 
         ⚠️ 冻结必须在任何用户名变更之前完成：``divingfish_ref`` 取的是
         consent 实际对应的派生值（发起绑定时 ``df_bind`` 用的同一结果），
@@ -1105,6 +1047,7 @@ class BindingService:
         """
         if binding.divingfish_ref is None:
             binding.divingfish_ref = self.divingfish_subject(binding)
+        binding.service = SERVICE_DIVINGFISH
         binding.divingfish_oauth = True
         if sub is not None:
             binding.divingfish_sub = sub
@@ -1168,26 +1111,20 @@ class BindingService:
         self,
         binding: UserBinding,
         *,
-        token: str | None,
-        friend_code: int | None,
-        refresh_token: str | None = None,
+        token: str,
+        refresh_token: str,
+        friend_code: int | None = None,
     ) -> None:
-        if (
-            token is None
-            and friend_code is None
-            and not (binding.lxns_token or binding.lxns_friend_code)
-        ):
-            raise BindingError("落雪绑定结果缺少可用的 Token 或好友码")
+        """保存落雪 OAuth 凭据链（access token + 一次性轮换 refresh token）。"""
+        if not token or not refresh_token:
+            raise BindingError(LXNS_OAUTH_ONLY_HINT)
         binding.service = SERVICE_LXNS
-        if token is not None:
-            binding.lxns_token = token
+        binding.lxns_token = token
         if friend_code is not None:
             binding.lxns_friend_code = friend_code
-        if refresh_token is not None:
-            # OAuth 换发的 refresh_token 必须落库：access_token 仅 15 分钟
-            # 有效，自动续期（refresh_lxns）全靠它（2026-09-26
-            # 修复：此前 OAuth 绑定路径从未落库，导致绑定 15 分钟后必失效）
-            binding.lxns_refresh_token = refresh_token
+        # OAuth 换发的 refresh_token 必须落库：access_token 仅 15 分钟
+        # 有效，自动续期（refresh_lxns）全靠它。
+        binding.lxns_refresh_token = refresh_token
         await self._save(binding)
 
     async def bind_net(

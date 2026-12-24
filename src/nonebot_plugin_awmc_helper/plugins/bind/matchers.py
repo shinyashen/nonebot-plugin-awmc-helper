@@ -60,9 +60,6 @@ from ...core.games.registry import (
     deployment_game_enabled,
 )
 
-# 落雪好友码位数区间（纯数字直绑判定，实测口径；中二好友码 13–15 位同形）
-_FRIEND_CODE_MIN_DIGITS = 9
-_FRIEND_CODE_MAX_DIGITS = 12
 # 水鱼设备码授权 expires_in 缺失时的兜底有效期（秒；设备码流默认 20 分钟，
 # 本地会话窗与之取小，见 df_bind handler）
 _DF_DEVICE_CODE_FALLBACK_TTL = 1200
@@ -79,15 +76,7 @@ DIVINGFISH_MISMATCH_MSG = (
     "如需绑定自己的账号，请发送「绑定水鱼」重新走一遍授权。"
 )
 DIVINGFISH_BIND_SUCCESS_MSG = "水鱼查分器授权完成，现在可以直接使用查询指令了。"
-DIVINGFISH_TOKEN_LOOKALIKE_MSG = (
-    "这串内容像是水鱼 Import-Token 而不是用户名，为避免误绑未做保存：\n"
-    "保存 Token 请发送「绑定水鱼token <Import-Token>」；\n"
-    "绑定公开查询请发送「绑定水鱼用户名 <水鱼用户名>」（水鱼个人页显示的用户名）。"
-)
-
 df_bind = on_command("绑定水鱼", aliases={"绑定df", "dfbind"}, block=True)
-df_user = on_command("绑定水鱼用户名", aliases={"dfuser", "绑定df用户名"}, block=True)
-df_token = on_command("绑定水鱼token", aliases={"dftoken"}, block=True)
 lx_bind = on_command("绑定落雪", aliases={"绑定lx", "lxbind"}, block=True)
 lx_code = on_command("落雪授权码", aliases={"lxcode"}, block=True)
 df_code = on_command("水鱼授权码", aliases={"dfcode"}, block=True)
@@ -187,8 +176,8 @@ async def _(session: Session = UniSession(), message: Message = CommandArg()):
 @handle_errors("绑定失败，请稍后再试")
 async def _(session: Session = UniSession(), message: Message = CommandArg()):
     """「绑定水鱼」：OAuth 设备码授权（handoff=code 确认码回填，对齐
-    Hoshino 上游与落雪同构 UX）；带确认码 → 回填收尾；其他参数一律软引导
-    （用户名档走「绑定水鱼用户名」，拒绝输入不落行）。"""
+    Hoshino 上游与落雪同构 UX）；带确认码 → 回填收尾；其他参数拒绝，
+    不再接收任何人工凭据或用户名。"""
     platform, user_id = session_keys(session)
     arg = message.extract_plain_text().strip()
     if arg:
@@ -199,15 +188,9 @@ async def _(session: Session = UniSession(), message: Message = CommandArg()):
             await UniMessage.text(" " + DIVINGFISH_NO_SESSION_MSG).finish(
                 at_sender=True
             )
-        if df_ext.looks_like_import_token(arg):
-            # 误投 token 会把凭据存成用户名、b50 按用户名查必败；
-            # 软引导到 token 指令，且不 ensure（拒绝输入不落行）
-            await UniMessage.text(" " + DIVINGFISH_TOKEN_LOOKALIKE_MSG).finish(
-                at_sender=True
-            )
         await UniMessage.text(
-            " 「绑定水鱼」是 OAuth 授权指令，不接收参数。\n"
-            f"绑定用户名公开查询请发送「绑定水鱼用户名 {arg}」"
+            " 「绑定水鱼」是 OAuth 授权指令，不接收参数；"
+            "请直接发送「绑定水鱼」获取授权链接。"
         ).finish(at_sender=True)
     if platform in QQ_PLATFORMS and df_ext.oauth_ready():
         # 设备码授权（divingfish-oauth-sunset.md §3.2 完整版）：handoff=code
@@ -239,7 +222,7 @@ async def _(session: Session = UniSession(), message: Message = CommandArg()):
         )
         minutes = max(expires_in // 60, 1)
         await UniMessage.text(
-            "水鱼已要求所有成绩写入走 OAuth 授权，请完成一次绑定：\n\n"
+            "水鱼查分器统一使用 OAuth 授权，请完成一次绑定：\n\n"
             "1. 打开以下链接并登录水鱼账号，授权本 BOT 访问您的水鱼查分器数据\n"
             "=======================\n"
             f"{link}\n"
@@ -256,53 +239,12 @@ async def _(session: Session = UniSession(), message: Message = CommandArg()):
     if platform in QQ_PLATFORMS:
         await UniMessage.text(
             " BOT 管理员尚未配置水鱼 OAuth\n"
-            "（AWMC_DIVINGFISH_OAUTH_CLIENT_ID/SECRET）。\n"
-            "仍可直接绑定：绑定水鱼用户名 <水鱼用户名>（公开查询）"
+            "（AWMC_DIVINGFISH_OAUTH_CLIENT_ID/SECRET），"
+            "当前无法完成水鱼绑定"
         ).finish(at_sender=True)
-    await UniMessage.text(
-        " 水鱼 OAuth 授权需要 QQ 身份标识，当前平台暂不支持。\n"
-        "请使用「绑定水鱼用户名 <水鱼用户名>」绑定公开查询"
-    ).finish(at_sender=True)
-
-
-@df_user.handle()
-@handle_errors("绑定失败，请稍后再试")
-async def _(session: Session = UniSession(), message: Message = CommandArg()):
-    """「绑定水鱼用户名」：用户名公开查询档（玩家信息/b50/RA 排名）。
-
-    绑定即验证（2026-11-06，对齐「绑定日服」）：公开 ``query/player`` 探测
-    用户名，查无此人拒绝落库——无效用户名一旦落库，公开查询路径（b50 卡头
-    玩家资料等）必败。仅确定性「查无此人」拦截：网络异常/隐私关闭（403，
-    账号真实存在只是关了第三方查询）不阻塞绑定，避免暂时性故障误伤。
-    """
-    platform, user_id = session_keys(session)
-    arg = message.extract_plain_text().strip()
-    if not arg:
-        await UniMessage.text(
-            " 用法：绑定水鱼用户名 <水鱼用户名>（水鱼个人页显示的用户名）"
-        ).finish(at_sender=True)
-    if df_ext.looks_like_import_token(arg):
-        # 误投 token 会把凭据存成用户名、b50 按用户名查必败；
-        # 软引导到 token 指令，且不 ensure（拒绝输入不落行）
-        await UniMessage.text(" " + DIVINGFISH_TOKEN_LOOKALIKE_MSG).finish(
-            at_sender=True
-        )
-    try:
-        await df_ext.query_player_public(username=arg)
-    except df_ext.DivingFishUserNotFoundError:
-        await UniMessage.text(
-            f" 水鱼查分器没有「{arg}」这个用户名，请到水鱼个人页核对后重试"
-            "（用户名以个人页显示为准）"
-        ).finish(at_sender=True)
-    except df_ext.ExtError:
-        pass  # 验证 best-effort：暂时性故障不阻塞绑定
-    binding = await binding_service.ensure(platform, user_id)
-    await binding_service.bind_divingfish_username(binding, arg)
-    await UniMessage.text(
-        f" 已绑定水鱼账号「{arg}」（公开查询）。\n"
-        "如需查询全量成绩（牌子/表格），请使用「绑定水鱼token <Import-Token>」；"
-        "如需成绩写入/导分等全功能，请发送「绑定水鱼」走 OAuth 授权"
-    ).finish(at_sender=True)
+    await UniMessage.text(" 水鱼 OAuth 授权需要 QQ 身份标识，当前平台暂不支持").finish(
+        at_sender=True
+    )
 
 
 async def _complete_df(platform: str, user_id: str, code: str) -> None:
@@ -352,59 +294,27 @@ def _df_bind_success_text(sync: DivingFishProfileSync) -> str:
     return DIVINGFISH_BIND_SUCCESS_MSG
 
 
-@df_token.handle()
-@handle_errors("绑定失败，请稍后再试")
-async def _(session: Session = UniSession(), message: Message = CommandArg()):
-    platform, user_id = session_keys(session)
-    token = message.extract_plain_text().strip()
-    if not token:
-        await UniMessage.text(
-            "用法：绑定水鱼token <Import-Token>\n"
-            "获取方式：水鱼查分器个人页 → 设置 → 生成 Import-Token"
-        ).finish(at_sender=True)
-    binding = await binding_service.ensure(platform, user_id)
-    await binding_service.bind_divingfish_token(binding, token)
-    await UniMessage.text(
-        " 已保存水鱼 Import-Token（仅存于本机数据库，用于查询全量成绩）"
-    ).finish(at_sender=True)
-
-
 @lx_bind.handle()
 @handle_errors("绑定失败，请稍后再试")
 async def _(session: Session = UniSession(), message: Message = CommandArg()):
     platform, user_id = session_keys(session)
-    arg = message.extract_plain_text().strip()
-    if not arg:
-        if lxns_ext.oauth_configured():
-            pending_bindings.start(platform, user_id, "lxns", ttl=LXNS_PENDING_TTL)
-            await UniMessage.text(
-                "请点击以下链接完成落雪授权"
-                f"（授权码 {LXNS_PENDING_TTL} 秒内有效）：\n"
-                f"{lxns_ext.build_authorize_url()}\n\n"
-                "完成后请直接把授权码回复给我（无需任何前缀）"
-            ).finish(at_sender=True)
+    if message.extract_plain_text().strip():
         await UniMessage.text(
-            "BOT 管理员尚未配置落雪 OAuth\n"
-            "（AWMC_LXNS_CLIENT_ID/SECRET/REDIRECT_URI）。\n"
-            "仍可直接绑定：绑定落雪 <个人Token> 或 绑定落雪 <好友码>"
+            " 「绑定落雪」是 OAuth 授权指令，不接收参数；"
+            "请直接发送「绑定落雪」获取授权链接。"
         ).finish(at_sender=True)
-    # 带参数直绑：好友码（纯数字）或个人 Token；站点凭据两游戏通用（绑定按
-    # 数据源不分游戏），成功后 best-effort 同步中二侧好友码与数据源
-    binding = await binding_service.ensure(platform, user_id)
-    if arg.isdigit() and _FRIEND_CODE_MIN_DIGITS <= len(arg) <= _FRIEND_CODE_MAX_DIGITS:
-        await binding_service.bind_lxns(binding, token=None, friend_code=int(arg))
+    if lxns_ext.oauth_configured():
+        pending_bindings.start(platform, user_id, "lxns", ttl=LXNS_PENDING_TTL)
         await UniMessage.text(
-            f" 已绑定落雪好友码 {arg}（需要部署配置开发者 Token 才能查询）"
+            "请点击以下链接完成落雪授权"
+            f"（授权码 {LXNS_PENDING_TTL} 秒内有效）：\n"
+            f"{lxns_ext.build_authorize_url()}\n\n"
+            "完成后请直接把授权码回复给我（无需任何前缀）"
         ).finish(at_sender=True)
-    await binding_service.bind_lxns(binding, token=arg, friend_code=None)
-    chu_note = await _sync_chu_lxns_profile(binding)
-    if chu_note:
-        await UniMessage.text(f" 落雪授权完成（舞萌/中二通用）！{chu_note}").finish(
-            at_sender=True
-        )
-    await UniMessage.text(" 已绑定落雪个人 Token（仅存于本机数据库）").finish(
-        at_sender=True
-    )
+    await UniMessage.text(
+        " BOT 管理员尚未配置落雪 OAuth\n"
+        "（AWMC_LXNS_CLIENT_ID/SECRET/REDIRECT_URI），当前无法完成落雪绑定"
+    ).finish(at_sender=True)
 
 
 @lx_code.handle()
@@ -685,14 +595,12 @@ async def _(_: NoTail, session: Session = UniSession()):
     lines = [f" 当前游戏：{active_game}", f"数据源：{service_name}"]
     if binding.divingfish_username:
         lines.append(f"水鱼用户名：{binding.divingfish_username}")
-    if binding.divingfish_import_token:
-        lines.append(f"水鱼 Import-Token：{binding.divingfish_import_token[:4]}****")
     if binding.divingfish_oauth:
-        lines.append("水鱼 OAuth：已授权（写入走 OAuth 统一凭据）")
-    if binding.lxns_friend_code:
-        lines.append(f"落雪好友码：{binding.lxns_friend_code}")
-    if binding.lxns_token:
-        lines.append(f"落雪 Token：{binding.lxns_token[:4]}****")
+        lines.append("水鱼 OAuth：已授权")
+    if binding.lxns_token and binding.lxns_refresh_token:
+        lines.append("落雪 OAuth：已授权")
+        if binding.lxns_friend_code:
+            lines.append(f"落雪好友码：{binding.lxns_friend_code}")
     if binding.net_sega_id:
         shown = binding.net_sega_id
         lines.append(
@@ -730,46 +638,23 @@ help_registry.declare(
             name="绑定水鱼",
             aliases=("绑定df", "dfbind"),
             scope="QQ 平台",
-            brief="水鱼 OAuth 设备码授权（成绩写入/导分必需）",
+            brief="水鱼 OAuth 设备码授权（查分与成绩写入统一使用）",
             detail=(
-                "水鱼 OAuth 设备码授权（成绩写入/导分必须）：\n"
+                "水鱼 OAuth 设备码授权（查分与成绩写入统一使用）：\n"
                 "发送「绑定水鱼」获取授权链接与确认码，\n"
                 "完成后用「水鱼授权码 <确认码>」回填。"
-            ),
-        ),
-        CommandSpec(
-            matcher=df_user,
-            name="绑定水鱼用户名",
-            aliases=("dfuser", "绑定df用户名"),
-            brief="绑定水鱼用户名（公开查询档，不能写入成绩）",
-            detail=(
-                "格式：绑定水鱼用户名 <用户名>"
-                "（公开查询档：玩家信息/B50/RA 排名，不能写入成绩）。"
-            ),
-        ),
-        CommandSpec(
-            matcher=df_token,
-            name="绑定水鱼token",
-            aliases=("dftoken",),
-            brief="Import-Token 全量读取档（牌子/表格）；写入成绩请用 绑定水鱼 授权",
-            detail=(
-                "格式：绑定水鱼token <Import-Token>\n"
-                "水鱼写入权限已收敛到 OAuth：导入 Token 仅保留全量成绩/牌子的读取，"
-                "导分/写成绩需发「绑定水鱼」完成授权。"
             ),
         ),
         CommandSpec(
             matcher=lx_bind,
             name="绑定落雪",
             aliases=("绑定lx", "lxbind"),
-            brief="落雪 OAuth 授权或好友码/Token 直绑（舞萌/中二通用）",
+            brief="落雪 OAuth 授权（舞萌/中二通用）",
             detail=(
                 f"无参发起落雪授权（需部署配置），授权码 {LXNS_PENDING_TTL} 秒内"
                 "直接回复给 bot 即可；\n"
-                f"带参直绑好友码（{_FRIEND_CODE_MIN_DIGITS}-"
-                f"{_FRIEND_CODE_MAX_DIGITS} 位数字）或个人 Token。\n"
                 "落雪凭据一次授权舞萌/中二通用，授权完成后自动同步中二资料"
-                "（中二好友码自动落档；未在落雪同步中二数据时按需补绑好友码）。"
+                "（中二好友码自动落档）。"
             ),
         ),
         CommandSpec(

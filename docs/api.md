@@ -96,9 +96,8 @@ await binding_service.set_theme(binding, theme) -> None
 await binding_service.resolve_query(platform, sender_id, at_target)
 #   代查目标绑定解析：无 at 自动建行；有 at 只读，QQ 平台未绑定回退水鱼公开查询
 await binding_service.refresh_lxns(binding) -> str   # "refreshed"/"dead"/"skip"
-await binding_service.bind_divingfish_username / bind_divingfish_token
-await binding_service.bind_divingfish_oauth(...)     # OAuth 凭据落库
-await binding_service.bind_lxns(...)
+await binding_service.bind_divingfish_oauth(...)     # 水鱼 OAuth 凭据落库
+await binding_service.bind_lxns(...)                 # 落雪 OAuth token 链落库
 await binding_service.bind_net(platform, user_id, sega_id, password)  # 日服 NET
 
 pending_bindings.start(platform, user_id, kind, ttl=1200)
@@ -324,10 +323,12 @@ resolve_query_binding_game(session, event, game, *, unbound_hint=None)
 SessionGameQueryBinding(game, unbound_hint=None)   # handler DI 依赖工厂形态
 ```
 
-站点级凭据（落雪 OAuth token 链、水鱼 OAuth/Import-Token/用户名）一次授权
+站点级凭据（落雪 OAuth token 链、水鱼 OAuth）一次授权
 舞萌/中二通用，存 `user_binding`；每游戏独立的 `service`/`theme`/落雪好友码/
 NET 凭据存 `user_game_profile`，舞萌侧读路径镜像到 `UserBinding` 内存字段
 （存量消费面零变化）。「绑定落雪」完成后自动同步中二侧好友码与数据源。
+两个国服源的用户凭据均只接受 OAuth；用户名与好友码只作为授权后学到的
+公开查询/展示标识，不再单独构成查询凭据。
 
 
 ## games（中二条件组合查询与查分族扩展，C3）

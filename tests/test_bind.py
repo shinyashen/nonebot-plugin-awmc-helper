@@ -56,97 +56,8 @@ async def _assert_reply(app: App, matcher, text: str, reply: str, *, user_id=123
 
 
 @pytest.mark.asyncio
-async def test_bind_divingfish_username(app: App, db):
-    """「绑定水鱼用户名 <用户名>」：用户名公开查询档绑定（绑定即验证）。"""
-    import respx
-
-    from nonebot_plugin_awmc_helper.plugins import bind
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
-    from nonebot_plugin_awmc_helper.core.ext.divingfish import QUERY_PLAYER_URL
-
-    with respx.mock(assert_all_called=False) as m:
-        m.post(QUERY_PLAYER_URL).respond(
-            200,
-            json={
-                "username": "测试者",
-                "rating": 3000,
-                "nickname": "测试者",
-                "plate": "初将",
-                "additional_rating": [],
-            },
-        )
-        await _assert_reply(
-            app,
-            bind.df_user,
-            "绑定水鱼用户名 测试者",
-            "已绑定水鱼账号「测试者」（公开查询）。\n"
-            "如需查询全量成绩（牌子/表格），请使用「绑定水鱼token <Import-Token>」；"
-            "如需成绩写入/导分等全功能，请发送「绑定水鱼」走 OAuth 授权",
-        )
-    binding = await binding_service.get("OneBot V11", "12345678")
-    assert binding is not None
-    assert binding.divingfish_username == "测试者"
-
-
-@pytest.mark.asyncio
-async def test_bind_divingfish_username_rejects_unknown(app: App, db):
-    """「绑定水鱼用户名」绑定即验证：查无此人（400）拒绝落库。
-
-    误绑无效用户名曾导致 OAuth 绑定后公开查询仍走无效用户名必败
-    （2026-11-06），验证在入口拦下；隐私关闭（403，账号存在）不拦截。
-    """
-    import respx
-
-    from nonebot_plugin_awmc_helper.plugins import bind
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
-    from nonebot_plugin_awmc_helper.core.ext.divingfish import QUERY_PLAYER_URL
-
-    with respx.mock(assert_all_called=False) as m:
-        route = m.post(QUERY_PLAYER_URL).respond(
-            400, json={"message": "user not exists"}
-        )
-        await _assert_reply(
-            app,
-            bind.df_user,
-            "绑定水鱼用户名 不存在的名字",
-            "水鱼查分器没有「不存在的名字」这个用户名，"
-            "请到水鱼个人页核对后重试（用户名以个人页显示为准）",
-        )
-        assert route.called
-    # 请求体确实按用户名探测
-    body = route.calls[0].request.content.decode()
-    assert '"username"' in body
-    assert await binding_service.get("OneBot V11", "12345678") is None
-
-
-@pytest.mark.asyncio
-async def test_bind_divingfish_username_privacy_allowed(app: App, db):
-    """「绑定水鱼用户名」：隐私关闭（403）说明账号存在，不阻塞绑定。"""
-    import respx
-
-    from nonebot_plugin_awmc_helper.plugins import bind
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
-    from nonebot_plugin_awmc_helper.core.ext.divingfish import QUERY_PLAYER_URL
-
-    with respx.mock(assert_all_called=False) as m:
-        m.post(QUERY_PLAYER_URL).respond(403, json={"message": "该用户开启了隐私保护"})
-        await _assert_reply(
-            app,
-            bind.df_user,
-            "绑定水鱼用户名 隐私玩家",
-            "已绑定水鱼账号「隐私玩家」（公开查询）。\n"
-            "如需查询全量成绩（牌子/表格），请使用「绑定水鱼token <Import-Token>」；"
-            "如需成绩写入/导分等全功能，请发送「绑定水鱼」走 OAuth 授权",
-        )
-    binding = await binding_service.get("OneBot V11", "12345678")
-    assert binding is not None
-    assert binding.divingfish_username == "隐私玩家"
-
-
-@pytest.mark.asyncio
 async def test_bind_divingfish_rejects_username_arg(app: App, db):
-    """「绑定水鱼 <用户名>」：OAuth 指令不收参数，软引导到「绑定水鱼用户名」
-    且不落库（拒绝输入不 ensure）。"""
+    """「绑定水鱼 <用户名>」：OAuth-only 指令不收参数且不落库。"""
     from nonebot_plugin_awmc_helper.plugins import bind
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
@@ -154,15 +65,15 @@ async def test_bind_divingfish_rejects_username_arg(app: App, db):
         app,
         bind.df_bind,
         "绑定水鱼 测试者",
-        "「绑定水鱼」是 OAuth 授权指令，不接收参数。\n"
-        "绑定用户名公开查询请发送「绑定水鱼用户名 测试者」",
+        "「绑定水鱼」是 OAuth 授权指令，不接收参数；"
+        "请直接发送「绑定水鱼」获取授权链接。",
     )
     assert await binding_service.get("OneBot V11", "12345678") is None
 
 
 @pytest.mark.asyncio
 async def test_bind_divingfish_noarg_without_oauth(app: App, db):
-    """「绑定水鱼」无参 + OAuth 未配置：管理员配置提示 + 用户名档引导，不落库。"""
+    """「绑定水鱼」无参 + OAuth 未配置：管理员配置提示，不落库。"""
     from nonebot_plugin_awmc_helper.plugins import bind
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
@@ -171,50 +82,26 @@ async def test_bind_divingfish_noarg_without_oauth(app: App, db):
         bind.df_bind,
         "绑定水鱼",
         "BOT 管理员尚未配置水鱼 OAuth\n"
-        "（AWMC_DIVINGFISH_OAUTH_CLIENT_ID/SECRET）。\n"
-        "仍可直接绑定：绑定水鱼用户名 <水鱼用户名>（公开查询）",
+        "（AWMC_DIVINGFISH_OAUTH_CLIENT_ID/SECRET），当前无法完成水鱼绑定",
     )
     assert await binding_service.get("OneBot V11", "12345678") is None
 
 
 @pytest.mark.asyncio
-async def test_bind_divingfish_token(app: App, db):
+async def test_bindings_expose_only_oauth_paths():
+    """旧用户名/Import-Token/人工 Token 绑定入口已从插件与帮助注册表移除。"""
     from nonebot_plugin_awmc_helper.plugins import bind
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.help import help_registry
 
-    await _assert_reply(
-        app,
-        bind.df_token,
-        "绑定水鱼token abc-def-1234567890",
-        "已保存水鱼 Import-Token（仅存于本机数据库，用于查询全量成绩）",
-    )
-    binding = await binding_service.get("OneBot V11", "12345678")
-    assert binding is not None
-    assert binding.divingfish_import_token == "abc-def-1234567890"
+    assert not hasattr(bind, "df_user")
+    assert not hasattr(bind, "df_token")
+    for name in ("绑定水鱼用户名", "绑定水鱼token"):
+        assert help_registry.lookup_command(name) is None
 
 
 @pytest.mark.asyncio
-async def test_bind_divingfish_rejects_token_lookalike(app: App, db):
-    """「绑定水鱼用户名 <Import-Token>」：形似 token 的参数软引导且不落库。
-
-    生产事故（2026-09-28）：token 被当用户名落库后 b50 按用户名查必败。
-    """
-    from nonebot_plugin_awmc_helper.plugins import bind
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
-
-    await _assert_reply(
-        app,
-        bind.df_user,
-        f"绑定水鱼用户名 {'c9ab' * 32}",
-        "这串内容像是水鱼 Import-Token 而不是用户名，为避免误绑未做保存：\n"
-        "保存 Token 请发送「绑定水鱼token <Import-Token>」；\n"
-        "绑定公开查询请发送「绑定水鱼用户名 <水鱼用户名>」（水鱼个人页显示的用户名）。",
-    )
-    assert await binding_service.get("OneBot V11", "12345678") is None
-
-
-@pytest.mark.asyncio
-async def test_bind_lxns_direct_and_switch(app: App, db):
+async def test_bind_lxns_rejects_direct_credentials(app: App, db):
+    """「绑定落雪 <好友码|Token>」不再接受人工凭据，且不落库。"""
     from nonebot_plugin_awmc_helper.plugins import bind
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
@@ -222,22 +109,28 @@ async def test_bind_lxns_direct_and_switch(app: App, db):
         app,
         bind.lx_bind,
         "绑定落雪 123456789",
-        "已绑定落雪好友码 123456789（需要部署配置开发者 Token 才能查询）",
+        "「绑定落雪」是 OAuth 授权指令，不接收参数；"
+        "请直接发送「绑定落雪」获取授权链接。",
     )
-    binding = await binding_service.get("OneBot V11", "12345678")
-    assert binding is not None
-    assert binding.lxns_friend_code == 123456789
+    assert await binding_service.get("OneBot V11", "12345678") is None
 
-    # 数据源切换到落雪（已有好友码，允许）
-    await _assert_reply(app, bind.set_provider, "数据源 1", "数据源已切换为落雪")
-    # 未配置水鱼凭据 → 切回水鱼仍可（公开查询）
-    await _assert_reply(app, bind.set_provider, "数据源 0", "数据源已切换为水鱼")
-    # 无落雪凭据的用户切换 → 拒绝
+
+@pytest.mark.asyncio
+async def test_provider_switch_requires_oauth(app: App, db):
+    """没有对应 OAuth 凭据的用户不能切换数据源。"""
+    from nonebot_plugin_awmc_helper.plugins import bind
+
     await _assert_reply(
         app,
         bind.set_provider,
         "数据源 1",
-        "尚未绑定落雪查分器，无法切换数据源",
+        "尚未绑定落雪查分器：落雪查分器仅支持 OAuth 绑定，请发送「绑定落雪」完成授权",
+    )
+    await _assert_reply(
+        app,
+        bind.set_provider,
+        "数据源 0",
+        "尚未绑定水鱼查分器：水鱼查分器仅支持 OAuth 绑定，请发送「绑定水鱼」完成授权",
         user_id=999,
     )
 
@@ -397,7 +290,7 @@ async def test_df_oauth_device_flow(app: App, db, monkeypatch):
             bind.df_bind,
             "绑定水鱼",
             (
-                "水鱼已要求所有成绩写入走 OAuth 授权，请完成一次绑定：\n\n"
+                "水鱼查分器统一使用 OAuth 授权，请完成一次绑定：\n\n"
                 "1. 打开以下链接并登录水鱼账号，授权本 BOT 访问您的水鱼查分器数据\n"
                 "=======================\n"
                 "https://auth.diving-fish.com/device?user_code=BCDF-GHJK-LMNP\n"
@@ -531,8 +424,11 @@ async def test_df_oauth_completion_profile_sync(
     monkeypatch.setattr(plugin_config, "awmc_divingfish_oauth_client_secret", "sec")
 
     binding = await binding_service.ensure("OneBot V11", "12345678")
+    binding.service = ""  # 模拟 OAuth-only 迁移清理后的旧行
+    await binding_service._save(binding)
     if bound is not None:  # 存量误绑行：服务层直造，绕过入口验证
-        await binding_service.bind_divingfish_username(binding, bound)
+        binding.divingfish_username = bound
+        await binding_service._save(binding)
     external_id = bound or "12345678"
     expect_ref = "ref:" + hashlib.sha256(f"cid:{external_id}".encode()).hexdigest()
     pending_bindings.start("OneBot V11", "12345678", "divingfish", ttl=600)
@@ -575,6 +471,7 @@ async def test_df_oauth_completion_profile_sync(
 
     row = await store.get_binding("OneBot V11", "12345678")
     assert row is not None
+    assert row.service == "divingfish"
     assert row.divingfish_oauth is True
     assert row.divingfish_username == (expect_username or bound)
     assert not pending_bindings.is_active("OneBot V11", "12345678", "divingfish")
@@ -605,10 +502,8 @@ async def test_df_subject_derivable_regardless_of_service(db, monkeypatch):
 def test_bind_command_names_disjoint():
     """on_command 的命令名/别名两两不相交（撞名回归测试）。
 
-    「水鱼授权码」曾同时是 df_token 的别名与 df_code 的命令名：同优先级
-    matcher 在 NoneBot 中并发运行（block 只截断向更低优先级的传播），
-    两条会同时响应——确认码被当 Import-Token 落库污染凭据。matcher 级
-    nonebug 测试绕过真实 dispatch，测不出这类撞名，只能结构化断言。
+    注册表与 matcher 任何路径都不得出现重名；结构性断言可捕获 nonebug
+    绕过真实 dispatch 时测不到的同级并发响应。
     """
     from nonebot.rule import CommandRule
 
@@ -617,8 +512,6 @@ def test_bind_command_names_disjoint():
     owners: dict[str, str] = {}
     matchers = [
         bind.df_bind,
-        bind.df_user,
-        bind.df_token,
         bind.lx_bind,
         bind.lx_code,
         bind.df_code,
@@ -825,16 +718,12 @@ async def test_chunithm_group_switch(app: App, db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.asyncio
 async def test_lxns_bind_syncs_chunithm_profile(app: App, db, monkeypatch):
-    """绑定按数据源不分游戏（2026-12-04 用户拍板：「绑定中二落雪」指令撤销）：
-    落雪授权/绑定一次舞萌/中二通用，「绑定落雪」完成后 best-effort 自动同步中二侧
-    （个人 API 拿中二好友码落 profile(chunithm) 并置中二数据源为落雪），且不干扰
-    舞萌好友码与数据源；个人 API 404（未同步中二数据）静默不阻塞绑定完成文案。
-    """
+    """落雪 OAuth 授权码回填：落库 token 链并 best-effort 同步中二资料。"""
     import respx
 
     from nonebot_plugin_awmc_helper.plugins import bind
+    from nonebot_plugin_awmc_helper.core.ext import lxns as lxns_ext
     from nonebot_plugin_awmc_helper.core.binding import (
         SERVICE_LXNS,
         binding_service,
@@ -848,47 +737,65 @@ async def test_lxns_bind_syncs_chunithm_profile(app: App, db, monkeypatch):
     test_client = ChunithmLxnsClient(developer_token="dev-tok")
     monkeypatch.setattr(src, "_client", lambda: test_client)
 
-    # 1) 已有落雪 OAuth token 的用户手动直绑（带 token 参数）：同步中二侧
+    # 1) OAuth 授权码回填：token + refresh_token 一起落库，同步中二侧
     player_data = {
         "name": "ChuOAuthPlayer",
         "rating": 16.80,
         "friend_code": 9998887776665,
         "level": 60,
     }
+
+    async def fake_fetch(_code: str):
+        return lxns_ext.LxnsToken(
+            access_token="shared-jwt",
+            refresh_token="shared-refresh",
+            friend_code=9998887776665,
+        )
+
+    monkeypatch.setattr(lxns_ext, "fetch_token", fake_fetch)
     with respx.mock(assert_all_called=True) as m:
         m.get("https://maimai.lxns.net/api/v0/user/chunithm/player").respond(
             json={"success": True, "code": 200, "data": player_data}
         )
         await _assert_reply(
             app,
-            bind.lx_bind,
-            "绑定落雪 shared-jwt",
+            bind.lx_code,
+            "落雪授权码 ABCD-EFGH-IJKL",
             "落雪授权完成（舞萌/中二通用）！已同步中二资料：ChuOAuthPlayer"
             "（好友码 9998887776665），中二数据源设为落雪",
         )
-    # 舞萌与中二档案互不串（D6 验收项）
     mai_after = await binding_service.get("OneBot V11", "12345678")
     chu_after = await binding_service.get_profile(
         "OneBot V11", "12345678", GAME_CHUNITHM
     )
     assert mai_after is not None
     assert mai_after.lxns_token == "shared-jwt"
+    assert mai_after.lxns_refresh_token == "shared-refresh"
     assert chu_after is not None
     assert chu_after.service == "lxns"
     assert chu_after.lxns_friend_code == 9998887776665
 
-    # 2) 个人 API 404（未同步中二数据）→ 静默，仅出落雪绑定成功文案
+    # 2) 授权成功但中二个人 API 404（未同步中二数据）→ 静默，仍完成 OAuth 绑定
     b2 = await binding_service.ensure("OneBot V11", "22334455")
     assert b2 is not None
+
+    async def fake_fetch_unsync(_code: str):
+        return lxns_ext.LxnsToken(
+            access_token="unsync-jwt",
+            refresh_token="unsync-refresh",
+            friend_code=1112223334445,
+        )
+
+    monkeypatch.setattr(lxns_ext, "fetch_token", fake_fetch_unsync)
     with respx.mock(assert_all_called=True) as m:
         m.get("https://maimai.lxns.net/api/v0/user/chunithm/player").respond(
             status_code=404
         )
         await _assert_reply(
             app,
-            bind.lx_bind,
-            "绑定落雪 jwt-unsync",
-            "已绑定落雪个人 Token（仅存于本机数据库）",
+            bind.lx_code,
+            "落雪授权码 JKLM-NPQR-STUV",
+            "落雪绑定成功，好友码 1112223334445",
             user_id=22334455,
         )
     assert (
@@ -903,13 +810,21 @@ async def test_chu_provider_theme_and_mybind_isolated(app: App, db):
     切到中二后改数据源/主题只写 profile(chunithm)，舞萌偏好原封不动；
     「我的绑定」按游戏分列展示。
     """
+    from mocks import seed_divingfish_oauth
+
     from nonebot_plugin_awmc_helper.plugins import bind
     from nonebot_plugin_awmc_helper.core.binding import binding_service
     from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
 
     # 舞萌先设为 落雪 + circle
     b = await binding_service.ensure("OneBot V11", "12345678")
-    await binding_service.bind_lxns(b, token="tok", friend_code=123456)
+    await seed_divingfish_oauth(b, "tester")
+    await binding_service.bind_lxns(
+        b,
+        token="tok",
+        refresh_token="refresh",
+        friend_code=123456,
+    )
     await binding_service.set_theme(b, "circle")
 
     # 切到中二：改数据源为水鱼（0）、主题为 mint（0），NET（2）被拒
@@ -940,8 +855,10 @@ async def test_chu_provider_theme_and_mybind_isolated(app: App, db):
         "我的绑定",
         "当前游戏：中二节奏\n"
         "数据源：落雪\n"
+        "水鱼用户名：tester\n"
+        "水鱼 OAuth：已授权\n"
+        "落雪 OAuth：已授权\n"
         "落雪好友码：123456\n"
-        "落雪 Token：tok****\n"
         "主题：圆圈版式\n"
         "【中二节奏】\n"
         "中二数据源：水鱼\n"

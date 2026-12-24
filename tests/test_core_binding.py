@@ -29,11 +29,13 @@ async def songs(db):
 
 @pytest.mark.asyncio
 async def test_binding_ensure_and_identifier(db):
+    from mocks import seed_divingfish_oauth
     from maimai_py import PlayerIdentifier
 
     from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE, DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.binding import (
         SERVICE_LXNS,
+        DF_OAUTH_ONLY_HINT,
         SERVICE_DIVINGFISH,
         BindingError,
         binding_service,
@@ -46,27 +48,36 @@ async def test_binding_ensure_and_identifier(db):
     profile = await binding_service.get_profile("qq", "10001", "maimai")
     assert profile is not None
     assert profile.theme == THEME_CIRCLE
-    # 空 QQ 绑定 → qq 公开查询凭据可用
-    ident = binding_service.identifier(binding)
-    assert ident.qq == 10001
+    # 自动建行只有默认 source，未完成 OAuth 不可装配查询凭据
+    with pytest.raises(BindingError, match=DF_OAUTH_ONLY_HINT):
+        binding_service.identifier(binding)
 
     # 非 QQ 平台且无凭据 → 不可查
     binding2 = await binding_service.ensure("discord", "20002")
     with pytest.raises(BindingError):
         binding_service.identifier(binding2)
 
-    # 水鱼用户名绑定
-    await binding_service.bind_divingfish_username(binding, "tester")
+    # OAuth 完成态（用户名由授权资料同步得到，不再人工绑定）
+    await seed_divingfish_oauth(binding, "tester")
     got = await binding_service.get("qq", "10001")
     assert got is not None
     assert got.divingfish_username == "tester"
+    ident = binding_service.identifier(got)
+    assert ident.username == "tester"
+    assert ident.qq is None
+    assert str(ident.credentials).startswith("ref:")
 
     # 落雪切换：无凭据拒绝
     from nonebot_plugin_awmc_helper.core.binding import BindingError as BE
 
     with pytest.raises(BE):
         await binding_service.set_service(binding, SERVICE_LXNS)
-    await binding_service.bind_lxns(binding, token="jwt-token", friend_code=123456)
+    await binding_service.bind_lxns(
+        binding,
+        token="jwt-token",
+        refresh_token="refresh-token",
+        friend_code=123456,
+    )
     await binding_service.set_service(binding, SERVICE_LXNS)
     got = await binding_service.get("qq", "10001")
     assert got is not None
@@ -109,6 +120,7 @@ async def test_identifier_qq_semantics(db):
     adapter 名即平台语义，session_keys 统一产出）：user_id 应照常按 QQ 号装配
     水鱼凭据，与 Hoshino 迁移数据（历史键 "qq"）同等对待；真正的非 QQ 平台
     仍不可查。"""
+    from mocks import seed_divingfish_oauth
     from nonebot_plugin_uninfo import User, Scene, Session, SceneType
 
     from nonebot_plugin_awmc_helper.core.binding import (
@@ -132,6 +144,9 @@ async def test_identifier_qq_semantics(db):
     assert (platform, user_id) == ("OneBot V11", "30003")
 
     binding = await binding_service.ensure(platform, user_id)
+    with pytest.raises(BindingError):
+        binding_service.identifier(binding)
+    await seed_divingfish_oauth(binding, "")
     ident = binding_service.identifier(binding)
     assert ident.qq == 30003
 
@@ -218,7 +233,6 @@ async def test_lxns_refresh_concurrent_single_call(db, songs, monkeypatch):
     后到者的重读走不同池化连接，全量压测下本测试偶发抓到双次续期。"""
     import asyncio
 
-    from nonebot_plugin_awmc_helper.core import store
     from nonebot_plugin_awmc_helper.config import plugin_config
     from nonebot_plugin_awmc_helper.core.ext import lxns as lxns_ext
     from nonebot_plugin_awmc_helper.core.binding import binding_service
@@ -228,9 +242,12 @@ async def test_lxns_refresh_concurrent_single_call(db, songs, monkeypatch):
     monkeypatch.setattr(plugin_config, "awmc_lxns_redirect_uri", "http://localhost/cb")
 
     binding = await binding_service.ensure("OneBot V11", "30007")
-    await binding_service.bind_lxns(binding, token="old-token", friend_code=123)
-    binding.lxns_refresh_token = "rt-old"
-    await store.save_binding(binding)
+    await binding_service.bind_lxns(
+        binding,
+        token="old-token",
+        refresh_token="rt-old",
+        friend_code=123,
+    )
 
     calls = []
 
@@ -263,57 +280,54 @@ async def test_lxns_refresh_concurrent_single_call(db, songs, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_divingfish_identifier_shapes(db):
-    """水鱼凭据装配形状（2026-09-26 at 代查定案）：
-
-    - 公开键（identifier，bests/players/minfo）：绑定用户名优先且不带 qq——
-      maimai_py 的 ``_as_diving_fish`` 中 qq 优先，同时携带会在
-      「聊天 QQ ≠ 水鱼账号 QQ」时查错账号；
-    - 全量键（full_identifier，scores/plates）：Import-Token 优先且不带
-      username——maimai_py 把 username+credentials 当「账号+密码」登录水鱼；
-    - 仅 Import-Token：公开键缺失（非 QQ 平台给专项文案），全量键
-      credentials-only（对齐 score-updater 的用法），has_usable 仍为可用。
-    """
+    """水鱼凭据装配只接受 OAuth subject；旧 Import-Token/公开键均失效。"""
     from nonebot_plugin_awmc_helper.core.store import UserBinding
     from nonebot_plugin_awmc_helper.core.binding import (
+        DF_OAUTH_ONLY_HINT,
         SERVICE_DIVINGFISH,
         BindingError,
         binding_service,
     )
 
-    # 用户名绑定：公开键 = 用户名（不带 qq）
+    ref = f"ref:{'a' * 64}"
+
+    # 仅有用户名或旧 Import-Token：均不再构成凭据
     b = UserBinding(
         platform="OneBot V11",
         user_id="10001",
         service=SERVICE_DIVINGFISH,
         divingfish_username="fish",
+        divingfish_import_token="tok",
     )
+    with pytest.raises(BindingError, match=DF_OAUTH_ONLY_HINT):
+        binding_service.identifier(b)
+    assert not binding_service.has_usable_credentials(b)
+
+    # OAuth 完成：公开键 = 同步用户名（不带 qq），全量/单曲共用 subject
+    b.divingfish_oauth = True
+    b.divingfish_ref = ref
     ident = binding_service.identifier(b)
     assert ident.username == "fish"
     assert ident.qq is None
-    assert ident.credentials is None
+    assert ident.credentials == ref
+    assert binding_service.full_identifier(b).credentials == ref
+    assert binding_service.has_usable_credentials(b)
 
-    # 用户名 + Import-Token 并存：公开键仍为用户名；全量键走 Import-Token
-    b.divingfish_import_token = "tok"
-    ident_full = binding_service.full_identifier(b)
-    assert ident_full.credentials == "tok"
-    assert ident_full.username is None
-
-    # 仅 Import-Token（非 QQ 平台）：公开键缺失 → 专项文案；全量可查
+    # 即使旧 Import-Token 仍在库，也不参与任何路由
     b2 = UserBinding(
         platform="telegram",
         user_id="u1",
         service=SERVICE_DIVINGFISH,
         divingfish_import_token="tok",
     )
-    with pytest.raises(BindingError, match="用户名或 QQ"):
+    with pytest.raises(BindingError, match=DF_OAUTH_ONLY_HINT):
         binding_service.identifier(b2)
-    full = binding_service.full_identifier(b2)
-    assert full.credentials == "tok"
-    assert full.qq is None
-    assert binding_service.has_usable_credentials(b2)
+    assert not binding_service.has_usable_credentials(b2)
 
-    # 无任何凭据（QQ 平台）：公开键 = QQ 兜底
+    # OAuth 完成且未同步用户名：公开键走 QQ
     b3 = UserBinding(platform="OneBot V11", user_id="10002", service=SERVICE_DIVINGFISH)
+    b3.divingfish_oauth = True
+    b3.divingfish_ref = ref
     assert binding_service.identifier(b3).qq == 10002
 
 
@@ -321,6 +335,8 @@ async def test_divingfish_identifier_shapes(db):
 async def test_resolve_query_at_chain(db):
     """代查目标解析链：无 at → ensure 发送者；有 at → 目标行只读 →
     QQ 平台水鱼临时绑定（不落库）→ 非 QQ 平台 None（调用方降级）。"""
+    from mocks import seed_divingfish_oauth
+
     from nonebot_plugin_awmc_helper.core import store
     from nonebot_plugin_awmc_helper.core.binding import (
         SERVICE_DIVINGFISH,
@@ -334,17 +350,18 @@ async def test_resolve_query_at_chain(db):
     assert await store.get_binding("OneBot V11", "10001") is not None
 
     # at 有行：只读复用目标行，不新建
-    await binding_service.bind_divingfish_username(b, "fishuser")
+    await seed_divingfish_oauth(b, "fishuser")
     b2 = await binding_service.resolve_query("OneBot V11", "10002", "10001")
     assert b2 is not None
     assert b2.divingfish_username == "fishuser"
     assert await store.get_binding("OneBot V11", "10002") is None  # 发送者未落库
 
-    # at 无行（QQ 平台）：临时水鱼绑定，查询后不落库
+    # at 无行（QQ 平台）：仍解析临时水鱼行，但无 OAuth 不被门禁视为可用
     b3 = await binding_service.resolve_query("OneBot V11", "10002", "10003")
     assert b3 is not None
     assert b3.service == SERVICE_DIVINGFISH
     assert b3.user_id == "10003"
+    assert not binding_service.has_usable_credentials(b3)
     assert await store.get_binding("OneBot V11", "10003") is None
 
     # at 无行（非 QQ 平台）：None → 由调用方给出「无法代查」降级
@@ -398,7 +415,7 @@ async def test_divingfish_subject_frozen_ref(db, monkeypatch):
     monkeypatch.setattr(plugin_config, "awmc_divingfish_oauth_client_secret", "sec")
 
     binding = await binding_service.ensure("OneBot V11", "10001")
-    await binding_service.bind_divingfish_username(binding, "bogus")
+    await binding_service.learn_divingfish_username(binding, "bogus")
     derived = "ref:" + hashlib.sha256(b"cid:bogus").hexdigest()
     assert binding_service.divingfish_subject(binding) == derived
 
@@ -407,7 +424,7 @@ async def test_divingfish_subject_frozen_ref(db, monkeypatch):
     got = await binding_service.get("OneBot V11", "10001")
     assert got is not None
     assert got.divingfish_ref == derived
-    await binding_service.bind_divingfish_username(got, "real")
+    await binding_service.learn_divingfish_username(got, "real")
     assert binding_service.divingfish_subject(got) == derived
 
     # 冻结值优先于现算：即便 OAuth 凭据未配置也原样返回
@@ -417,10 +434,8 @@ async def test_divingfish_subject_frozen_ref(db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_bind_username_freezes_legacy_oauth_row(db, monkeypatch):
-    """冻结上线前完成授权的存量行（divingfish_ref 为空）：「绑定水鱼用户名」
-    必须先冻结当前派生（QQ 摘要 = consent 当时所用）再改名，否则 subject
-    随用户名漂移、换票 consent_required（2026-11-06 补缺口）。"""
+async def test_learn_username_freezes_legacy_oauth_row(db, monkeypatch):
+    """OAuth 资料同步改名时，必须先冻结存量行当前派生 ref。"""
     import hashlib
 
     from nonebot_plugin_awmc_helper.core import store
@@ -437,16 +452,16 @@ async def test_bind_username_freezes_legacy_oauth_row(db, monkeypatch):
     assert legacy.divingfish_ref is None
     assert binding_service.divingfish_subject(legacy) == qq_ref
 
-    await binding_service.bind_divingfish_username(legacy, "fishuser")
+    await binding_service.learn_divingfish_username(legacy, "fishuser")
     got = await store.get_binding("OneBot V11", "30001")
     assert got is not None
     assert got.divingfish_username == "fishuser"
     assert got.divingfish_ref == qq_ref
     assert binding_service.divingfish_subject(got) == qq_ref
 
-    # 未授权行改名不冻结（无 consent 可保，派生如旧随用户名走）
+    # 未授权行仅记公开键，不冻结（不能伪造 OAuth 证据）
     plain = await binding_service.ensure("OneBot V11", "30002")
-    await binding_service.bind_divingfish_username(plain, "other")
+    await binding_service.learn_divingfish_username(plain, "other")
     assert plain.divingfish_ref is None
     assert binding_service.divingfish_subject(plain) == (
         "ref:" + hashlib.sha256(b"cid:other").hexdigest()
@@ -503,7 +518,7 @@ async def test_sync_divingfish_profile(db, monkeypatch):
     assert sync.status == "unchanged"
 
     # 不一致（误绑/他人用户名）：以授权账号为准，subject 仍冻结
-    await binding_service.bind_divingfish_username(got, "bogus")
+    await binding_service.learn_divingfish_username(got, "bogus")
     sync = await binding_service.sync_divingfish_profile(got, "tok-3")
     assert (sync.status, sync.old, sync.new) == ("updated", "bogus", "real_name")
     assert got.divingfish_username == "real_name"
@@ -531,10 +546,10 @@ async def test_sync_divingfish_profile(db, monkeypatch):
 async def test_resolve_session_query_game_dual_game(db):
     """多游戏 @代查目标解析（D11 / §1.15）：
     - 无 at：发送者建绑定行与 profile(chunithm)；
-    - 有 at 且目标无行（QQ 平台）：只读不建行，回落临时水鱼档案（凭 QQ 公开查）；
-    - 有 at 且目标仅绑舞萌无中二档案（QQ 平台）：只读不建中二档案，回落临时水鱼档案；
-    - 有 at 且目标有中二落雪好友码：返回目标真实档案，凭据门禁通过；
-    - 非 QQ 平台无行或无中二落雪凭据：凭据门禁不通过。
+    - 有 at 且目标无行（QQ 平台）：只读不建行，但临时水鱼档案无 OAuth 不通过；
+    - 有 at 且目标仅绑舞萌无中二档案：只读不建中二档案，无 OAuth 不通过；
+    - 有 at 且目标有完整落雪 OAuth：返回目标真实档案，凭据门禁通过；
+    - 非 QQ 平台无行：凭据门禁不通过。
     """
     from types import SimpleNamespace
 
@@ -574,7 +589,7 @@ async def test_resolve_session_query_game_dual_game(db):
     assert p_self.service == SERVICE_LXNS
     assert not binding_service.has_game_credentials(b_self, p_self, GAME_CHUNITHM)
 
-    # 2) @ 未绑定 QQ 用户：不落库建行，回退临时水鱼档案，门禁放行
+    # 2) @ 未绑定 QQ 用户：不落库建行，临时水鱼档案无 OAuth 不放行
     b_tmp, p_tmp, at_tmp = await resolve_session_query_game(
         _qq_sess("91001"), _at_event("91002"), GAME_CHUNITHM
     )
@@ -582,7 +597,7 @@ async def test_resolve_session_query_game_dual_game(db):
     assert b_tmp is not None
     assert p_tmp is not None
     assert p_tmp.service == SERVICE_DIVINGFISH
-    assert binding_service.has_game_credentials(b_tmp, p_tmp, GAME_CHUNITHM)
+    assert not binding_service.has_game_credentials(b_tmp, p_tmp, GAME_CHUNITHM)
     assert await store.get_binding("OneBot V11", "91002") is None
     assert await store.get_profile("OneBot V11", "91002", GAME_CHUNITHM) is None
 
@@ -594,11 +609,19 @@ async def test_resolve_session_query_game_dual_game(db):
     assert b_mai_only is not None
     assert p_mai_only is not None
     assert p_mai_only.service == SERVICE_DIVINGFISH
-    assert binding_service.has_game_credentials(b_mai_only, p_mai_only, GAME_CHUNITHM)
+    assert not binding_service.has_game_credentials(
+        b_mai_only, p_mai_only, GAME_CHUNITHM
+    )
     assert await store.get_profile("OneBot V11", "91003", GAME_CHUNITHM) is None
 
-    # 4) @ 已有中二落雪好友码的目标：返回目标真实档案，门禁放行
+    # 4) @ 已有完整落雪 OAuth 的目标：返回真实档案，门禁放行
     b_fc = await binding_service.ensure("OneBot V11", "91004")
+    await binding_service.bind_lxns(
+        b_fc,
+        token="jwt-target",
+        refresh_token="rt-target",
+        friend_code=1234567890123,
+    )
     p_fc = await binding_service.profile_of(b_fc, GAME_CHUNITHM)
     await binding_service.bind_chunithm_friend_code(p_fc, 1234567890123)
     b_got, p_got, _ = await resolve_session_query_game(

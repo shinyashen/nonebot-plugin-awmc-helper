@@ -517,7 +517,12 @@ async def test_chart_card_b50_side_by_version(monkeypatch):
             ),
         ],
     )
-    binding = UserBinding(platform="OneBot V11", user_id="12345678")
+    binding = UserBinding(
+        platform="OneBot V11",
+        user_id="12345678",
+        divingfish_oauth=True,
+        divingfish_ref=f"ref:{'0' * 64}",
+    )
     b35 = [
         _best_entry(100 + i, SongType.STANDARD, LevelIndex.MASTER, 400 - i)
         for i in range(30)

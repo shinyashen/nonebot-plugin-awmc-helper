@@ -200,7 +200,9 @@ async def test_facade_gates_unsupported(db, songs, monkeypatch):
     assert ms.rating_b15 == 0
 
     lx_binding = await binding_service.ensure("qq", "70002")
-    await binding_service.bind_lxns(lx_binding, token="t", friend_code=123456)
+    await binding_service.bind_lxns(
+        lx_binding, token="t", refresh_token="rt", friend_code=123456
+    )
     with pytest.raises(UserScoreError, match="落雪数据源暂不支持RA 排名"):
         await score_service.get_my_ranking(lx_binding)
 
@@ -208,6 +210,7 @@ async def test_facade_gates_unsupported(db, songs, monkeypatch):
 async def test_my_ranking_divingfish(db, songs, monkeypatch):
     """水鱼我的排名：榜单定位逻辑随适配器迁移后的正常路径与未上榜路径。"""
     import respx
+    from mocks import seed_divingfish_oauth
 
     from nonebot_plugin_awmc_helper.core.score import score_service
     from nonebot_plugin_awmc_helper.core.binding import binding_service
@@ -232,7 +235,7 @@ async def test_my_ranking_divingfish(db, songs, monkeypatch):
         "charts": {"sd": [], "dx": []},
     }
     binding = await binding_service.ensure("qq", "70003")
-    await binding_service.bind_divingfish_username(binding, "tester")
+    await seed_divingfish_oauth(binding, "tester")
     with respx.mock(assert_all_called=False) as m:
         m.post("https://www.diving-fish.com/api/maimaidxprober/query/player").respond(
             json=payload
@@ -247,11 +250,11 @@ async def test_my_ranking_divingfish(db, songs, monkeypatch):
 # ---------------------------------------------------------------- 中二双源 respx（C2）
 
 
-async def test_chu_lxns_source_oauth_and_dev_fallback(db, monkeypatch):
-    """落雪中二适配器：
+async def test_chu_lxns_source_oauth_only(db, monkeypatch):
+    """落雪中二适配器（OAuth-only）：
     - OAuth Bearer 走个人 API 并自动学中二好友码落 profile(chunithm)；
     - 个人 API 404（未同步中二数据）且无好友码 → 给出同步引导文案；
-    - 无 token 仅有好友码 → 走开发者 API；403 → 中二侧隐私文案；
+    - 只有好友码而无 OAuth → 门禁不通过、不发开发者 API；
     - TREND 能力正常返回。
     """
     import respx
@@ -311,7 +314,12 @@ async def test_chu_lxns_source_oauth_and_dev_fallback(db, monkeypatch):
 
     # 1) OAuth Bearer 走个人 API + 自动学中二好友码
     binding = await binding_service.ensure("qq", "80001")
-    await binding_service.bind_lxns(binding, token="chu-jwt", friend_code=111111)
+    await binding_service.bind_lxns(
+        binding,
+        token="chu-jwt",
+        refresh_token="chu-rt",
+        friend_code=111111,
+    )
     profile = await binding_service.profile_of(binding, GAME_CHUNITHM)
     assert profile.lxns_friend_code is None
 
@@ -355,7 +363,9 @@ async def test_chu_lxns_source_oauth_and_dev_fallback(db, monkeypatch):
 
     # 2) 个人 API 404（未同步中二数据）且无好友码 → 提示先同步
     b_unsync = await binding_service.ensure("qq", "80002")
-    await binding_service.bind_lxns(b_unsync, token="chu-jwt-2", friend_code=None)
+    await binding_service.bind_lxns(
+        b_unsync, token="chu-jwt-2", refresh_token="chu-rt-2", friend_code=None
+    )
     p_unsync = await binding_service.profile_of(b_unsync, GAME_CHUNITHM)
     with respx.mock(assert_all_called=False) as m:
         m.get("https://maimai.lxns.net/api/v0/user/chunithm/player").respond(
@@ -367,26 +377,28 @@ async def test_chu_lxns_source_oauth_and_dev_fallback(db, monkeypatch):
         with pytest.raises(UserScoreError, match="尚未同步中二节奏数据"):
             await src.chu_b50(b_unsync, p_unsync)
 
-    # 3) 仅好友码（@代查他人 / fallback）：走开发者 API，403 → 中二隐私提示
+    # 3) 仅好友码：不再构成 OAuth 凭据，不触发开发者 API
     b_fc = await binding_service.ensure("qq", "80003")
     p_fc = await binding_service.profile_of(b_fc, GAME_CHUNITHM)
     await binding_service.bind_chunithm_friend_code(p_fc, 9876543210123)
-    with respx.mock(assert_all_called=True) as m:
-        m.get("https://maimai.lxns.net/api/v0/chunithm/player/9876543210123").respond(
-            status_code=403
-        )
-        with pytest.raises(UserScoreError, match="隐私设置"):
+    with respx.mock(assert_all_called=False) as m:
+        dev_route = m.get(
+            "https://maimai.lxns.net/api/v0/chunithm/player/9876543210123"
+        ).respond(status_code=403)
+        with pytest.raises(UserScoreError, match="仅支持 OAuth"):
             await src.chu_player(b_fc, p_fc)
+    assert not dev_route.called
 
 
 async def test_chu_divingfish_source_public_and_records(db):
-    """水鱼中二适配器：
+    """水鱼中二适配器（OAuth-only）：
     - 公开 query/player（用户名优先不带 qq / QQ 公开查 / b50 <用户名> 公开代查）；
     - fc 简写（fc/aj/ajc）归一为 ChuFullComboType + 分数推导 rank；
-    - Import-Token 读 /player/records 全量成绩；
+    - OAuth Bearer 读 /player/records 全量成绩；
     - TREND 走 SourceBase 默认拒答。
     """
     import respx
+    from mocks import seed_divingfish_oauth
 
     from nonebot_plugin_awmc_helper.core.binding import (
         SERVICE_DIVINGFISH,
@@ -443,11 +455,13 @@ async def test_chu_divingfish_source_public_and_records(db):
     }
 
     binding = await binding_service.ensure("qq", "80004")
-    await binding_service.bind_divingfish_username(binding, "df_tester")
-    await binding_service.bind_divingfish_token(binding, "imp-tok")
+    await seed_divingfish_oauth(binding, "df_tester")
     profile = await binding_service.profile_of(binding, GAME_CHUNITHM)
 
     with respx.mock(assert_all_called=True) as m:
+        r_token = m.post("https://auth.diving-fish.com/oauth/token").respond(
+            json={"access_token": "at-df", "expires_in": 300}
+        )
         r_pub = m.post(
             "https://www.diving-fish.com/api/chunithmprober/query/player"
         ).respond(json=df_payload)
@@ -467,7 +481,8 @@ async def test_chu_divingfish_source_public_and_records(db):
 
     # 有用户名时不带 qq（防聊天 QQ ≠ 水鱼 QQ 查错账号）
     assert r_pub.calls[0].request.content == b'{"username":"df_tester"}'
-    assert r_rec.calls[0].request.headers["Import-Token"] == "imp-tok"
+    assert r_token.called
+    assert r_rec.calls[0].request.headers["Authorization"] == "Bearer at-df"
     assert res.rating == 15.88
     assert res.player is None
     assert res.player_name == "水鱼中二玩家"
@@ -535,7 +550,7 @@ async def test_get_player_oauth_fallback(db, songs, monkeypatch):
       记录端点顶层资料出卡头，并记下授权账号用户名（subject 冻结在 QQ 摘要），
       下次直接走公开键；
     - 账号未同意水鱼用户协议：记录端点 403 → 专项处置文案（而非「没有找到」）；
-    - 未授权：行为不变，按原「没有找到这个玩家」收口、不发 OAuth 请求。
+    - 未完成 OAuth：入口直接引导授权，不发任何水鱼请求。
     """
     import hashlib
 
@@ -616,12 +631,12 @@ async def test_get_player_oauth_fallback(db, songs, monkeypatch):
             await score_service.get_player(pending)
     assert str(ei.value) == DF_AGREEMENT_HINT
 
-    # 未授权：行为不变（不发 OAuth 请求）
+    # 未完成 OAuth：入口直接引导授权（不发任何水鱼请求）
     plain = await binding_service.ensure("OneBot V11", "70012")
     with respx.mock(assert_all_called=False) as m:
         m.post(QUERY_PLAYER_URL, json={"qq": "70012"}).respond(400, json=not_found)
         exchange = m.post(token_url).respond(500)
-        with pytest.raises(UserScoreError, match="没有找到这个玩家"):
+        with pytest.raises(UserScoreError, match="仅支持 OAuth"):
             await score_service.get_player(plain)
     assert not exchange.called
 
@@ -661,7 +676,8 @@ def test_access_denied_hint():
     assert lx_privacy is not None
     assert "落雪" in lx_agreement
     assert "协议" in lx_agreement
-    assert "好友码" in lx_privacy
+    assert "好友码" not in lx_privacy
+    assert "第三方查询" in lx_privacy
     assert "水鱼" not in lx_privacy
 
     # 数据源不明：协议类按水鱼（唯一实测来源），隐私类给两站合并指引

@@ -1,10 +1,8 @@
-"""水鱼凭据路由（maimai-py 1.6.0，OAuth-only）：装配 / 收口文案 / 回退测试。
+"""水鱼 OAuth-only 绑定与查询测试。
 
-库侧（maimai-py 1.6.0 的 ``DivingFishProvider``）：developer_token 整体移除、
-OAuth Bearer 为全量/单曲唯一凭据形态、换票缓存迁 ``client._cache``。本文件验证
-插件层的 subject 装配、按绑定标志的确定性路由（Q50）、b50 公开回退与收口文案。
-subject 口径：``sha256(f"{client_id}:{external_id}")``，external_id 与 dev 时代
-``/dev/*`` 实际传参一致（用户名 > QQ 号），与水鱼迁移快照的等值映射对齐。
+水鱼已停止提供 Import-Token 新入口；插件两条国服源统一只接受 OAuth。
+本文件验证旧 Import-Token/公开标识不会成为查询凭据、subject 装配稳定，
+以及 OAuth 成功/拒绝/配额/单曲路径上的用户文案。
 """
 
 import hashlib
@@ -69,12 +67,7 @@ async def songs(db):
 
 @pytest.fixture
 async def oauth(monkeypatch):
-    """打开 OAuth 配置（provider 单例属性 + 配置对象），并清 client 级换票缓存。
-
-    1.6.0 起换票缓存迁到 ``client._cache``（namespace ``divingfish_oauth``），
-    provider 实例内已无 ``_oauth_tokens``、构造函数已无 ``developer_token``；
-    跨测试全清缓存防 token 桩泄漏（db/songs 种子各自重建，全清无副作用）。
-    """
+    """打开 OAuth 配置并清理 client 级换票缓存。"""
     from nonebot_plugin_awmc_helper.config import plugin_config
     from nonebot_plugin_awmc_helper.core.client import client as maimai_client
     from nonebot_plugin_awmc_helper.core.client import divingfish_provider
@@ -87,8 +80,6 @@ async def oauth(monkeypatch):
     )
     monkeypatch.setattr(divingfish_provider, "client_id", CID, raising=False)
     monkeypatch.setattr(divingfish_provider, "client_secret", SECRET, raising=False)
-    # 只清换票命名空间：全清会连 songs fixture 经 client.songs 种下的
-    # 「provider/ids」键一起清掉，configure() 内 songs() 将回落默认 lxns 源
     await maimai_client._cache.clear(namespace="divingfish_oauth")
     yield
     await maimai_client._cache.clear(namespace="divingfish_oauth")
@@ -104,60 +95,62 @@ def _token_ok() -> dict:
 
 
 @pytest.mark.asyncio
-async def test_identifier_oauth_routing(db, oauth):
-    """subject 装配：identifier 带 subject（minfo 走 Bearer），full_identifier
-    在 oauth=0 档直走 token（无谓换票零浪费，flag 路由另有专项测试）。"""
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
+async def test_identifier_requires_oauth_and_uses_subject(db, oauth):
+    """公开用户名/QQ/旧 Import-Token 均不构成凭据；OAuth 后统一带 subject。"""
+    from nonebot_plugin_awmc_helper.core.binding import (
+        DF_OAUTH_ONLY_HINT,
+        BindingError,
+        binding_service,
+    )
 
     binding = await binding_service.ensure("qq", "10001")
+    with pytest.raises(BindingError, match=DF_OAUTH_ONLY_HINT):
+        binding_service.identifier(binding)
+
+    await binding_service.bind_divingfish_oauth(binding, sub="20560")
     ident = binding_service.identifier(binding)
     assert ident.qq == 10001
     assert ident.credentials == _subject("10001")
-    full = binding_service.full_identifier(binding)
-    assert full.credentials == _subject("10001")
+    assert binding_service.full_identifier(binding).credentials == _subject("10001")
 
-    # oauth=0 档：token 直走全量（Import-Token 仅剩全量只读，不做无谓换票）
-    await binding_service.bind_divingfish_token(binding, "import-token-1")
-    assert binding_service.full_identifier(binding).credentials == "import-token-1"
-    # minfo 公开键仍带 subject（token 用户也能走 Bearer 单曲）
-    assert binding_service.identifier(binding).credentials == _subject("10001")
-
-    # 用户名绑定：external_id 口径 = 用户名（与 dev 时代传参一致），且不带 qq
-    await binding_service.bind_divingfish_username(binding, "tester")
+    # 授权后同步用户名只改变公开资料键，不漂移冻结 subject
+    await binding_service.learn_divingfish_username(binding, "tester")
     ident3 = binding_service.identifier(binding)
     assert ident3.username == "tester"
     assert ident3.qq is None
-    assert ident3.credentials == _subject("tester")
+    assert ident3.credentials == _subject("10001")
 
 
 @pytest.mark.asyncio
-async def test_full_identifier_flag_routing(db, oauth):
-    """Q50 路由定稿：oauth=1（设备授权）直走 subject——token 死了也不回落；
-    oauth=0 的纯 token 绑定直走 token。"""
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
+async def test_legacy_import_token_is_ignored(db, oauth):
+    """旧库残留 Import-Token 不会参与 identifier 路由或可用性判定。"""
+    from nonebot_plugin_awmc_helper.core.binding import (
+        DF_OAUTH_ONLY_HINT,
+        BindingError,
+        binding_service,
+    )
 
     binding = await binding_service.ensure("qq", "10001")
-    await binding_service.bind_divingfish_oauth(binding, sub="20560")
-    await binding_service.bind_divingfish_token(binding, "dead-token")
-    assert binding_service.full_identifier(binding).credentials == _subject("10001")
-
-    other = await binding_service.ensure("qq", "10002")
-    await binding_service.bind_divingfish_token(other, "import-token-1")
-    assert binding_service.full_identifier(other).credentials == "import-token-1"
+    binding.divingfish_import_token = "legacy-token"
+    assert not binding_service.has_usable_credentials(binding)
+    with pytest.raises(BindingError, match=DF_OAUTH_ONLY_HINT):
+        binding_service.full_identifier(binding)
 
 
 @pytest.mark.asyncio
-async def test_identifier_without_oauth_unchanged(db, monkeypatch):
-    """OAuth 未配置 → 装配行为与迁移前完全一致（credentials 为空）。"""
+async def test_identifier_without_oauth_rejected(db, monkeypatch):
+    """部署未配置 OAuth 时，旧公开键绑定也直接要求重新授权。"""
     from nonebot_plugin_awmc_helper.config import plugin_config
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.binding import (
+        DF_OAUTH_ONLY_HINT,
+        BindingError,
+        binding_service,
+    )
 
-    assert plugin_config.awmc_divingfish_oauth_client_id is None
+    monkeypatch.setattr(plugin_config, "awmc_divingfish_oauth_client_id", None)
     binding = await binding_service.ensure("qq", "10001")
-    ident = binding_service.identifier(binding)
-    assert ident.qq == 10001
-    assert ident.credentials is None
-    assert binding_service.full_identifier(binding).credentials is None
+    with pytest.raises(BindingError, match=DF_OAUTH_ONLY_HINT):
+        binding_service.identifier(binding)
 
 
 @pytest.mark.asyncio
@@ -167,6 +160,7 @@ async def test_scores_all_oauth_covered(db, songs, oauth):
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("qq", "10001")
+    await binding_service.bind_divingfish_oauth(binding, sub="20560")
     with respx.mock(assert_all_called=False) as m:
         token_route = m.post(AUTH_TOKEN).respond(json=_token_ok())
         records_route = m.get(f"{BASE_DF}/player/records").respond(
@@ -177,19 +171,34 @@ async def test_scores_all_oauth_covered(db, songs, oauth):
     assert token_route.called
     assert records_route.called
     assert len(scores.scores) == 1
-    assert scores.scores[0].id == 199  # maimai_py 归一化：10199 % 10000
+    assert scores.scores[0].id == 199
 
 
 @pytest.mark.asyncio
-async def test_scores_full_unauthorized_copy(db, songs, oauth):
-    """未授权用户（oauth=0 无 token）：全量路径单条可行动文案收口。
+async def test_scores_all_requires_oauth(db, songs, oauth):
+    """未授权行在全量成绩入口即被拦，不发任何水鱼请求。"""
+    from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
+    from nonebot_plugin_awmc_helper.core.binding import (
+        DF_OAUTH_ONLY_HINT,
+        binding_service,
+    )
 
-    公开键回退已随 1.6.0 删除（全量成绩无公开键形态，developer 端点不存在）。
-    """
+    binding = await binding_service.ensure("qq", "10001")
+    with respx.mock(assert_all_called=False) as m:
+        route = m.get(f"{BASE_DF}/player/records").respond(json={"records": []})
+        with pytest.raises(UserScoreError, match=DF_OAUTH_ONLY_HINT):
+            await score_service.get_scores_all(binding)
+    assert not route.called
+
+
+@pytest.mark.asyncio
+async def test_scores_oauth_denied_copy(db, songs, oauth):
+    """OAuth 授权被撤销时给出重新授权文案。"""
     from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("qq", "10001")
+    await binding_service.bind_divingfish_oauth(binding, sub="20560")
     with respx.mock(assert_all_called=False) as m:
         m.post(AUTH_TOKEN).respond(
             status_code=400,
@@ -200,30 +209,13 @@ async def test_scores_full_unauthorized_copy(db, songs, oauth):
 
 
 @pytest.mark.asyncio
-async def test_scores_reset_token_copy(db, songs, oauth):
-    """oauth=0 纯 token 用户：token 已在水鱼侧重置（400 导入token有误）→
-    token 专属收口文案（与未授权文案区分，不做跨凭据回落）。"""
-    from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
-
-    binding = await binding_service.ensure("qq", "10001")
-    await binding_service.bind_divingfish_token(binding, "reset-token")
-    with respx.mock(assert_all_called=False) as m:
-        records_route = m.get(f"{BASE_DF}/player/records").respond(
-            status_code=400, json={"message": "导入token有误", "status": "error"}
-        )
-        with pytest.raises(UserScoreError, match="Import-Token 已失效"):
-            await score_service.get_scores_all(binding)
-    assert records_route.called
-
-
-@pytest.mark.asyncio
 async def test_scores_all_quota_copy(db, songs, oauth):
     """429 → 每日配额文案（不再裸抛 HTTP 错误）。"""
     from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("qq", "10001")
+    await binding_service.bind_divingfish_oauth(binding, sub="20560")
     with respx.mock(assert_all_called=False) as m:
         m.post(AUTH_TOKEN).respond(json=_token_ok())
         m.get(f"{BASE_DF}/player/records").respond(
@@ -234,30 +226,24 @@ async def test_scores_all_quota_copy(db, songs, oauth):
 
 
 @pytest.mark.asyncio
-async def test_b50_public_fallback(db, songs, oauth):
-    """oauth=0 用户：b50 首跳 subject 换票被拒 → 回退公开键 + 无凭据 provider。"""
-    from nonebot_plugin_awmc_helper.core.score import score_service
+async def test_b50_no_public_fallback(db, songs, oauth):
+    """OAuth 被拒时不再回落到公开键；显式用户名代查才走公开端点。"""
+    from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("qq", "10001")
-    player_payload = {
-        "username": "tester",
-        "rating": 300,
-        "nickname": "tester",
-        "plate": "",
-        "additional_rating": 1,
-        "charts": {"sd": [SCORE_JSON], "dx": []},
-    }
+    await binding_service.bind_divingfish_oauth(binding, sub="20560")
     with respx.mock(assert_all_called=False) as m:
         m.post(AUTH_TOKEN).respond(
             status_code=400,
             json={"error": "consent_required", "error_description": "not consented"},
         )
-        public_route = m.post(f"{BASE_DF}/query/player").respond(json=player_payload)
-        bests = await score_service.get_b50(binding)
-
-    assert public_route.called
-    assert bests.rating == 300
+        public_route = m.post(f"{BASE_DF}/query/player").respond(
+            json={"username": "tester"}
+        )
+        with pytest.raises(UserScoreError, match="未授权本 bot"):
+            await score_service.get_b50(binding)
+    assert not public_route.called
 
 
 @pytest.mark.asyncio
@@ -270,6 +256,7 @@ async def test_minfo_oauth_covered(db, songs, oauth):
     song = await song_service.by_id(199)
     assert song is not None
     binding = await binding_service.ensure("qq", "10001")
+    await binding_service.bind_divingfish_oauth(binding, sub="20560")
     with respx.mock(assert_all_called=False) as m:
         m.post(AUTH_TOKEN).respond(json=_token_ok())
         record_route = m.post(f"{BASE_DF}/player/record").respond(
@@ -284,18 +271,16 @@ async def test_minfo_oauth_covered(db, songs, oauth):
 
 @pytest.mark.asyncio
 async def test_minfo_uncovered_copy(db, songs, oauth):
-    """未覆盖用户 minfo：无回退路径 → 专项文案（Import-Token 恢复不了单曲）。"""
+    """无 OAuth 时单曲入口直接引导授权。"""
     from nonebot_plugin_awmc_helper.core.score import UserScoreError, score_service
     from nonebot_plugin_awmc_helper.core.songs import song_service
-    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.core.binding import (
+        DF_OAUTH_ONLY_HINT,
+        binding_service,
+    )
 
     song = await song_service.by_id(199)
     assert song is not None
     binding = await binding_service.ensure("qq", "10001")
-    with respx.mock(assert_all_called=False) as m:
-        m.post(AUTH_TOKEN).respond(
-            status_code=400,
-            json={"error": "consent_required", "error_description": "not consented"},
-        )
-        with pytest.raises(UserScoreError, match="未授权本 bot 查询单曲成绩"):
-            await score_service.get_minfo(song, binding)
+    with pytest.raises(UserScoreError, match=DF_OAUTH_ONLY_HINT):
+        await score_service.get_minfo(song, binding)

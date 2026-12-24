@@ -526,3 +526,19 @@ def make_score(
         dx_star=None,
         version=version,
     )
+
+
+async def seed_divingfish_oauth(binding, username: str = "tester"):
+    """测试造数：把既有绑定置为已完成水鱼 OAuth 的稳定状态。
+
+    正式代码不再提供用户名/手工 Token 绑定入口；需要水鱼绑定的用例统一经
+    此入口模拟设备码授权完成后的冻结 subject，不依赖部署级 client_secret。
+    """
+    from nonebot_plugin_awmc_helper.constants import SERVICE_DIVINGFISH
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding.divingfish_oauth = True
+    binding.divingfish_ref = binding.divingfish_ref or f"ref:{'0' * 64}"
+    binding.divingfish_username = username
+    await binding_service.set_service(binding, SERVICE_DIVINGFISH)
+    return binding

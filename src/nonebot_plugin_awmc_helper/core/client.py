@@ -41,7 +41,7 @@ divingfish_provider = DivingFishProvider(
     client_secret=plugin_config.awmc_divingfish_oauth_client_secret,
 )
 """水鱼 provider：OAuth 凭据启用 Bearer 路径（全量/单曲/写）；未配置时水鱼仅
-公开查询/Import-Token 路径可用（developer token 已由上游整体移除，相关端点于
+公开查询路径可用（developer token 已由上游整体移除，相关端点于
 2027-01-01 停止服务；1.6.0 构造函数不再接受该参数）。"""
 
 divingfish_public_provider = DivingFishProvider()
