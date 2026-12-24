@@ -57,6 +57,60 @@ async def test_forward_send_error_returns_false(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_forward_action_failed_but_landed_no_fallback(monkeypatch):
+    """协议端回失败但历史确认卡片已落地：不返回 False，避免重复降级。"""
+    import time
+
+    import nonebot
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot.adapters.onebot.v11.exception import ActionFailed
+
+    from nonebot_plugin_awmc_helper.core import forward as forward_mod
+
+    adapter = nonebot.get_adapter(OnebotV11Adapter)
+    bot = Bot(adapter=adapter, self_id="1234567890")
+    calls: list[str] = []
+
+    async def failed_but_landed(api, **kwargs):
+        calls.append(api)
+        if api == "send_group_forward_msg":
+            raise ActionFailed(status="failed", retcode=1404)
+        return {
+            "messages": [
+                {"time": time.time(), "message": [{"type": "forward"}]},
+            ]
+        }
+
+    monkeypatch.setattr(bot, "call_api", failed_but_landed)
+    assert await forward_mod.try_send_forward(bot, ["hi"], group_id=123) is True
+    assert calls == ["send_group_forward_msg", "get_group_msg_history"]
+
+
+@pytest.mark.asyncio
+async def test_forward_transport_error_assumed_sent(monkeypatch):
+    """发送响应丢失等传输异常可能已落地：按成功处理，避免合并转发后再降级重发。"""
+    import nonebot
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot.adapters.onebot.v11.exception import NetworkError
+
+    from nonebot_plugin_awmc_helper.core import forward as forward_mod
+
+    adapter = nonebot.get_adapter(OnebotV11Adapter)
+    bot = Bot(adapter=adapter, self_id="1234567890")
+    calls: list[str] = []
+
+    async def lost_response(api, **kwargs):
+        calls.append(api)
+        raise NetworkError("WebSocket call api send_group_forward_msg timeout")
+
+    monkeypatch.setattr(bot, "call_api", lost_response)
+    assert await forward_mod.try_send_forward(bot, ["hi"], group_id=123) is True
+    assert calls == ["send_group_forward_msg"]
+
+
+@pytest.mark.asyncio
 async def test_forward_video_node_uri(monkeypatch, tmp_path):
     """视频节点：本地绝对路径转 file:/// URI（谱面预览合并转发用）。"""
     import nonebot

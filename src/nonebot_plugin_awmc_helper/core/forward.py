@@ -15,6 +15,7 @@ from collections.abc import Sequence
 
 from nonebot import logger
 from nonebot.adapters import Bot
+from nonebot.exception import ActionFailed
 from nonebot_plugin_alconna.uniseg import UniMessage, FallbackStrategy
 
 from .utils import user_id_of, group_id_of
@@ -207,11 +208,32 @@ async def try_send_forward(
                 f"{time.time() - started:.1f}s），按成功处理"
             )
             return True
-        except Exception as exc:
+        except ActionFailed as exc:
+            # 明确失败通常代表未发送，但协议端仍可能先落卡片后回错；先核对
+            # 最近消息，确认未落地才安全降级。
+            landed = await _find_forward_landed(
+                bot, group_id=group_id, user_id=user_id, since=started
+            )
+            if landed is True:
+                logger.opt(exception=True).warning(
+                    f"合并转发返回失败但卡片已落地（{api}：{exc!r}），"
+                    "跳过普通消息降级以避免重复"
+                )
+                return True
             logger.opt(exception=True).warning(
                 f"合并转发发送失败（{api}：{exc!r}），降级为普通消息"
             )
             return False
+        except Exception as exc:
+            # 传输异常（如协议端已出卡片但响应丢失）无法证明未发送；
+            # 此时若返回 False，调用方会再发普通视频/图片与文本，用户会
+            # 同时看到合并转发和两条降级消息。只有协议端明确 ActionFailed
+            # 才可安全降级，其余发送阶段异常一律按可能已送达处理。
+            logger.opt(exception=True).warning(
+                f"合并转发响应异常（{api}：{exc!r}），可能已送达，"
+                "跳过普通消息降级以避免重复"
+            )
+            return True
     except Exception as exc:  # 构造节点/导出失败（非发送阶段）
         logger.opt(exception=True).warning(
             f"合并转发构造失败（{exc!r}），降级为普通消息"
