@@ -132,3 +132,39 @@ async def test_banquet_lookup_uses_binding_theme(monkeypatch):
     message = await chart_card.song_lookup_reply([(100199, song, None)], binding)
     assert message is not None
     assert seen["theme"] == "prism_plus"
+
+
+@pytest.mark.asyncio
+async def test_lookup_ignores_cleared_binding_service(monkeypatch):
+    """迁移清空 service 后，「是什么歌」仍按国服视图出卡而非报错。"""
+    from types import SimpleNamespace
+
+    from mocks import make_song
+
+    from nonebot_plugin_awmc_helper.core import chart_card
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
+    from nonebot_plugin_awmc_helper.core.render import jp_cover
+
+    song = make_song(8, "True Love Song")
+    seen = {}
+
+    async def same_cn_map(_songs):
+        return {song.id: song}
+
+    async def no_prefetch(_song_id):
+        return None
+
+    def fake_chart_info(song, calc, is_full, best_list, theme, prefer_type, jp):
+        seen.update(theme=theme, jp=jp, calc=calc)
+        return b"img"
+
+    monkeypatch.setattr(chart_card, "cn_song_map", same_cn_map)
+    monkeypatch.setattr(chart_card, "binding_service_ident", lambda _binding: None)
+    monkeypatch.setattr(jp_cover, "get_cover_path", no_prefetch)
+    monkeypatch.setattr(chart_card.nb_chart, "song_chart_info", fake_chart_info)
+
+    binding = SimpleNamespace(service="", theme="")
+    message = await chart_card.song_lookup_reply([(song.id, song, None)], binding)
+
+    assert message is not None
+    assert seen == {"theme": DEFAULT_THEME, "jp": False, "calc": False}

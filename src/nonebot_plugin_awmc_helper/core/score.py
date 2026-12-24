@@ -58,8 +58,16 @@ class ScoreService:
     # ---- 数据源能力 / 视图查询（帮助标注、插件视图切换、抓取提示用） ----
 
     def view_of(self, service: str) -> Scope:
-        """数据源对应的曲库视图：涉及曲库视图的功能统一经此取用。"""
-        return source_of(service).view
+        """数据源对应的曲库视图：涉及曲库视图的功能统一经此取用。
+
+        迁移后清成空串或未知的 ``service`` 没有可用个人数据源；纯曲库展示
+        按未绑定用户的默认国服视图处理。需要个人成绩的操作仍各自经
+        :func:`source_of` 严格校验，此处不承担凭据门禁。
+        """
+        try:
+            return source_of(service).view
+        except UserScoreError:
+            return "cn"
 
     def supports(self, service: str, cap: "Capability | str") -> bool:
         """数据源是否声明支持某能力域（软降级/文案判断用；硬门禁走方法调用）。

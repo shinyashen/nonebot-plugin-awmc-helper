@@ -518,6 +518,14 @@ def test_derived_texts():
     )
 
 
+def test_view_of_cleared_service_defaults_to_cn():
+    """清空/未知 service 的纯曲库视图回落国服，实际查分仍由 source_of 拦截。"""
+    from nonebot_plugin_awmc_helper.core.score import score_service
+
+    assert score_service.view_of("") == "cn"
+    assert score_service.view_of("unknown") == "cn"
+
+
 async def test_net_hooks_route_via_facade(db, songs):
     """needs_fetch / player_profile / 视图与能力查询经门面按源路由。"""
     from nonebot_plugin_awmc_helper.core.score import score_service
