@@ -337,7 +337,7 @@ async def test_score_table_at_target(app: App, db, songs, monkeypatch):
         captured["user_id"] = binding.user_id
         return SimpleNamespace(scores=[])
 
-    async def fake_base_image(entries, level=None, *, use_file=True):
+    async def fake_base_image(entries, level=None, *, use_file=True, theme="circle"):
         captured["level"] = level
         captured["use_file"] = use_file
         return "im-sentinel"
@@ -1070,8 +1070,9 @@ async def test_combo_score_table_cond(app: App, db, songs, monkeypatch):
 
     captured = {}
 
-    async def fake_base_image(entries, level=None, *, use_file=True):
+    async def fake_base_image(entries, level=None, *, use_file=True, theme="circle"):
         captured["level"] = level
+        captured["base_theme"] = theme
         return "im-sentinel"
 
     def fake_cond(
@@ -1091,6 +1092,7 @@ async def test_combo_score_table_cond(app: App, db, songs, monkeypatch):
         captured["header_prefix"] = header_prefix
         captured["plan"] = plan
         captured["by_level"] = by_level
+        captured["overlay_theme"] = theme
         return b"png"
 
     monkeypatch.setattr(plugin.score_service, "get_scores_all", fake_scores_all)
@@ -1129,6 +1131,8 @@ async def test_combo_score_table_cond(app: App, db, songs, monkeypatch):
         "header_prefix": None,
         "plan": "fc",
         "by_level": True,
+        "base_theme": "circle",
+        "overlay_theme": "circle",
     }
 
 
@@ -1163,7 +1167,7 @@ async def test_combo_score_table_single_level_not_emptied(
     async def fake_scores_all(b, notify_slow=None):
         return SimpleNamespace(scores=[])
 
-    async def fake_base_image(entries, level=None, *, use_file=True):
+    async def fake_base_image(entries, level=None, *, use_file=True, theme="circle"):
         captured["level"] = level
         return "im-sentinel"
 
@@ -1258,7 +1262,7 @@ async def test_combo_score_table_paged_forward(app: App, db, songs, monkeypatch)
 
     base_calls: list[int] = []
 
-    async def fake_base_image(entries, level=None, *, use_file=True):
+    async def fake_base_image(entries, level=None, *, use_file=True, theme="circle"):
         base_calls.append(len(entries))
         return "im-sentinel"
 
@@ -1345,7 +1349,7 @@ async def test_combo_score_table_paged_forward_fallback(
     async def fake_scores_all(b, notify_slow=None):
         return SimpleNamespace(scores=[])
 
-    async def fake_base_image(entries, level=None, *, use_file=True):
+    async def fake_base_image(entries, level=None, *, use_file=True, theme="circle"):
         return "im-sentinel"
 
     counter = {"n": 0}
@@ -1572,7 +1576,7 @@ async def test_combo_score_table_jp_view_fresh_base_image(app: App, db, monkeypa
     async def fake_scores_all(b, notify_slow=None):
         return SimpleNamespace(scores=[])
 
-    async def fake_base_image(entries, level=None, *, use_file=True):
+    async def fake_base_image(entries, level=None, *, use_file=True, theme="circle"):
         captured["level"] = level
         captured["use_file"] = use_file
         captured["entries_len"] = len(entries)
@@ -1655,7 +1659,7 @@ async def test_combo_ds_table_jp_view_fresh_base_image(app: App, db, monkeypatch
 
     captured = {}
 
-    async def fake_text_bytes(level, entries, *, use_file=True):
+    async def fake_text_bytes(level, entries, *, use_file=True, theme="circle"):
         captured["level"] = level
         captured["use_file"] = use_file
         return b"png"

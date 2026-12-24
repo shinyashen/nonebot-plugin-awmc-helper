@@ -16,7 +16,6 @@ from ..calc import rate_type_of
 from .fonts import FONT_HAN, FONT_NUM, FONT_RODIN, font
 from .tools import (
     WHITE,
-    TEXT_BLUE,
     UTAGE_PURPLE,
     credit_text,
     image_to_bytes,
@@ -155,7 +154,7 @@ def song_play_data(
         dx_score = score.dx_score or 0
         # DX 星取库算值（ScoreExtend.dx_star，阈值同现算；0 分为 None → 不画星）
         star = score.dx_star or 0
-        if star and (star_icon := assets.dx_star_icon(star)):
+        if star and (star_icon := assets.dx_star_icon(star, theme)):
             im.alpha_composite(star_icon.resize((32, 19)), (851, 296 + y))
         dr.text(
             (916, 304 + y),
@@ -254,6 +253,7 @@ def song_play_banquet_data(
         theme=theme,
     )
     mr = ImageDraw.Draw(im)
+    color = theme_text_color(theme)
     overlay = Image.new("RGBA", im.size, (0, 0, 0, 0))
     ImageDraw.Draw(overlay).rounded_rectangle(
         _PANEL, radius=18, fill=(16, 22, 48, 175), outline=UTAGE_PURPLE, width=3
@@ -287,20 +287,20 @@ def song_play_banquet_data(
     ach = score.achievements or 0
     t((321, y), f"{ach:.4f}%", 36, anchor="lm")
     # 评级章：buddy ÷2 查普通档位（calc.rate_type_of 单源）
-    if badge := assets.rate_badge(rate_type_of(utage_diff, ach), size=(110, 50)):
+    if badge := assets.rate_badge(rate_type_of(utage_diff, ach), theme, size=(110, 50)):
         im.alpha_composite(badge, (594, y - 25))
     # Ra/DX 蓝框：Ra 槽填短横（宴谱不入 rating），DX 槽 = 星 + 分/上限
-    im.alpha_composite(assets.pic("ra_dx.png").resize((112, 48)), (752, y - 24))
-    if score.dx_star and (icon := assets.dx_star_icon(score.dx_star)):
+    im.alpha_composite(assets.pic("ra_dx.png", theme).resize((112, 48)), (752, y - 24))
+    if score.dx_star and (icon := assets.dx_star_icon(score.dx_star, theme)):
         im.alpha_composite(icon.resize((32, 19)), (756, y + 2))
-    t((826, y - 12), "-", 15, font_type=FONT_NUM, fill=TEXT_BLUE)
+    t((826, y - 12), "-", 15, font_type=FONT_NUM, fill=color)
     level_dx_score = score.level_dx_score or utage_diff.level_dx_score
     t(
         (826, y + 11),
         f"{score.dx_score or 0}/{level_dx_score}",
         14,
         font_type=FONT_NUM,
-        fill=TEXT_BLUE,
+        fill=color,
     )
     # FC/FS 章（白圆底板圆心 y+27 对齐行中心；72×72 徽章按圆心-36 盖画）
     im.alpha_composite(assets.pic("fcfs.png"), (912, y - 27))

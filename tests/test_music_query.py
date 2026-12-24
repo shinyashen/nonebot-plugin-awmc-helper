@@ -932,7 +932,9 @@ async def test_utage_id_on_mixed_host_draws_banquet_card(app: App, db):
 # ---------------------------------------------------------------------------
 
 
-async def _assert_pending_card(app: App, matcher_name: str, text: str):
+async def _assert_pending_card(
+    app: App, matcher_name: str, text: str, *, theme: str | None = None
+):
     """断言回复 = at + pending 提示文本 + pending 临时卡（与实现同源渲染）。"""
     import base64
 
@@ -942,6 +944,7 @@ async def _assert_pending_card(app: App, matcher_name: str, text: str):
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
 
     from nonebot_plugin_awmc_helper.plugins import music_query
+    from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.songdb import pending_search
     from nonebot_plugin_awmc_helper.plugins.music_query.render import (
         PENDING_NOTE,
@@ -950,7 +953,7 @@ async def _assert_pending_card(app: App, matcher_name: str, text: str):
 
     matcher = getattr(music_query, matcher_name)
     pending = (await pending_search(title="物語はここから"))[0]
-    png = await _pending_card(pending)  # 与 handler 同源
+    png = await _pending_card(pending, theme=theme or DEFAULT_THEME)  # 与 handler 同源
     note = PENDING_NOTE
 
     event = fake_group_message_event_v11(message=text)
@@ -1009,6 +1012,24 @@ async def test_search_pending_fallback_card(app: App, songs, monkeypatch):
     monkeypatch.setattr(jp_cover, "ensure_image", _none)
     await _seed_pending()
     await _assert_pending_card(app, "search", "查歌 物語")
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_search_pending_card_follows_theme(app: App, songs, monkeypatch):
+    """pending 临时卡也按绑定主题渲染，不丢成默认主题。"""
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.render import jp_cover
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    async def _none(*a, **k):
+        return None
+
+    monkeypatch.setattr(jp_cover, "ensure_image", _none)
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await binding_service.set_theme(binding, THEME_PRISM_PLUS)
+    await _seed_pending()
+    await _assert_pending_card(app, "search", "查歌 物語", theme=THEME_PRISM_PLUS)
 
 
 @requires_assets

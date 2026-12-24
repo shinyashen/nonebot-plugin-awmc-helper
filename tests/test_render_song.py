@@ -106,3 +106,16 @@ def test_song_list_version_follows_entry(monkeypatch):
     )
     assert song_list_bytes(list_entries([_song411()])).startswith(b"\x89PNG")
     assert captured == [16000, 24000]
+
+
+@requires_assets
+def test_song_list_follows_theme():
+    """查歌列表底图/主题角色素材随绑定主题切换。"""
+    from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE, THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.render.song import list_entries, draw_song_list
+
+    entries = list_entries([_song411()])
+    prism = draw_song_list(entries, theme=THEME_PRISM_PLUS)
+    circle = draw_song_list(entries, theme=THEME_CIRCLE)
+    assert prism.size == circle.size
+    assert prism.getpixel((0, 0)) != circle.getpixel((0, 0))

@@ -248,7 +248,10 @@ async def _(
 
     # pending 兜底：输入本身是新曲歌名（id 未收录，CN/JP 视图与
     # 别名索引均不可见）——别名投票提示之后、相似标题兜底之前出临时卡
-    await _render_pending_result(await song_service.pending_by_title_fuzzy(name))
+    await _render_pending_result(
+        await song_service.pending_by_title_fuzzy(name),
+        theme=binding.theme or DEFAULT_THEME,
+    )
 
     # 标题关键词兜底
     result = await song_service.by_title_fuzzy(name)
@@ -267,7 +270,13 @@ async def _(
     # 前缀计数「找到 N 个」按曲计，展开会造成行数与计数错位
     await (
         _reply(not_found_prefix)
-        .image(raw=song_render.song_list_bytes(song_render.list_entries(result), page))
+        .image(
+            raw=song_render.song_list_bytes(
+                song_render.list_entries(result),
+                page,
+                theme=binding.theme or DEFAULT_THEME,
+            )
+        )
         .finish(at_sender=True)
     )
 

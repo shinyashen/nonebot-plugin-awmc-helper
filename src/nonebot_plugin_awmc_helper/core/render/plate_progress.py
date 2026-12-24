@@ -12,20 +12,22 @@ from PIL import Image, ImageDraw
 from .fonts import FONT_RODIN, font
 from .tools import (
     WHITE,
-    TEXT_BLUE,
-    TITLE_BLUE,
     CELL_COVER_80,
     ID_TEXT_COLORS,
     credit_text,
     image_to_bytes,
     draw_cover_cell,
     theme_text_color,
-    generate_prism_bg,
+    theme_title_color,
     generate_frosted_card,
 )
 from .assets import assets
-from .theme_card import draw_credit
-from ...constants import DEFAULT_THEME, DIFF_DISPLAY_NAMES
+from .theme_card import table_bg, draw_credit
+from ...constants import (
+    THEME_CIRCLE,
+    DEFAULT_THEME,
+    DIFF_DISPLAY_NAMES,
+)
 from .table_layout import grid_rows, iter_grid
 
 _START_X, _START_Y, _GAP = 84, 455, 96
@@ -109,6 +111,7 @@ def plate_progress_bytes(
     slots: list[dict],
     total_count: int,
     completed_count: int,
+    theme: str = DEFAULT_THEME,
 ) -> bytes:
     """绘制牌子进度总览。
 
@@ -123,7 +126,7 @@ def plate_progress_bytes(
         current_y += rows * _GAP + 100
     height = current_y + 180
 
-    im = generate_prism_bg(height, 305)
+    im = table_bg(theme, height, separator_y=305)
     im = generate_frosted_card(im, (50, 349, 1350, current_y))
 
     im.alpha_composite(assets.pic("plate_progress_2.png"), (175, 20))
@@ -192,7 +195,7 @@ def plate_progress_bytes(
                     (x, y + 35),
                     f"余「{len(items[num:])}」\n个未完成",
                     font=font(20, FONT_RODIN),
-                    fill=TEXT_BLUE,
+                    fill=theme_title_color(theme),
                     anchor="lm",
                 )
                 break
@@ -210,5 +213,13 @@ def plate_progress_bytes(
             )
         start_y += (max_row + 1) * _GAP + 100
 
-    draw_credit(dr, 700, height - 75, credit_text(service), color=TITLE_BLUE, size=22)
+    draw_credit(
+        dr,
+        700,
+        height - 75,
+        credit_text(service),
+        color=theme_title_color(theme),
+        size=22,
+        stroke=3 if theme == THEME_CIRCLE else 0,
+    )
     return image_to_bytes(im)

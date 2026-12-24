@@ -76,6 +76,23 @@ def theme_bg(theme: str, height: int | None = None, *, width: int = W) -> Image.
     return generate_prism_bg(h, width=width)
 
 
+def table_bg(
+    theme: str,
+    height: int,
+    *,
+    separator_y: int | None = None,
+    width: int = 1400,
+) -> Image.Image:
+    """表格族主题底图：CIRCLE 用主题大底图，其余沿用 PRiSM 装饰底图。
+
+    表格各版式的分隔线位置不同，故单独保留 ``separator_y``；默认宽度与
+    PRiSM 表格画布一致，避免调用方重复传值。
+    """
+    if theme == THEME_CIRCLE:
+        return theme_bg(theme, height, width=width)
+    return generate_prism_bg(height, separator_y, width=width)
+
+
 def card(im: Image.Image, box: tuple[int, int, int, int]) -> None:
     """白色半透明圆角卡 + 柔和投影（投影口径见模块 docstring，勿与 frosted 合并）。"""
     x0, y0, x1, y1 = box

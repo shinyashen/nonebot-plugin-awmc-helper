@@ -29,7 +29,6 @@ from .. import store
 from .fonts import FONT_HAN, FONT_RODIN, font
 from .tools import (
     WHITE,
-    TITLE_BLUE,
     CELL_COVER_75,
     CELL_COVER_80,
     DIFF_TEXT_COLORS,
@@ -37,13 +36,12 @@ from .tools import (
     scale_output,
     image_to_bytes,
     draw_cover_cell,
-    generate_prism_bg,
     theme_title_color,
     generate_frosted_card,
 )
 from .assets import assets
 from .nb_chart import version_image
-from .theme_card import theme_bg, draw_credit
+from .theme_card import table_bg, draw_credit
 from ...constants import (
     THEMES,
     THEME_CIRCLE,
@@ -89,16 +87,20 @@ def rating_table_dir() -> Path:
     return assets.static_path() / "mai" / "rating_table"
 
 
-def rating_table_file(level: str) -> Path:
-    """定数表底图文件路径单源（预渲染写出与查询读取共用，防手拼漂移）。"""
-    return rating_table_dir() / f"{level}.png"
+def rating_table_file(level: str, *, theme: str = DEFAULT_THEME) -> Path:
+    """定数表底图文件路径单源（预渲染写出与查询读取共用，防手拼漂移）。
+
+    PRiSM 沿用历史裸文件名兼容存量部署，其余主题追加主题后缀。
+    """
+    name = f"{level}.png" if theme == THEME_PRISM_PLUS else f"{level}-{theme}.png"
+    return rating_table_dir() / name
 
 
 def plate_table_dir() -> Path:
     return assets.static_path() / "mai" / "plate_table"
 
 
-def _credit(im: Image.Image, height: int, theme: str = THEME_PRISM_PLUS) -> None:
+def _credit(im: Image.Image, height: int, theme: str = DEFAULT_THEME) -> None:
     draw_credit(
         ImageDraw.Draw(im),
         700,
@@ -112,13 +114,14 @@ def _credit(im: Image.Image, height: int, theme: str = THEME_PRISM_PLUS) -> None
 
 def _plate_bg(theme: str, height: int) -> Image.Image:
     """完成表底图：PRiSM 沿用程序拼装；CIRCLE 按同高度口径适配主题底图。"""
-    if theme == THEME_CIRCLE:
-        return theme_bg(theme, height, width=1400)
-    return generate_prism_bg(height, 400)
+    return table_bg(theme, height, separator_y=400)
 
 
 def _rating_grid(
-    entries: Sequence[tuple[Song, SongDifficulty]], *, by_level: bool = False
+    entries: Sequence[tuple[Song, SongDifficulty]],
+    *,
+    by_level: bool = False,
+    theme: str = DEFAULT_THEME,
 ) -> Image.Image:
     """NB update_rating_table 布局（lv7–14）：毛玻璃卡 + 节封面网格。
 
@@ -146,11 +149,11 @@ def _rating_grid(
     height = current_y + 230
 
     im = generate_frosted_card(
-        generate_prism_bg(height, 360), (50, 404, 1350, current_y)
+        table_bg(theme, height, separator_y=360), (50, 404, 1350, current_y)
     )
     dr = ImageDraw.Draw(im)
 
-    _credit(im, height)
+    _credit(im, height, theme)
 
     start_y = RATING_START_Y
     for label, charts in groups.items():
@@ -160,7 +163,7 @@ def _rating_grid(
             (70, start_y + 35),
             label if by_level else f".{label.split('.')[-1]}",
             font=font(40, FONT_RODIN),
-            fill=TITLE_BLUE,
+            fill=theme_title_color(theme),
             anchor="lm",
             stroke_width=4,
             stroke_fill=WHITE,
@@ -196,6 +199,8 @@ def _rating_grid(
 
 def _rating_grid_15(
     entries: Sequence[tuple[Song, SongDifficulty]],
+    *,
+    theme: str = DEFAULT_THEME,
 ) -> Image.Image:
     """NB update_level_15_rating_table：lv15 三列大图（含 UNKNOWN 占位）。
 
@@ -210,9 +215,9 @@ def _rating_grid_15(
     lines = count // LV15_COLS + (1 if count % LV15_COLS else 0)
     height = 650 + lines * LV15_ROW_STEP
 
-    im = generate_prism_bg(height, 360)
+    im = table_bg(theme, height, separator_y=360)
     dr = ImageDraw.Draw(im)
-    _credit(im, height)
+    _credit(im, height, theme)
 
     unknown = assets.cover(0).convert("RGBA").resize((330, 330))
     for i in range(lines * 3):
@@ -238,7 +243,7 @@ def _rating_grid_15(
                 (x + 100, y + 370),
                 str(chart_display_id(song, diff)),
                 font=font(35, FONT_RODIN),
-                fill=TITLE_BLUE,
+                fill=theme_title_color(theme),
                 anchor="mm",
             )
         else:
@@ -248,14 +253,14 @@ def _rating_grid_15(
                 (x + 100, y + 370),
                 "????",
                 font=font(35, FONT_RODIN),
-                fill=TITLE_BLUE,
+                fill=theme_title_color(theme),
                 anchor="mm",
             )
             dr.text(
                 (x + 175, y + 280),
                 "UNKNOWN",
                 font=font(30, FONT_RODIN),
-                fill=TITLE_BLUE,
+                fill=theme_title_color(theme),
                 anchor="mm",
                 stroke_width=8,
                 stroke_fill=WHITE,
@@ -382,17 +387,26 @@ def filter_level(
     return entries
 
 
-async def generate_rating_template(level: str, song_service) -> int:
+async def generate_rating_template(
+    level: str,
+    song_service,
+    *,
+    theme: str = DEFAULT_THEME,
+) -> int:
     """NB 布局生成某等级定数表底图；lv15 走三列大图。返回谱面数。"""
     entries = filter_level(await song_service.get_all(), level)
     if not entries:
         return 0
-    out = rating_table_file(level)
+    out = rating_table_file(level, theme=theme)
     out.parent.mkdir(parents=True, exist_ok=True)
     # 绘制段 CPU 密集（数百张封面加载/缩放），整体让出事件循环；
     # 闭包只引用本协程局部变量，无跨线程共享可变状态
     img = await asyncio.to_thread(
-        lambda: _rating_grid_15(entries) if level == "15" else _rating_grid(entries)
+        lambda: (
+            _rating_grid_15(entries, theme=theme)
+            if level == "15"
+            else _rating_grid(entries, theme=theme)
+        )
     )
     await asyncio.to_thread(img.save, out)
     return len(entries)
@@ -669,17 +683,20 @@ def _by_level(
 
 
 async def refresh_all_rating_tables(song_service) -> tuple[int, list[str]]:
-    """全部等级（lv7–15）定数表底图；返回 (谱面次, 失败等级)。失败保留旧底图。"""
+    """全部等级与主题的定数表底图；失败保留旧底图。"""
     from ...constants import LEVEL_LIST
 
     async with _template_lock:
         total, failed = 0, []
-        for lv in LEVEL_LIST[6:]:
-            try:
-                total += await generate_rating_template(lv, song_service)
-            except Exception:
-                logger.exception(f"定数表底图生成失败：{lv}")
-                failed.append(lv)
+        for theme in THEMES:
+            for lv in LEVEL_LIST[6:]:
+                try:
+                    total += await generate_rating_template(
+                        lv, song_service, theme=theme
+                    )
+                except Exception:
+                    logger.exception(f"定数表底图生成失败：{theme}/{lv}")
+                    failed.append(f"{theme}/{lv}")
         return total, failed
 
 
@@ -738,14 +755,18 @@ async def draw_rating_table_with_fallback(
 
     if not use_file:
         im = await asyncio.to_thread(
-            lambda: _rating_grid_15(entries) if level == "15" else _rating_grid(entries)
+            lambda: (
+                _rating_grid_15(entries, theme=theme)
+                if level == "15"
+                else _rating_grid(entries, theme=theme)
+            )
         )
         return draw_rating_table(
             level, plan, scores, entries, theme=theme, checker=checker, im=im
         )
     png = draw_rating_table(level, plan, scores, entries, theme=theme, checker=checker)
     if png is None:
-        await generate_rating_template(level, song_service)
+        await generate_rating_template(level, song_service, theme=theme)
         png = draw_rating_table(
             level, plan, scores, entries, theme=theme, checker=checker
         )
@@ -821,6 +842,7 @@ def draw_level_header(
     *,
     prefix: "str | None" = "Level.",
     suffix: str = "",
+    theme: str = DEFAULT_THEME,
 ) -> None:
     """完成表/定数表大字表头（rating_table/table_template 共用）。
 
@@ -850,7 +872,7 @@ def draw_level_header(
             (x, y),
             text,
             font=fnt,
-            fill=TITLE_BLUE,
+            fill=theme_title_color(theme),
             anchor="ld",
             stroke_width=8,
             stroke_fill=WHITE,
@@ -875,6 +897,7 @@ async def rating_table_base_image(
     level: "str | None" = None,
     *,
     use_file: bool = True,
+    theme: str = DEFAULT_THEME,
 ) -> Image.Image:
     """完成表/定数表底图统一入口：level 文件底图优先（既有预渲染，收编后
     单等级条件保持同速同像素），缺失或无条件 level 时按 entries 现算。
@@ -887,15 +910,19 @@ async def rating_table_base_image(
     """
     if level:
         if use_file:
-            path = rating_table_file(level)
+            path = rating_table_file(level, theme=theme)
             if path.exists():
                 return Image.open(path).convert("RGBA")
         if level == "15":
             # lv15 三列大图版式（含 UNKNOWN 槽）仅文件缺失现算分支保持
-            return await asyncio.to_thread(lambda: _rating_grid_15(entries))
-        return await asyncio.to_thread(lambda: _rating_grid(entries))
+            return await asyncio.to_thread(
+                lambda: _rating_grid_15(entries, theme=theme)
+            )
+        return await asyncio.to_thread(lambda: _rating_grid(entries, theme=theme))
     # 跨等级条件版：标级大类分组（等级各一组合并、组内不细分定数小数节）
-    return await asyncio.to_thread(lambda: _rating_grid(entries, by_level=True))
+    return await asyncio.to_thread(
+        lambda: _rating_grid(entries, by_level=True, theme=theme)
+    )
 
 
 async def _rating_table_text_bytes(
@@ -903,6 +930,7 @@ async def _rating_table_text_bytes(
     header: str,
     level: "str | None" = None,
     use_file: bool = True,
+    theme: str = DEFAULT_THEME,
 ) -> bytes:
     """定数表文字版渲染（等级/条件两版式合并实现）。
 
@@ -912,10 +940,15 @@ async def _rating_table_text_bytes(
     :func:`rating_table_base_image`）。
     现算分支 CPU 密集，整体在工作线程执行，故本函数为协程。
     """
-    im = await rating_table_base_image(entries, level, use_file=use_file)
+    im = await rating_table_base_image(entries, level, use_file=use_file, theme=theme)
     dr = ImageDraw.Draw(im)
     draw_level_header(
-        dr, header, 220, prefix="Level." if level else None, suffix="定数表"
+        dr,
+        header,
+        220,
+        prefix="Level." if level else None,
+        suffix="定数表",
+        theme=theme,
     )
     return image_to_bytes(scale_output(im))
 
@@ -925,6 +958,7 @@ async def rating_table_text_bytes(
     entries: Sequence[tuple[Song, SongDifficulty]],
     *,
     use_file: bool = True,
+    theme: str = DEFAULT_THEME,
 ) -> bytes:
     """`<等级>定数表`（NB DrawRatingTable(level_text=True) 版式）。
 
@@ -935,7 +969,7 @@ async def rating_table_text_bytes(
     实现统一走 :func:`_rating_table_text_bytes`。
     """
     return await _rating_table_text_bytes(
-        entries, level, level=level, use_file=use_file
+        entries, level, level=level, use_file=use_file, theme=theme
     )
 
 
@@ -956,12 +990,13 @@ async def rating_table_cond_text_page_bytes(
     *,
     idx: int,
     total: int,
+    theme: str = DEFAULT_THEME,
 ) -> bytes:
     """条件化定数表**单页**渲染（显式页码路径用）：``page_groups`` 为
     :func:`cond_table_page_groups` 的一页，``idx``/``total`` 为页位（表头
     「定数表 i/n」；total=1 时无 i/n）。"""
     page_entries = [pair for charts in page_groups.values() for pair in charts]
-    im = await rating_table_base_image(page_entries, None, use_file=True)
+    im = await rating_table_base_image(page_entries, None, use_file=True, theme=theme)
     dr = ImageDraw.Draw(im)
     draw_level_header(
         dr,
@@ -969,12 +1004,16 @@ async def rating_table_cond_text_page_bytes(
         220,
         prefix=None,
         suffix=("定数表" if total == 1 else f"定数表 {idx + 1}/{total}"),
+        theme=theme,
     )
     return image_to_bytes(scale_output(im))
 
 
 async def rating_table_cond_text_bytes(
-    entries: Sequence[tuple[Song, SongDifficulty]], header_text: str
+    entries: Sequence[tuple[Song, SongDifficulty]],
+    header_text: str,
+    *,
+    theme: str = DEFAULT_THEME,
 ) -> "list[bytes]":
     """条件化定数表（条件化收编，karenbot-combo-notes.md §12.2）：底图按
     条件谱面集现算（不落盘）、条件串表头。
@@ -987,7 +1026,7 @@ async def rating_table_cond_text_bytes(
     pages = cond_table_page_groups(entries)
     return [
         await rating_table_cond_text_page_bytes(
-            page_groups, header_text, idx=idx, total=len(pages)
+            page_groups, header_text, idx=idx, total=len(pages), theme=theme
         )
         for idx, page_groups in enumerate(pages)
     ]

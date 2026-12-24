@@ -148,7 +148,8 @@ async def _(
     old_rec = [r for r in rec if r["side"] == "old"]
     new_rec = [r for r in rec if r["side"] == "new"]
     service = service_display(binding)
-    card = DrawScore(960, service=service)
+    theme = binding.theme or DEFAULT_THEME
+    card = DrawScore(960, service=service, theme=theme)
     png = card.draw_rise(old_rec, new_rec, 960)
     await UniMessage.image(raw=png).finish(at_sender=True)
 

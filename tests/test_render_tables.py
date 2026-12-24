@@ -37,6 +37,7 @@ async def test_table_template_overlay(songs, tmp_path, monkeypatch):
     底图目录隔离到 tmp：xdist 并行下真实目录的底图写入会与
     test_ds_table_command 的期望渲染竞争（同图期望依赖稳定的磁盘状态）。
     """
+    from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE, THEME_PRISM_PLUS
     from nonebot_plugin_awmc_helper.core.songs import song_service
     from nonebot_plugin_awmc_helper.core.render import table_template
     from nonebot_plugin_awmc_helper.core.render.rating_table import draw_rating_table
@@ -51,12 +52,21 @@ async def test_table_template_overlay(songs, tmp_path, monkeypatch):
                 entries.append((song, d))
     assert entries
 
-    total = await table_template.generate_rating_template("13", song_service)
+    total = await table_template.generate_rating_template(
+        "13", song_service, theme=THEME_PRISM_PLUS
+    )
     assert total > 0
     assert (table_template.rating_table_dir() / "13.png").exists()
 
+    # 默认主题（CIRCLE）另存主题后缀文件，不改写 PRiSM 兼容裸名
+    total_circle = await table_template.generate_rating_template(
+        "13", song_service, theme=THEME_CIRCLE
+    )
+    assert total_circle > 0
+    assert (table_template.rating_table_dir() / "13-circle.png").exists()
+
     # 无成绩 → 空盖章但统计头正常；出非空 PNG
-    png = draw_rating_table("13", None, [], entries)
+    png = draw_rating_table("13", None, [], entries, theme=THEME_PRISM_PLUS)
     assert png is not None
     assert png.startswith(b"\x89PNG\r\n")
 
@@ -119,6 +129,11 @@ async def test_rating_grid_per_type_id(songs, monkeypatch):
     assert "10199" in drawn
     assert "199" not in drawn
 
+    # 生成式底图与表头配色跟随主题，而不是固定 PRiSM。
+    prism = table_template._rating_grid([(song, dx)], theme="prism_plus")
+    circle = table_template._rating_grid([(song, dx)], theme="circle")
+    assert prism.getpixel((0, 0)) != circle.getpixel((0, 0))
+
 
 @pytest.mark.asyncio
 async def test_rating_template_draw_offloads_loop(songs, monkeypatch, tmp_path):
@@ -137,7 +152,7 @@ async def test_rating_template_draw_offloads_loop(songs, monkeypatch, tmp_path):
     draw_threads: list[int] = []
     draw_done = threading.Event()
 
-    def fake_grid(entries):
+    def fake_grid(entries, *, theme="circle"):
         draw_threads.append(threading.get_ident())
         time.sleep(0.05)  # 模拟数百张封面加载/缩放的绘制耗时
         draw_done.set()
@@ -249,9 +264,16 @@ async def test_cond_ds_table_paged_bytes(monkeypatch):
     from PIL import ImageDraw
     from mocks import make_bulk_level_songs
 
+    from nonebot_plugin_awmc_helper.constants import (
+        THEME_CIRCLE,
+        THEME_PRISM_PLUS,
+    )
     from nonebot_plugin_awmc_helper.core.render import table_template
 
-    async def fake_base_image(entries, level=None, *, use_file=True):
+    themes: list[str] = []
+
+    async def fake_base_image(entries, level=None, *, use_file=True, theme="circle"):
+        themes.append(theme)
         return PILImage.new("RGBA", (1400, 1000))
 
     monkeypatch.setattr(table_template, "rating_table_base_image", fake_base_image)
@@ -277,8 +299,11 @@ async def test_cond_ds_table_paged_bytes(monkeypatch):
         make_bulk_level_songs(400, level="14", level_value=14.2),
         make_bulk_level_songs(400, level="13+", level_value=13.7, song_id_base=31000),
     )
-    pngs = await table_template.rating_table_cond_text_bytes(bulk, "东方")
+    pngs = await table_template.rating_table_cond_text_bytes(
+        bulk, "东方", theme=THEME_PRISM_PLUS
+    )
     assert len(pngs) == 2
+    assert themes == [THEME_PRISM_PLUS, THEME_PRISM_PLUS]
     assert all(p.startswith(b"\x89PNG\r\n") for p in pngs)
     assert drawn.count(" 定数表 1/2") == 1
     assert drawn.count(" 定数表 2/2") == 1
@@ -286,12 +311,16 @@ async def test_cond_ds_table_paged_bytes(monkeypatch):
 
     # 单页（术力口体量 30 行）：后缀保持「定数表」，无 i/n
     drawn.clear()
+    themes.clear()
     small = entries_of(
         make_bulk_level_songs(290, level="14", level_value=14.2),
         make_bulk_level_songs(52, level="13+", level_value=13.7, song_id_base=31000),
     )
-    pngs = await table_template.rating_table_cond_text_bytes(small, "东方")
+    pngs = await table_template.rating_table_cond_text_bytes(
+        small, "东方", theme=THEME_CIRCLE
+    )
     assert len(pngs) == 1
+    assert themes == [THEME_CIRCLE]
     assert " 定数表 1/1" not in drawn
     assert " 定数表" in drawn
 

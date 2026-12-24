@@ -208,6 +208,45 @@ async def test_ginfo_rich_chart_card(app: App, db, songs):
     )
 
 
+@requires_assets
+@pytest.mark.asyncio
+async def test_ginfo_follows_binding_theme(app: App, db, songs):
+    """公开谱面统计卡也按绑定主题取底图与 logo，不再固定默认主题。"""
+    import base64
+
+    from mocks import seed_service
+    from maimai_py import SongType, LevelIndex
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.render import stats as stats_render
+    from nonebot_plugin_awmc_helper.core.render import nb_chart
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.score_query.render import _ginfo_image
+
+    seeded = await seed_service(song_service, [_curve_song()])
+    song = seeded[0]
+    diff = song.get_difficulty(SongType.DX, LevelIndex.MASTER)
+    assert diff is not None
+    assert diff.curve is not None
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await binding_service.set_theme(binding, THEME_PRISM_PLUS)
+
+    card = nb_chart.song_chart_info(song, False, False, [], THEME_PRISM_PLUS, None)
+    expected_png = _ginfo_image(card, stats_render.song_global_data(song, diff))
+    expected = Message(
+        [
+            MessageSegment.at(12345678),
+            MessageSegment.image(f"base64://{base64.b64encode(expected_png).decode()}"),
+        ]
+    )
+    await _send_image_reply(
+        app, score_query.ginfo, "ginfo 199", expected, with_session=True
+    )
+
+
 @pytest.mark.asyncio
 async def test_ginfo_sd_chart_without_curve(app: App, db, songs):
     """ginfo 指定 SD 色谱（红231，无曲线数据）→ 提示暂无游玩统计。"""
@@ -852,6 +891,48 @@ async def test_minfo_utage_played_draws_banquet_card(app: App, db, songs, monkey
             ]
         ),
     )
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_minfo_dx_star_follows_theme(db, songs, monkeypatch):
+    """单曲成绩卡与宴谱成绩卡的 DX 星图标都按主题取素材。"""
+    import dataclasses
+
+    from maimai_py import SongType, LevelIndex
+
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.render import info as info_render
+
+    calls: list[tuple[int, str]] = []
+
+    def spy(star: int, theme: str = "circle"):
+        calls.append((star, theme))
+        return None
+
+    monkeypatch.setattr(info_render.assets, "dx_star_icon", spy)
+    song = _curve_song()
+    score = dataclasses.replace(
+        _score_extend(
+            199,
+            SongType.DX,
+            LevelIndex.MASTER,
+            dx_score=2900,
+            dx_rating=350,
+        ),
+        dx_star=3,
+    )
+    info_render.song_play_data(song, [score], theme=THEME_PRISM_PLUS)
+    assert (3, THEME_PRISM_PLUS) in calls
+
+    calls.clear()
+    host = await song_service.by_id(199)
+    assert host is not None
+    diff = host.difficulties.utage[0]
+    utage_score = _utage_score_extend(diff.diff_id, buddy=True)
+    info_render.song_play_banquet_data(host, utage_score, diff, theme=THEME_PRISM_PLUS)
+    assert (3, THEME_PRISM_PLUS) in calls
 
 
 def test_banquet_score_forwards_theme(monkeypatch):
@@ -1721,6 +1802,21 @@ async def test_b40max_card_params(app: App, db, songs, monkeypatch):
     assert captured["trophy_name"] == f"底分: {base_ra} + 段位分: {B40_DAN_SCORE}"
     assert captured["force_trophy_name"] is True
     assert captured["head_rating"] == base_ra + B40_DAN_SCORE
+
+
+@pytest.mark.asyncio
+async def test_max50_card_follows_binding_theme(app: App, db, songs, monkeypatch):
+    """理论最大卡不取成绩，但有绑定时仍按用户主题出图。"""
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.score_query import matchers as sq
+
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await binding_service.set_theme(binding, THEME_PRISM_PLUS)
+    captured: dict = {}
+    _patch_max_render(monkeypatch, captured)
+    await _assert_max_image_reply(app, sq.b50max, "b50max")
+    assert captured["theme"] == THEME_PRISM_PLUS
 
 
 @pytest.mark.asyncio

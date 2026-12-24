@@ -14,7 +14,12 @@ from maimai_py import Song, FCType, FSType, RateType, SongType, SongDifficulty
 
 from . import table_template
 from .fonts import FONT_NUM, font
-from .tools import WHITE, TEXT_BLUE, scale_output, image_to_bytes
+from .tools import (
+    WHITE,
+    scale_output,
+    image_to_bytes,
+    theme_text_color,
+)
 from .assets import assets
 from ...constants import (
     RATE_FILE,
@@ -135,7 +140,7 @@ def draw_rating_table(
     驱动盖章三态背景（QoL：达标白/不达标黑/未打无）；None 回退 ≥100 分界。
     """
     if im is None:
-        path = table_template.rating_table_file(level)
+        path = table_template.rating_table_file(level, theme=theme)
         if not path.exists():
             return None
         im = Image.open(path).convert("RGBA")
@@ -256,7 +261,12 @@ def _draw_rating_core(
     # 条件版无 Level. 前缀（QoL：多余前缀去除）；表型说明随表头居中
     title_y = 160
     table_template.draw_level_header(
-        dr, header_text, title_y, prefix=header_prefix, suffix=suffix
+        dr,
+        header_text,
+        title_y,
+        prefix=header_prefix,
+        suffix=suffix,
+        theme=theme,
     )
 
     im.alpha_composite(assets.pic("complete.png"), (251, 190))
@@ -264,7 +274,7 @@ def _draw_rating_core(
         (394, 238),
         f"{stats.data['clear']}/{total_count}",
         font=font(30, FONT_NUM),
-        fill=TEXT_BLUE,
+        fill=theme_text_color(theme),
         anchor="mm",
         stroke_width=5,
         stroke_fill=WHITE,
@@ -279,7 +289,7 @@ def _draw_rating_core(
             (x, y),
             str(stats.data[key]),
             font=font(30, FONT_NUM),
-            fill=TEXT_BLUE,
+            fill=theme_text_color(theme),
             anchor="mm",
             stroke_width=2,
             stroke_fill=WHITE,
