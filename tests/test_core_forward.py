@@ -6,8 +6,8 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_forward_send_timeout_returns_false(monkeypatch):
-    """协议端收到动作后不回包（LLBot 实测黑洞）：超时返回 False 而非无限挂起。"""
+async def test_forward_send_timeout_assumed_sent(monkeypatch):
+    """协议端长时间不回包：宽限期后按已发送处理，避免晚到卡片造成重复。"""
     import nonebot
     from nonebot.adapters.onebot.v11 import Bot
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
@@ -23,13 +23,15 @@ async def test_forward_send_timeout_returns_false(monkeypatch):
         if api == "send_group_forward_msg":
             started.set()
             await asyncio.sleep(5)
-        return {"messages": []}  # 历史核对：确认没有落地
+        return {"messages": []}
 
     monkeypatch.setattr(bot, "call_api", black_hole)
     monkeypatch.setattr(forward_mod, "FORWARD_SEND_TIMEOUT", 0.05)
+    monkeypatch.setattr(forward_mod, "FORWARD_SETTLE_TIMEOUT", 0.05)
+    monkeypatch.setattr(forward_mod, "FORWARD_VERIFY_INTERVAL", 0.01)
     loop = asyncio.get_running_loop()
     begin = loop.time()
-    assert await forward_mod.try_send_forward(bot, ["hi"], group_id=123) is False
+    assert await forward_mod.try_send_forward(bot, ["hi"], group_id=123) is True
     assert started.is_set()
     assert loop.time() - begin < 2
 
@@ -166,8 +168,72 @@ async def test_forward_timeout_but_landed_not_duplicated(monkeypatch):
 
     monkeypatch.setattr(bot, "call_api", slow_ack)
     monkeypatch.setattr(forward_mod, "FORWARD_SEND_TIMEOUT", 0.05)
+    monkeypatch.setattr(forward_mod, "FORWARD_SETTLE_TIMEOUT", 0.5)
+    monkeypatch.setattr(forward_mod, "FORWARD_VERIFY_INTERVAL", 0.01)
     assert await forward_mod.try_send_forward(bot, ["hi"], group_id=123) is True
     assert calls == ["send_group_forward_msg", "get_group_msg_history"]
+
+
+@pytest.mark.asyncio
+async def test_forward_timeout_polls_until_card_lands(monkeypatch):
+    """首次历史查询尚未看到卡片时继续轮询，稍后落地仍按成功处理。"""
+    import time
+
+    import nonebot
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.core import forward as forward_mod
+
+    adapter = nonebot.get_adapter(OnebotV11Adapter)
+    bot = Bot(adapter=adapter, self_id="1234567890")
+    history_calls = 0
+
+    async def delayed_landing(api, **kwargs):
+        nonlocal history_calls
+        if api == "send_group_forward_msg":
+            await asyncio.sleep(5)
+        history_calls += 1
+        if history_calls == 1:
+            return {"messages": []}
+        return {
+            "messages": [
+                {"time": time.time(), "message": [{"type": "forward"}]},
+            ]
+        }
+
+    monkeypatch.setattr(bot, "call_api", delayed_landing)
+    monkeypatch.setattr(forward_mod, "FORWARD_SEND_TIMEOUT", 0.05)
+    monkeypatch.setattr(forward_mod, "FORWARD_SETTLE_TIMEOUT", 0.5)
+    monkeypatch.setattr(forward_mod, "FORWARD_VERIFY_INTERVAL", 0.01)
+    assert await forward_mod.try_send_forward(bot, ["hi"], group_id=123) is True
+    assert history_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_forward_delayed_action_failed_still_falls_back(monkeypatch):
+    """超时后协议端明确返回 ActionFailed 且历史为空，仍允许普通消息降级。"""
+    import nonebot
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot.adapters.onebot.v11.exception import ActionFailed
+
+    from nonebot_plugin_awmc_helper.core import forward as forward_mod
+
+    adapter = nonebot.get_adapter(OnebotV11Adapter)
+    bot = Bot(adapter=adapter, self_id="1234567890")
+
+    async def delayed_failure(api, **kwargs):
+        if api == "send_group_forward_msg":
+            await asyncio.sleep(0.08)
+            raise ActionFailed(status="failed", retcode=1404)
+        return {"messages": []}
+
+    monkeypatch.setattr(bot, "call_api", delayed_failure)
+    monkeypatch.setattr(forward_mod, "FORWARD_SEND_TIMEOUT", 0.02)
+    monkeypatch.setattr(forward_mod, "FORWARD_SETTLE_TIMEOUT", 0.5)
+    monkeypatch.setattr(forward_mod, "FORWARD_VERIFY_INTERVAL", 0.01)
+    assert await forward_mod.try_send_forward(bot, ["hi"], group_id=123) is False
 
 
 @pytest.mark.asyncio
@@ -189,4 +255,6 @@ async def test_forward_timeout_unverifiable_assumed_sent(monkeypatch):
 
     monkeypatch.setattr(bot, "call_api", slow_ack)
     monkeypatch.setattr(forward_mod, "FORWARD_SEND_TIMEOUT", 0.05)
+    monkeypatch.setattr(forward_mod, "FORWARD_SETTLE_TIMEOUT", 0.05)
+    monkeypatch.setattr(forward_mod, "FORWARD_VERIFY_INTERVAL", 0.01)
     assert await forward_mod.try_send_forward(bot, ["hi"], group_id=123) is True
