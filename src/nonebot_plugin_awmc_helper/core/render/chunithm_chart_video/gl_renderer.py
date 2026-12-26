@@ -2039,7 +2039,7 @@ class ChunithmGlRenderer:
             air = self._air_runtime.evaluate(self._frame_ms / 1000.0)
             unsupported = result.unsupported + air.unsupported
             if unsupported:
-                raise RuntimeError(
+                raise ChartVideoUnsupportedError(
                     "中二谱面正式渲染存在未覆盖语义："
                     + "；".join(dict.fromkeys(unsupported))
                 )

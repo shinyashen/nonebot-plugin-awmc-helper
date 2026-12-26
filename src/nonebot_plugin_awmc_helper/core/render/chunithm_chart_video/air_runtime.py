@@ -128,6 +128,22 @@ AIR_SLIDE_HEAD = (
 AIR_SLIDE_NODE_FIRST = AIR_HOLD_ELEMENT_FIRST
 AIR_SLIDE_NODE_SECOND = AIR_HOLD_ELEMENT_SECOND
 AIR_SLIDE_BAND_RESOURCES = (7, 9, 11, 4, 4, 4, 8, 10, 12)
+
+
+def unsupported_air_semantics(score: LxchuScore) -> tuple[str, ...]:
+    """返回在进入 GL 前就能确定的 AIR 未覆盖语义。
+
+    上游 ``airSlideParts.ts`` 与当前 engine pack 都不支持 pink AIR-SLIDE，
+    因此必须在初始化 GL/ffmpeg 前拒绝，而不是渲染到第一帧才失败。
+    """
+    unsupported: set[str] = set()
+    for note in score.notes:
+        for attachment in note.attachments:
+            if isinstance(attachment, LxchuAirSlide) and attachment.color == "pink":
+                unsupported.add("AIR-SLIDE pink variant")
+    return tuple(sorted(unsupported))
+
+
 AIR_MODELS = (
     161,
     160,
@@ -1634,4 +1650,5 @@ __all__ = [
     "ObservedModelStates",
     "air_band_layers",
     "ladder_band_layers",
+    "unsupported_air_semantics",
 ]

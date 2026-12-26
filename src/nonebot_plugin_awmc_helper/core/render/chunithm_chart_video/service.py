@@ -32,6 +32,7 @@ from .resources import (
     build_video_source_revision,
 )
 from .effects_gl import EffectTexturePngSet, load_effect_texture_pngs
+from .air_runtime import unsupported_air_semantics
 from .gl_renderer import ChunithmGlRenderer
 from .effect_scene import EffectScene, build_effect_scene_plan
 from .stage_metadata import StageFieldMetadata, StageMetadataStore
@@ -368,6 +369,11 @@ def render_chunithm_chart_video(
             ),
         )
         score = lifecycle.score
+        unsupported_air = unsupported_air_semantics(score)
+        if unsupported_air:
+            raise ChartVideoUnsupportedError(
+                "中二 AIR 请求存在未覆盖语义：" + "；".join(unsupported_air)
+            )
         effect_plan = build_effect_scene_plan(score, lifecycle)
         if effect_plan.requests.unsupported:
             raise ChartVideoUnsupportedError(

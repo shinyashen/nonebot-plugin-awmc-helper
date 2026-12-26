@@ -368,6 +368,7 @@ def test_air_slide_pink_remains_explicitly_unsupported():
     )
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.air_runtime import (  # noqa: E501
         AirRuntime,
+        unsupported_air_semantics,
     )
 
     chart = """
@@ -380,9 +381,91 @@ bpm 0 120
 tap 384 0-3
   airslide h5 pink -> 768 0-3 h5
 """.lstrip()
-    result = AirRuntime(read_pack(_pack_with([])), _parse(chart)).evaluate(3.0)
+    score = _parse(chart)
+    assert unsupported_air_semantics(score) == ("AIR-SLIDE pink variant",)
+    result = AirRuntime(read_pack(_pack_with([])), score).evaluate(3.0)
     assert result.unsupported == ("AIR-SLIDE pink variant",)
     assert not result.bands
+
+
+def test_render_rejects_pink_air_slide_before_effect_setup(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import service
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.errors import (
+        ChartVideoUnsupportedError,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.air_runtime import (  # noqa: E501
+        unsupported_air_semantics,
+    )
+
+    chart = """
+&format=lxchu/1
+&title=TEST
+&artist=TEST
+&lv_3=1
+&chart_3=
+bpm 0 120
+tap 384 0-3
+  airslide h5 pink -> 768 0-3 h5
+""".lstrip()
+    document = parse_lxchu(chart, ChuDifficulty.MASTER)
+    score = parse_lxchu_score(document)
+
+    class _Store:
+        def __init__(self, _cache_dir):
+            self.cache_dir = _cache_dir
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def engine(self, **_kwargs):
+            return SimpleNamespace(
+                manifest=SimpleNamespace(
+                    release="test",
+                    stage_url="",
+                ),
+                judge_timing=b"",
+            )
+
+        def chart(self, _music_id):
+            return chart
+
+        def chart_assets(self, *_args, **_kwargs):
+            return SimpleNamespace(audio=None, jacket=None)
+
+    class _JudgeTiming:
+        autoplay_threshold_ms = 0.0
+
+        @classmethod
+        def from_bytes(cls, _raw):
+            return cls()
+
+    class _Lifecycle:
+        def __init__(self, value, _settings):
+            self.score = value
+
+    monkeypatch.setattr(service, "ChartResourceStore", _Store)
+    monkeypatch.setattr(service, "JudgeTimingConfig", _JudgeTiming)
+    monkeypatch.setattr(service, "LxchuLifecycle", _Lifecycle)
+
+    assert unsupported_air_semantics(score) == ("AIR-SLIDE pink variant",)
+    with pytest.raises(ChartVideoUnsupportedError, match="AIR-SLIDE pink variant"):
+        service.render_chunithm_chart_video(
+            music_id=1,
+            difficulty=3,
+            cache_dir=tmp_path / "cache",
+            out_path=tmp_path / "out.mp4",
+        )
+    assert not (tmp_path / "out.mp4").exists()
 
 
 def test_air_band_chain_v_zero_depth_and_tiny_segment_split():
