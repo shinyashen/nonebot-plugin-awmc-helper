@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import wave
 import shutil
 import tempfile
 import subprocess
@@ -11,6 +12,18 @@ from collections.abc import Iterable
 
 class ChartVideoEncodingError(RuntimeError):
     """ffmpeg 编码失败或输入帧不合法。"""
+
+
+def _wav_sample_rate(path: Path) -> int:
+    """读取生产 PCM WAV 的采样率，供 MP4 movie timescale 精确保留尾部样本。"""
+    try:
+        with wave.open(str(path), "rb") as source:
+            rate = source.getframerate()
+            if rate > 0:
+                return rate
+    except (OSError, EOFError, wave.Error):
+        pass
+    return 48_000
 
 
 def encode_rawvideo(
@@ -104,6 +117,7 @@ def encode_rawvideo(
             "1",
         ]
         if audio_input is not None:
+            movie_timescale = _wav_sample_rate(audio_input)
             command += [
                 "-map",
                 "1:a:0",
@@ -112,6 +126,11 @@ def encode_rawvideo(
                 "-b:a",
                 "160k",
                 "-shortest",
+                # MP4 默认 movie timescale=1000，会把 108.533333s 量化成
+                # 108.533s，截掉 16 个 48kHz 尾部样本。按音频采样率设置后，
+                # edit list 可以精确描述最后一帧音频。
+                "-movie_timescale",
+                str(movie_timescale),
             ]
         else:
             command += ["-an"]
