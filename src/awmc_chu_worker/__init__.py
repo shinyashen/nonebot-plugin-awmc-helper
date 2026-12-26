@@ -33,6 +33,9 @@ class RenderJob:
     limit_seconds: float | None
     font_path: str | None
     ffmpeg: str | None
+    hud_player_name: str = ""
+    hud_avatar_png: bytes | None = None
+    hud_font_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,8 +112,13 @@ def render_job(job: RenderJob):
             crf=job.crf,
             preset=job.preset,
             limit_seconds=job.limit_seconds,
+            hud_player_name=job.hud_player_name,
+            hud_avatar_png=job.hud_avatar_png,
         ),
         font_path=Path(job.font_path) if job.font_path is not None else None,
+        hud_font_path=(
+            Path(job.hud_font_path) if job.hud_font_path is not None else None
+        ),
         ffmpeg=job.ffmpeg,
     )
 

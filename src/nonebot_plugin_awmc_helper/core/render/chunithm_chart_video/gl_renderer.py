@@ -687,6 +687,9 @@ class ChunithmGlRenderer:
         hud_chart: HudChartInfo | None = None,
         jacket: bytes | None = None,
         font_path: Path | None = None,
+        hud_identity_player_name: str = "",
+        hud_identity_avatar_png: bytes | None = None,
+        hud_identity_font_path: Path | None = None,
         approximate_effects: bool = False,
         line_color_id: int | None = None,
         field_mask_shown: bool = True,
@@ -780,6 +783,13 @@ class ChunithmGlRenderer:
                     jacket=jacket,
                     width=width,
                     height=height,
+                    identity_player_name=hud_identity_player_name,
+                    identity_avatar_png=hud_identity_avatar_png,
+                    identity_font_path=(
+                        str(hud_identity_font_path)
+                        if hud_identity_font_path is not None
+                        else None
+                    ),
                 )
                 if hud_chart is not None
                 else None

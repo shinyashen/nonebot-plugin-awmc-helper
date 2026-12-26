@@ -545,7 +545,7 @@ async def _(
         if not text:
             await UniMessage.text(CHU_STATIC_USAGE).finish(at_sender=True)
         try:
-            target = await resolve_chu_video_target(text)
+            target = await resolve_chu_video_target(text, bot_self_id=bot.self_id)
             if target.cached is None:
                 await UniMessage.text(" 中二动态谱面渲染中；完成后自动发送。").send(
                     at_sender=True

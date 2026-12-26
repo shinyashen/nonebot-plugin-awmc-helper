@@ -11,6 +11,7 @@ import weakref
 import tempfile
 import multiprocessing
 import concurrent.futures
+from io import BytesIO
 from typing import Any, cast
 from pathlib import Path
 from dataclasses import field, replace, dataclass
@@ -37,7 +38,7 @@ from .preview import (
     discard_cache_files,
     publish_cache_bundle,
 )
-from ...config import plugin_config
+from ...config import NICKNAME, plugin_config
 from .chu_static import (
     CHU_STATIC_USAGE,
     _we_label,
@@ -53,6 +54,7 @@ from ...core.render.chunithm_chart_video import (
 )
 from ...core.games.chunithm.chart_preview import parse_static_chart_query
 from ...core.render.chunithm_chart_video.resources import ChartVideoResourceError
+from ...core.render.chunithm_chart_video.hud_identity import AUTOPLAY_PLAYER_NAME
 
 _CACHE_PREFIX = "chunithm"
 _RENDER_LOCKS: weakref.WeakKeyDictionary[
@@ -91,6 +93,9 @@ class ChuVideoTarget:
     cached: ChartVideoResult | None
     lease: CacheLease | None = field(default=None, compare=False, repr=False)
     deadline: float | None = field(default=None, compare=False, repr=False)
+    hud_player_name: str = ""
+    hud_avatar_png: bytes | None = field(default=None, compare=False, repr=False)
+    hud_identity_revision: str = ""
 
 
 def _renderer_revision() -> str:
@@ -123,6 +128,7 @@ def _video_path(
     *,
     fps: int,
     limit_seconds: float | None,
+    hud_identity_revision: str = "",
 ) -> Path:
     we = f"_we{chart.we_id}" if chart.is_we else ""
     content = hashlib.sha256(
@@ -158,6 +164,7 @@ def _video_path(
                     "fps": fps,
                     "limit_seconds": limit_seconds,
                 },
+                "hud_identity": hud_identity_revision,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -247,6 +254,51 @@ def _configured_video_params() -> tuple[int, float | None]:
     fps = 60 if plugin_config.awmc_chunithm_chart_preview_fps == 60 else 30
     limit = plugin_config.awmc_chart_preview_limit_seconds
     return fps, float(limit) if limit > 0 else None
+
+
+def _configured_hud_player_name() -> str:
+    return NICKNAME.strip() or AUTOPLAY_PLAYER_NAME
+
+
+def _hud_identity_font_path() -> Path:
+    return (
+        Path(plugin_config.awmc_static_path) / "chu" / "font" / "FOT-RodinNTLGPro-B.otf"
+    )
+
+
+async def _bot_avatar_png(bot_self_id: str | int | None) -> bytes | None:
+    """下载当前 bot 的 QQ 头像；任何缺失均返回 None，渲染层保留原头像。"""
+    if bot_self_id is None or not str(bot_self_id).strip().isdigit():
+        return None
+    from ...core.render.chu.assets import fetch_qq_avatar
+
+    avatar = await fetch_qq_avatar(int(str(bot_self_id).strip()))
+    if avatar is None:
+        return None
+    try:
+        output = BytesIO()
+        avatar.save(output, format="PNG")
+        return output.getvalue()
+    except OSError:
+        return None
+
+
+def _hud_identity_revision(player_name: str, avatar_png: bytes | None) -> str:
+    digest = hashlib.sha256()
+    digest.update(player_name.encode())
+    digest.update(b"\0")
+    digest.update(
+        hashlib.sha256(avatar_png).digest()
+        if avatar_png is not None
+        else b"avatar=fallback"
+    )
+    font_path = _hud_identity_font_path()
+    digest.update(
+        hashlib.sha256(font_path.read_bytes()).digest()
+        if font_path.is_file()
+        else b"font=missing"
+    )
+    return digest.hexdigest()[:12]
 
 
 def _render_lock() -> asyncio.Lock:
@@ -407,7 +459,11 @@ async def _run_revision_worker(
     return revision
 
 
-async def resolve_chu_video_target(text: str) -> ChuVideoTarget:
+async def resolve_chu_video_target(
+    text: str,
+    *,
+    bot_self_id: str | int | None = None,
+) -> ChuVideoTarget:
     """解析难度/曲目、计算缓存键并查询命中。"""
     loop = asyncio.get_running_loop()
     started = loop.time()
@@ -420,7 +476,17 @@ async def resolve_chu_video_target(text: str) -> ChuVideoTarget:
         else await _select_normal_chart(name, difficulty, require_static=False)
     )
     fps, limit = _configured_video_params()
-    out = _video_path(row, chart, difficulty, fps=fps, limit_seconds=limit)
+    player_name = _configured_hud_player_name()
+    avatar_png = await _bot_avatar_png(bot_self_id)
+    identity_revision = _hud_identity_revision(player_name, avatar_png)
+    out = _video_path(
+        row,
+        chart,
+        difficulty,
+        fps=fps,
+        limit_seconds=limit,
+        hud_identity_revision=identity_revision,
+    )
     lease: CacheLease | None = None
     result: ChartVideoResult | None = None
     if out.exists():
@@ -463,6 +529,9 @@ async def resolve_chu_video_target(text: str) -> ChuVideoTarget:
         cached=result,
         lease=lease,
         deadline=deadline,
+        hud_player_name=player_name,
+        hud_avatar_png=avatar_png,
+        hud_identity_revision=identity_revision,
     )
 
 
@@ -483,8 +552,11 @@ async def render_chu_video_target(target: ChuVideoTarget) -> ChuVideoPreview:
         height=720,
         fps=fps,
         limit_seconds=limit,
+        hud_player_name=target.hud_player_name,
+        hud_avatar_png=target.hud_avatar_png,
     )
     font = Path(plugin_config.awmc_static_path) / "font" / "Torus SemiBold.otf"
+    hud_font = _hud_identity_font_path()
     loop = asyncio.get_running_loop()
     started = loop.time()
     deadline = target.deadline
@@ -555,6 +627,9 @@ async def render_chu_video_target(target: ChuVideoTarget) -> ChuVideoPreview:
                     preset=options.preset,
                     limit_seconds=options.limit_seconds,
                     font_path=str(font),
+                    hud_player_name=options.hud_player_name,
+                    hud_avatar_png=options.hud_avatar_png,
+                    hud_font_path=str(hud_font),
                     ffmpeg=plugin_config.awmc_chart_preview_ffmpeg,
                 ),
                 timeout=remaining,
@@ -612,9 +687,15 @@ async def render_chu_video_target(target: ChuVideoTarget) -> ChuVideoPreview:
     )
 
 
-async def prepare_chu_video(text: str) -> ChuVideoPreview:
+async def prepare_chu_video(
+    text: str,
+    *,
+    bot_self_id: str | int | None = None,
+) -> ChuVideoPreview:
     """选谱、缓存查询与渲染的组合入口。"""
-    return await render_chu_video_target(await resolve_chu_video_target(text))
+    return await render_chu_video_target(
+        await resolve_chu_video_target(text, bot_self_id=bot_self_id)
+    )
 
 
 def format_chu_video_info(item: ChuVideoPreview) -> str:

@@ -72,6 +72,8 @@ class ChartVideoOptions:
     crf: int = 20
     preset: str = "ultrafast"
     limit_seconds: float | None = None
+    hud_player_name: str = ""
+    hud_avatar_png: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +161,7 @@ def _score_cache_key(
     *,
     stage: StageFieldMetadata | None,
     chart_assets: ChartAssets | None = None,
+    hud_font_sha256: str = "",
 ) -> str:
     digest = hashlib.sha256()
     digest.update(assets.fingerprint.encode())
@@ -201,6 +204,13 @@ def _score_cache_key(
                 options.crf,
                 options.preset,
                 options.limit_seconds,
+                options.hud_player_name,
+                (
+                    hashlib.sha256(options.hud_avatar_png).hexdigest()
+                    if options.hud_avatar_png is not None
+                    else "avatar=fallback"
+                ),
+                hud_font_sha256,
             )
         ).encode()
     )
@@ -302,6 +312,7 @@ def render_chunithm_chart_video(
     out_path: Path,
     options: ChartVideoOptions | None = None,
     font_path: Path | None = None,
+    hud_font_path: Path | None = None,
     ffmpeg: str | None = None,
     progress: ProgressCallback | None = None,
     should_cancel: Callable[[], bool] | None = None,
@@ -316,6 +327,12 @@ def render_chunithm_chart_video(
     options = options or ChartVideoOptions()
     if options.width <= 0 or options.height <= 0 or options.fps <= 0:
         raise ValueError("视频尺寸与 FPS 必须为正")
+    if options.hud_player_name:
+        if hud_font_path is None or not hud_font_path.is_file():
+            raise ChartVideoEnvironmentError("找不到中二 HUD 玩家名字体")
+        hud_font_sha256 = hashlib.sha256(hud_font_path.read_bytes()).hexdigest()
+    else:
+        hud_font_sha256 = ""
     if shutil.which(ffmpeg or "ffmpeg") is None:
         raise ChartVideoEnvironmentError("找不到 ffmpeg")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -395,6 +412,7 @@ def render_chunithm_chart_video(
         options,
         stage=stage,
         chart_assets=chart_assets,
+        hud_font_sha256=hud_font_sha256,
     )
 
     with tempfile.TemporaryDirectory(prefix="awmc-chu-video-") as raw_workspace:
@@ -438,6 +456,9 @@ def render_chunithm_chart_video(
             hud_chart=_hud_info(score, difficulty),
             jacket=chart_assets.jacket,
             font_path=font_path,
+            hud_identity_player_name=options.hud_player_name,
+            hud_identity_avatar_png=options.hud_avatar_png,
+            hud_identity_font_path=hud_font_path,
             line_color_id=stage.line_color_id if stage is not None else None,
             field_mask_shown=stage.field_mask_shown if stage is not None else True,
             effect_scene=effect_scene,

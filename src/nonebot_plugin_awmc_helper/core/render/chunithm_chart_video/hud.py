@@ -14,9 +14,10 @@ from dataclasses import dataclass
 from collections.abc import Mapping
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFont
 
 from .pack import Pack
+from .hud_identity import apply_hud_identity
 
 HUD_VIEW_WIDTH = 1920
 HUD_VIEW_HEIGHT = 1080
@@ -648,6 +649,9 @@ class HudOverlay:
         jacket: bytes | None = None,
         width: int = 1280,
         height: int = 720,
+        identity_player_name: str = "",
+        identity_avatar_png: bytes | None = None,
+        identity_font_path: str | None = None,
     ) -> None:
         entry = pack.entries.get("hud/scene")
         if entry is None:
@@ -657,6 +661,19 @@ class HudOverlay:
         self.chart = chart
         self.width = width
         self.height = height
+        self._identity_player_name = identity_player_name
+        self._identity_avatar_png = identity_avatar_png
+        self._identity_font: ImageFont.FreeTypeFont | None = None
+        if identity_player_name:
+            if identity_font_path is None:
+                raise ValueError("覆盖 HUD 玩家名需要字体文件")
+            try:
+                self._identity_font = ImageFont.truetype(
+                    identity_font_path,
+                    max(12, round(32 * height / 1080)),
+                )
+            except OSError as exc:
+                raise ValueError("无法加载 HUD 玩家名字体") from exc
         self._textures = self._decode_textures(jacket)
         self._materials = self._decode_materials()
         self._primitive = self._decode_primitives()
@@ -1113,6 +1130,13 @@ class HudOverlay:
                 layout = self._text_layouts.get(slot_index)
                 if layout is not None:
                     self._draw_text(result, slot, layout, text_seconds)
+        if self._identity_font is not None:
+            result = apply_hud_identity(
+                result,
+                player_name=self._identity_player_name,
+                font=self._identity_font,
+                avatar_png=self._identity_avatar_png,
+            )
         return result
 
     def _draw_primitive_range(

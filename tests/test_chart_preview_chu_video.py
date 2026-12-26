@@ -6,10 +6,12 @@ import json
 import time
 import asyncio
 import threading
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 import spawn_helpers
+from PIL import Image
 
 
 def _target(tmp_path, name="video.mp4"):
@@ -46,6 +48,107 @@ def _result(path):
         object_count=1,
         judgment_count=1,
     )
+
+
+@pytest.mark.asyncio
+async def test_bot_avatar_png_preserves_fallback_on_failure(monkeypatch):
+    from nonebot_plugin_awmc_helper.core.render.chu import assets
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+
+    async def _none(_qqid):
+        return None
+
+    monkeypatch.setattr(assets, "fetch_qq_avatar", _none)
+    assert await chu_video._bot_avatar_png(None) is None
+    assert await chu_video._bot_avatar_png("not-a-qq") is None
+    assert await chu_video._bot_avatar_png(123456) is None
+
+    async def _image(_qqid):
+        return Image.new("RGB", (16, 16), "red")
+
+    monkeypatch.setattr(assets, "fetch_qq_avatar", _image)
+    encoded = await chu_video._bot_avatar_png(123456)
+    assert encoded is not None
+    assert Image.open(BytesIO(encoded)).format == "PNG"
+
+
+@pytest.mark.asyncio
+async def test_render_job_carries_hud_identity(tmp_path, monkeypatch):
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import (
+        ChuSongData,
+        ChuChartData,
+    )
+
+    row = ChuSongData(id=3, title="Test", artist="Artist")
+    chart = ChuChartData(song_id=3, difficulty=ChuDifficulty.MASTER)
+    target = chu_video.ChuVideoTarget(
+        row=row,
+        chart=chart,
+        difficulty=ChuDifficulty.MASTER,
+        path=tmp_path / "identity.mp4",
+        cached=None,
+        hud_player_name="AUTOPLAY",
+        hud_avatar_png=b"png-bytes",
+        hud_identity_revision="revision",
+    )
+    captured = {}
+
+    async def _worker(job, *, timeout):
+        captured["job"] = job
+        out = Path(job.out_path)
+        await asyncio.to_thread(out.write_bytes, b"video")
+        return _result(out)
+
+    monkeypatch.setattr(chu_video, "_run_render_worker", _worker)
+    monkeypatch.setattr(chu_video, "_render_timeout_seconds", lambda: None)
+    result = await chu_video.render_chu_video_target(target)
+    try:
+        assert captured["job"].hud_player_name == "AUTOPLAY"
+        assert captured["job"].hud_avatar_png == b"png-bytes"
+        assert captured["job"].hud_font_path is not None
+    finally:
+        if result.lease is not None:
+            result.lease.release()
+
+
+def test_video_cache_key_tracks_hud_identity():
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import (
+        ChuSongData,
+        ChuChartData,
+    )
+
+    row = ChuSongData(id=3, title="Test", artist="Artist")
+    chart = ChuChartData(song_id=3, difficulty=ChuDifficulty.MASTER)
+    one = chu_video._video_path(
+        row,
+        chart,
+        ChuDifficulty.MASTER,
+        fps=60,
+        limit_seconds=None,
+        hud_identity_revision="one",
+    )
+    same = chu_video._video_path(
+        row,
+        chart,
+        ChuDifficulty.MASTER,
+        fps=60,
+        limit_seconds=None,
+        hud_identity_revision="one",
+    )
+    two = chu_video._video_path(
+        row,
+        chart,
+        ChuDifficulty.MASTER,
+        fps=60,
+        limit_seconds=None,
+        hud_identity_revision="two",
+    )
+    assert one == same
+    assert one != two
 
 
 @pytest.mark.asyncio
