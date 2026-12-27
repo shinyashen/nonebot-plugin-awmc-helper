@@ -334,6 +334,10 @@ class _NativeLibrary:
             None,
         )
 
+    def __getattr__(self, name: str) -> Any:
+        # _set 动态绑定 ctypes 函数；该回退只服务静态类型检查与显式查询。
+        return getattr(self.library, name)
+
     def _set(self, name: str, argtypes: list[Any], restype: Any) -> None:
         function = getattr(self.library, name)
         function.argtypes = argtypes

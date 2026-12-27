@@ -2589,7 +2589,7 @@ class ChunithmGlRenderer:
             else stage_gpu.prepare(frame)
         )
         result: list[SceneDraw] = []
-        for stage_draw in prepared_draws:
+        for stage_draw in cast(Iterable[Any], prepared_draws):
             draw = scene_draw(
                 pass_index=stage_draw.pass_index,
                 key=stage_draw.key,
