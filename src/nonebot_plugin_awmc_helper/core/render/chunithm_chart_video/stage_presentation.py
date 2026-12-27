@@ -362,6 +362,20 @@ class StagePresentationState:
     def set_options(self, options: Sequence[StageFieldOption]) -> None:
         self.field_options = tuple(options)
 
+    def is_current(self, token: int) -> bool:
+        return token == self._load_token
+
+    def update_options(
+        self,
+        options: Sequence[StageFieldOption],
+        *,
+        token: int | None = None,
+    ) -> bool:
+        if token is not None and token != self._load_token:
+            return False
+        self.set_options(options)
+        return True
+
     def begin_load(self) -> int:
         self._load_token += 1
         self.status = "loading"
