@@ -325,3 +325,47 @@ def test_effect_png_upload_facade_connects_to_texture_png():
         if renderer is not None:
             renderer.close()
         ctx.release()
+
+
+def test_effect_png_upload_allocates_exact_manifest_mip_levels():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_gl import (
+        EffectGlRenderer,
+    )
+
+    calls: list[tuple[object, ...]] = []
+
+    class Texture:
+        def build_mipmaps(self, *, base: int = 0, max_level: int = 1000) -> None:
+            calls.append(("build_mipmaps", base, max_level))
+
+        def write(self, data: bytes, *, level: int = 0) -> None:
+            calls.append(("write", level, len(data)))
+
+        def release(self) -> None:
+            calls.append(("release",))
+
+    class Context:
+        def texture(self, size, components, data):
+            calls.append(("texture", size, components, len(data)))
+            return Texture()
+
+    renderer = EffectGlRenderer(Context())
+    renderer.texture_png(25, 0, (_png((4, 4), (255, 0, 0, 255)),))
+    renderer.texture_png(
+        25,
+        1,
+        (
+            _png((4, 4), (255, 0, 0, 255)),
+            _png((2, 2), (0, 255, 0, 255)),
+        ),
+    )
+    renderer.close()
+    assert calls == [
+        ("texture", (4, 4), 4, 64),
+        ("build_mipmaps", 0, 0),
+        ("texture", (4, 4), 4, 64),
+        ("build_mipmaps", 0, 1),
+        ("write", 1, 16),
+        ("release",),
+        ("release",),
+    ]

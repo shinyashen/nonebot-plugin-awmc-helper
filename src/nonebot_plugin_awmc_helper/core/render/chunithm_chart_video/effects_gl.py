@@ -1776,7 +1776,10 @@ class EffectGlRenderer:
         self._owned.append(texture)
         # WebGL 侧以 texStorage2D 分配 levels.length 层；ModernGL 没有对应的
         # public constructor，因此先生成完整链，再把 manifest 给出的层逐层覆盖。
-        texture.build_mipmaps()
+        # 与上游 ``texStorage2D(..., levels.length, ...)`` 一致，只创建 manifest
+        # 声明的 mip 链；ModernGL 默认会生成到 1×1，使共享 sampler 采样到上游
+        # 不存在的尾层，导致小尺寸 effect 在 minification 下整体变暗/变糊。
+        texture.build_mipmaps(max_level=len(decoded) - 1)
         if len(decoded) > 1:
             for index, image in enumerate(decoded[1:], start=1):
                 texture.write(np.ascontiguousarray(image).tobytes(), level=index)
@@ -1950,7 +1953,6 @@ class EffectGlRenderer:
         vertex_param0: Sequence[float],
         vertex_param1: Sequence[float],
         fixed_param0: Sequence[float],
-        alpha_reference: float,
         effect_color: Sequence[float] | None = None,
         point_size: float | None = None,
         parallel_direction: np.ndarray | None = None,
@@ -2041,10 +2043,6 @@ class EffectGlRenderer:
             "uFixedParam0",
             np.asarray(fixed_param0, dtype="f4"),
         )
-        self._set_uniform(program, "uDepthBias", 0.0)
-        self._set_uniform(program, "uAlphaTestEnabled", False)
-        self._set_uniform(program, "uAlphaFunc", 8)
-        self._set_uniform(program, "uAlphaRef", float(alpha_reference))
         if effect_color is not None:
             self._write_uniform(
                 program,
@@ -2631,7 +2629,6 @@ class EffectGlRenderer:
                 vertex_param0=vertex_param0,
                 vertex_param1=vertex_param1,
                 fixed_param0=draw.material.fixed_param0,
-                alpha_reference=alpha_reference / 255.0,
                 effect_color=colors[0] if uniform_color else None,
                 point_size=packet.point_size if key.points else None,
                 parallel_direction=directions,
@@ -2665,7 +2662,6 @@ class EffectGlRenderer:
                 buffer.release()
             if key.points:
                 self.ctx.disable(self.ctx.PROGRAM_POINT_SIZE)
-            self._set_color_mask(15)
             self._clear_aux_samplers(key, len(packet.bindings))
 
     def _draw_billboard(
@@ -2743,7 +2739,6 @@ class EffectGlRenderer:
                 vertex_param0=vertex_param0,
                 vertex_param1=vertex_param1,
                 fixed_param0=packet.draw.material.fixed_param0,
-                alpha_reference=alpha_reference / 255.0,
                 parallel_direction=directions,
                 parallel_diffuse=diffuse,
             )
@@ -2763,7 +2758,6 @@ class EffectGlRenderer:
                 vao.release()
             for buffer in buffers:
                 buffer.release()
-            self._set_color_mask(15)
             self._clear_aux_samplers(key, len(packet.bindings))
 
     def _particle_instances(self, packet: ParticlePacket) -> np.ndarray:
@@ -2855,7 +2849,6 @@ class EffectGlRenderer:
                     float(packet.rgb_scale),
                     0.0,
                 ),
-                alpha_reference=alpha_reference,
             )
             particle_uniform = self._uniform(program, "uParticles[0]")
             if particle_uniform is None:
@@ -2882,7 +2875,6 @@ class EffectGlRenderer:
                 vao.release()
             for buffer in buffers:
                 buffer.release()
-            self._set_color_mask(15)
             self._clear_aux_samplers(key, 1)
 
     def warm(self, keys: Sequence[_EffectProgramKey]) -> None:
