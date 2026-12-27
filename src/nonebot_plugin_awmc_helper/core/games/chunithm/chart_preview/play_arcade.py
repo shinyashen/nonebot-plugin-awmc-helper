@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 import struct
+from typing import Protocol
 from dataclasses import dataclass
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from .play_input import LANE_COUNT, AIR_BEAM_COUNT, SurfaceSample
 from .judge_timing import JudgeTimingConfig
@@ -144,6 +145,108 @@ def create_air_sensor(
 
 
 @dataclass(slots=True)
+class SlideArea:
+    """SLIDE 一条分段的 TRIG/AREA 时间窗。"""
+
+    lane: int
+    enter: float
+    open: float
+    close: float
+    leave: float
+
+
+@dataclass(slots=True)
+class _SlidePoint:
+    time: float
+    lane: int
+    end: int
+    pad: float
+    windows: tuple[float, ...]
+
+
+def create_slide_areas(
+    record,
+    joints: Sequence,
+    config: JudgeTimingConfig | bytes,
+    offset: float,
+    frames_per_ms: float,
+) -> Callable[[float], tuple[int, int]]:
+    """复刻 ``arcadeJudgment.ts::createSlideAreas`` 的 C444B0 触发/保持区。
+
+    返回 ``(active, trigger)`` 位图：``trigger`` 是分段扫过的 lanes，``active``
+    是该时刻仍由窗口保持的 lanes。
+    """
+    data = _config_data(config)
+
+    def point(time: float, lane: int, width: int) -> _SlidePoint:
+        at = 0x730 + 20 * (LANE_COUNT - width)
+        return _SlidePoint(
+            time=time,
+            lane=lane,
+            end=lane + width,
+            pad=(_f32(data, at) - width) / 2.0,
+            windows=tuple(
+                _f32(data, at + 4 + index * 4) + offset for index in range(4)
+            ),
+        )
+
+    a = point(
+        record.start_time_ms * frames_per_ms,
+        record.lane,
+        record.width,
+    )
+    areas: list[SlideArea] = []
+    for joint in joints:
+        b = point(
+            joint.time_ms * frames_per_ms,
+            joint.lane,
+            joint.width,
+        )
+        for lane in range(
+            max(0, min(a.lane, b.lane)),
+            min(LANE_COUNT, max(a.end, b.end)),
+        ):
+
+            def crossing(left: bool) -> float:
+                x = lane + 0.5
+                d1 = abs(x - (a.lane - a.pad if left else a.end + a.pad))
+                d2 = abs(x - (b.lane - b.pad if left else b.end + b.pad))
+                return d1 / (d1 + d2)
+
+            entry = 0.0 if a.lane <= lane < a.end else crossing(lane < a.lane)
+            exit_value = 1.0 if b.lane <= lane < b.end else crossing(lane < b.lane)
+
+            def bound(index: int, t: float) -> float:
+                return (a.time + a.windows[index]) * (1.0 - t) + (
+                    b.time + b.windows[index]
+                ) * t
+
+            areas.append(
+                SlideArea(
+                    lane=lane,
+                    enter=bound(0, entry),
+                    open=bound(1, entry),
+                    close=bound(2, exit_value),
+                    leave=bound(3, exit_value),
+                )
+            )
+        a = b
+
+    def sample(time: float) -> tuple[int, int]:
+        active = 0
+        trigger = 0
+        for area in areas:
+            if time < area.enter or time > area.leave:
+                continue
+            trigger |= 1 << area.lane
+            if area.open <= time <= area.close:
+                active |= 1 << area.lane
+        return active, trigger
+
+    return sample
+
+
+@dataclass(slots=True)
 class _SlashTrack:
     min: float = math.inf
     max: float = -math.inf
@@ -236,6 +339,15 @@ class GroundContacts:
     used_rear: int = 0
 
 
+class GroundContactsLike(Protocol):
+    front: int
+    rear: int
+    previous_front: int
+    previous_rear: int
+    used_front: int
+    used_rear: int
+
+
 class ContactGate:
     """长条可继承前一 step 被另一长条使用的同一电极。"""
 
@@ -245,7 +357,7 @@ class ContactGate:
 
     def sample(
         self,
-        contacts: GroundContacts,
+        contacts: GroundContactsLike,
         trigger: int,
         active: int,
     ) -> bool:
@@ -278,8 +390,10 @@ __all__ = [
     "ContactGate",
     "GroundContacts",
     "KeepJudge",
+    "SlideArea",
     "create_air_sensor",
     "create_contact_gate",
     "create_keep",
     "create_slash",
+    "create_slide_areas",
 ]
