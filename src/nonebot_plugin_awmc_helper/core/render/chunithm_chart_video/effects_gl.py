@@ -2584,6 +2584,9 @@ class EffectGlRenderer:
         buffers: list[Any] = []
         vao = None
         try:
+            if key.points:
+                # WebGL 始终按 gl_PointSize 光栅化；桌面 OpenGL core 必须显式打开。
+                self.ctx.enable(self.ctx.PROGRAM_POINT_SIZE)
             position_buffer = self.ctx.buffer(np.ascontiguousarray(positions).tobytes())
             uv_buffer = self.ctx.buffer(np.ascontiguousarray(uvs).tobytes())
             buffers.extend((position_buffer, uv_buffer))
@@ -2660,6 +2663,8 @@ class EffectGlRenderer:
                 vao.release()
             for buffer in buffers:
                 buffer.release()
+            if key.points:
+                self.ctx.disable(self.ctx.PROGRAM_POINT_SIZE)
             self._set_color_mask(15)
             self._clear_aux_samplers(key, len(packet.bindings))
 

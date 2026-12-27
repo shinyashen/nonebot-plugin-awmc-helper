@@ -530,6 +530,114 @@ def test_prepare_sets_snapshot_flags_applies_scene_mask_and_validates_points():
     assert renderer.prepare((shadow_particle,), shadow_frame)
 
 
+def test_prepare_keeps_point_sprite_point_size_and_camera_wireframe_topology():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_gl import (
+        EffectGlRenderer,
+    )
+
+    renderer = EffectGlRenderer(None)
+    frame = _frame()
+    vertices = (0.0, 0.0, 0.0, 0xFFFFFFFF, 0.0, 0.0) * 3
+    points_small = _primitive(
+        vertices,
+        topology="points",
+        point_size=7.0,
+    )
+    triangle = _primitive(vertices)
+    points_large = _primitive(
+        vertices,
+        topology="points",
+        point_size=13.5,
+    )
+    camera_wireframe = _primitive(vertices, topology="lines")
+    entries = renderer.prepare(
+        (points_small, triangle, points_large, camera_wireframe),
+        frame,
+    )
+    assert [entry.source for entry in entries] == [
+        points_small,
+        triangle,
+        points_large,
+        camera_wireframe,
+    ]
+    assert [getattr(entry.source, "topology", None) for entry in entries] == [
+        "points",
+        None,
+        "points",
+        "lines",
+    ]
+    assert [getattr(entry.source, "point_size", None) for entry in entries] == [
+        7.0,
+        None,
+        13.5,
+        None,
+    ]
+
+
+def test_shadow_binding_maps_one_and_three_cascades_without_stale_units():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_gl import (
+        EffectShadow,
+        EffectGlRenderer,
+        _EffectProgramKey,
+    )
+
+    class Texture:
+        def __init__(self, label, calls):
+            self.label = label
+            self.calls = calls
+
+        def use(self, unit):
+            self.calls.append((self.label, unit))
+
+    class Sampler:
+        def __init__(self, calls):
+            self.calls = calls
+
+        def use(self, unit):
+            self.calls.append(("sampler", unit))
+
+    calls = []
+    renderer = object.__new__(EffectGlRenderer)
+    renderer._shadow_sampler = None
+    renderer._owned = []
+    renderer.ctx = SimpleNamespace(
+        sampler=lambda **_kwargs: Sampler(calls),
+    )
+    key = _EffectProgramKey(
+        textures=0,
+        blend0=0,
+        blend1=0,
+        separate_uv=False,
+        shadow=True,
+    )
+    for textures in (
+        (Texture("near", calls),),
+        (
+            Texture("near", calls),
+            Texture("middle", calls),
+            Texture("far", calls),
+        ),
+    ):
+        calls.clear()
+        frame = _frame(
+            shadow=EffectShadow(
+                matrices=(IDENTITY,),
+                textures=textures,
+                color=(0.2, 0.3, 0.4),
+            )
+        )
+        renderer._bind_scene_and_shadow(key, frame, None)
+        expected = [
+            item
+            for index, unit in enumerate((11, 12, 14))
+            for item in (
+                (textures[min(index, len(textures) - 1)].label, unit),
+                ("sampler", unit),
+            )
+        ]
+        assert calls == expected
+
+
 def test_packet_frame_changes_depth_but_outer_scene_mask_still_controls_skip():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_gl import (
         EffectGlFrame,

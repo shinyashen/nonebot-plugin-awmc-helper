@@ -206,6 +206,143 @@ async def test_load_effect_textures_selects_bc_tier_and_uploads_compressed():
     assert len(gl.deleted) == 1
 
 
+async def test_load_effect_textures_keeps_large_phone_texture_compressed():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.abort import (
+        AbortController,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.texture_format import (  # noqa: E501
+        DeviceEnvironment,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_textures import (  # noqa: E501
+        load_effect_textures,
+    )
+
+    fetcher, requested = _assets(
+        base_size=2048,
+        tiers={"bc": 2048, "astc": 2048, "etc2": 2048},
+    )
+    gl = _Gl(
+        {
+            "WEBGL_compressed_texture_astc": ASTC,
+            "WEBGL_compressed_texture_etc": ETC,
+        }
+    )
+    textures = await load_effect_textures(
+        gl,
+        "https://assets.test/effects/resources.json",
+        signal=AbortController().signal,
+        fetcher=fetcher,
+        device_environment=DeviceEnvironment(mobile=True),
+    )
+    assert any(url.endswith("sheet.astc.bin") for url in requested)
+    assert not any(url.endswith("sheet.png") for url in requested)
+    assert gl.storage[0][1] == ASTC["COMPRESSED_RGBA_ASTC_4x4_KHR"]
+    assert gl.storage[0][2:] == (2048, 2048)
+    assert textures.reduced == ()
+    textures.dispose()
+
+
+async def test_load_effect_textures_uses_compressed_tier_for_small_phone_texture():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.abort import (
+        AbortController,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.texture_format import (  # noqa: E501
+        DeviceEnvironment,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_textures import (  # noqa: E501
+        load_effect_textures,
+    )
+
+    fetcher, requested = _assets(
+        base_size=512,
+        tiers={"bc": 512, "astc": 512, "etc2": 512},
+    )
+    gl = _Gl(
+        {
+            "WEBGL_compressed_texture_astc": ASTC,
+            "WEBGL_compressed_texture_etc": ETC,
+        }
+    )
+    textures = await load_effect_textures(
+        gl,
+        "https://assets.test/effects/resources.json",
+        signal=AbortController().signal,
+        fetcher=fetcher,
+        device_environment=DeviceEnvironment(mobile=True),
+    )
+    assert any(url.endswith("sheet.astc.bin") for url in requested)
+    assert not any(url.endswith("sheet.png") for url in requested)
+    assert gl.uploads[-1][0] == "compressed"
+    assert gl.uploads[-1][1:] == (512, 512)
+    textures.dispose()
+
+
+async def test_load_effect_textures_reduces_large_uncompressed_image_and_honors_full(
+    monkeypatch,
+):
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.abort import (
+        AbortController,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.texture_format import (  # noqa: E501
+        DeviceEnvironment,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_textures import (  # noqa: E501
+        EffectTextureImage,
+        load_effect_textures,
+    )
+
+    fetcher, requested = _assets(
+        base_size=2048,
+        tiers={"bc": 2048, "astc": 2048, "etc2": 2048},
+    )
+    gl = _Gl({})
+
+    def decode(_data, width, height):
+        return EffectTextureImage(width, height)
+
+    reduced = await load_effect_textures(
+        gl,
+        "https://assets.test/effects/resources.json",
+        signal=AbortController().signal,
+        fetcher=fetcher,
+        decode_image=decode,
+        device_environment=DeviceEnvironment(mobile=False),
+    )
+    assert not any(url.endswith(".bin") for url in requested)
+    assert gl.uploads[-1][0] == "image"
+    assert gl.uploads[-1][2:] == (1024, 1024)
+    assert reduced.reduced == ("24:0",)
+    reduced.dispose()
+
+    full = await load_effect_textures(
+        gl,
+        "https://assets.test/effects/resources.json",
+        signal=AbortController().signal,
+        fetcher=fetcher,
+        decode_image=decode,
+        full=True,
+        device_environment=DeviceEnvironment(mobile=False),
+    )
+    assert gl.uploads[-1][0] == "image"
+    assert gl.uploads[-1][2:] == (2048, 2048)
+    assert full.reduced == ()
+    full.dispose()
+
+    explicit = await load_effect_textures(
+        gl,
+        "https://assets.test/effects/resources.json",
+        signal=AbortController().signal,
+        fetcher=fetcher,
+        decode_image=decode,
+        override="rgba8",
+        device_environment=DeviceEnvironment(mobile=False),
+    )
+    assert gl.uploads[-1][0] == "image"
+    assert gl.uploads[-1][2:] == (2048, 2048)
+    assert explicit.reduced == ()
+    explicit.dispose()
+
+
 async def test_load_effect_textures_uses_mobile_atlas_unless_explicit(monkeypatch):
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
         effects_textures,
