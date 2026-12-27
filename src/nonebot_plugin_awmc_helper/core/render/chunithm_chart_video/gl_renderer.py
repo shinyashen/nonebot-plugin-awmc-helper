@@ -17,7 +17,7 @@ from typing_extensions import Self
 
 import numpy as np
 
-from .hud import HudOverlay, HudChartInfo
+from .hud import HudOverlay, HudChartInfo, composite_hud_over
 from .pack import Pack, Ktx2Image, PackFormatError, parse_ktx2
 from .scene import read_mesh
 from .errors import ChartVideoEnvironmentError, ChartVideoUnsupportedError
@@ -29,6 +29,7 @@ from .effects_gl import (
     EffectTexturePngSet,
     upload_effect_texture_pngs,
 )
+from .gl_sampler import apply_sampler_address_modes
 from .air_runtime import AirRuntime
 from .effect_scene import EffectScene
 from .field_camera import read_field_camera_frame
@@ -798,6 +799,7 @@ class ChunithmGlRenderer:
                         if hud_identity_font_path is not None
                         else None
                     ),
+                    texture_files=assets.hud_texture_files,
                 )
                 if hud_chart is not None
                 else None
@@ -932,11 +934,7 @@ class ChunithmGlRenderer:
             max_mip_level,
             max_anisotropy,
         ) = key
-        if address_u == 2 or address_v == 2:
-            raise ChartVideoUnsupportedError(
-                f"{owner} 的 mirrored repeat sampler 尚未实现"
-            )
-        if address_u not in {1, 3} or address_v not in {1, 3}:
+        if address_u not in {1, 2, 3} or address_v not in {1, 2, 3}:
             raise ChartVideoUnsupportedError(
                 f"{owner} address mode {address_u}/{address_v} 不受支持"
             )
@@ -978,6 +976,15 @@ class ChunithmGlRenderer:
             raise ChartVideoUnsupportedError(
                 f"{owner} anisotropy={max_anisotropy} 不受当前 GL 支持"
             ) from exc
+        try:
+            apply_sampler_address_modes(
+                sampler,
+                address_u=address_u,
+                address_v=address_v,
+            )
+        except BaseException:
+            sampler.release()
+            raise
         self._owned.append(sampler)
         self._samplers[key] = sampler
         return sampler
@@ -2546,9 +2553,6 @@ class ChunithmGlRenderer:
             frame = self._compose_crush_marker(frame)
             frame = self._compose_judgment_overlay(frame)
         if self._hud is not None:
-            from PIL import Image
-
-            image = Image.fromarray(frame, "RGB").convert("RGBA")
             hud = self._hud.render(
                 score=max(0, self._hud_score),
                 combo=max(0, self._hud_combo),
@@ -2556,8 +2560,7 @@ class ChunithmGlRenderer:
                 gauge=snapshot.hud.gauge,
                 text_seconds=max(0.0, seconds),
             )
-            image.alpha_composite(hud)
-            frame = np.asarray(image.convert("RGB"))
+            frame = composite_hud_over(frame, hud)
         return np.ascontiguousarray(frame).tobytes()
 
     def _capture_effect_depth_snapshot(self) -> None:

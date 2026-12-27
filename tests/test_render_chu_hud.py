@@ -70,6 +70,7 @@ def test_hud_luminance_alpha_uses_red_and_alpha_channels():
 
     overlay = object.__new__(HudOverlay)
     overlay._scene = bytes((10, 99, 88, 200))
+    overlay._texture_files = {}
     overlay._meta = {
         "textures": [
             {
@@ -188,3 +189,99 @@ def test_hud_sampler_selects_min_and_mag_filters_from_footprint(
         wrap_v=False,
     )
     assert float(sampled[0, 0]) == pytest.approx(expected)
+
+
+def test_hud_file_texture_uses_prefetched_bytes():
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud import (
+        _load_texture_image,
+    )
+
+    buffer = io.BytesIO()
+    Image.new("RGBA", (2, 1), (12, 34, 56, 78)).save(buffer, format="PNG")
+    raw = buffer.getvalue()
+    texture = _load_texture_image(
+        {"kind": "file", "url": "textures/panel.png"},
+        b"",
+        {"textures/panel.png": raw},
+        width=2,
+        height=1,
+        owner="panel",
+    )
+    np.testing.assert_array_equal(
+        texture.pixels,
+        [[[12, 34, 56, 78], [12, 34, 56, 78]]],
+    )
+    with pytest.raises(ValueError, match="发布文件未加载"):
+        _load_texture_image(
+            {"kind": "file", "url": "textures/missing.png"},
+            b"",
+            {},
+            width=2,
+            height=1,
+            owner="missing",
+        )
+
+
+@pytest.mark.parametrize("blend", [3, 4])
+def test_hud_triangle_uses_four_sample_multisample_coverage(blend):
+    import numpy as np
+    from PIL import Image
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud import (
+        _Material,
+        _draw_hud_triangle,
+    )
+
+    target = Image.new("RGBA", (1, 1))
+    positions = np.array([[0.0, 0.0], [0.5, 0.0], [0.5, 1.0]], dtype="f4")
+    uvs = np.zeros((3, 2), dtype="f4")
+    colors = np.full((3, 4), 255, dtype="f4")
+    adds = np.zeros((3, 4), dtype="f4")
+    material = _Material(
+        texture=-1,
+        blend=blend,
+        min_nearest=False,
+        mag_nearest=False,
+        wrap_u=False,
+        wrap_v=False,
+    )
+
+    _draw_hud_triangle(
+        target,
+        positions,
+        uvs,
+        uvs,
+        colors,
+        adds,
+        0,
+        [material],
+        (None,),
+    )
+
+    pixel = np.asarray(target, dtype="f4") / 255.0
+    np.testing.assert_allclose(
+        pixel,
+        [[[0.25, 0.25, 0.25, 0.25]]],
+        atol=1.0 / 255,
+    )
+
+
+def test_hud_premultiplied_composite_preserves_additive_rgb():
+    import numpy as np
+    from PIL import Image
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud import (
+        composite_hud_over,
+    )
+
+    background = np.array([[[100, 50, 0]]], dtype="u1")
+    hud = Image.new("RGBA", (1, 1), (128, 128, 0, 128))
+    np.testing.assert_array_equal(
+        composite_hud_over(background, hud),
+        [[[178, 153, 0]]],
+    )

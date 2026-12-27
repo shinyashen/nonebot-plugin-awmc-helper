@@ -257,6 +257,76 @@ def test_engine_assets_without_effects_remains_fingerprintable():
     assert len(assets.fingerprint) == 64
 
 
+def test_hud_file_sources_are_resolved_and_included_in_asset_fingerprint():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
+        Pack,
+        PackEntry,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        EngineAssets,
+        EngineManifest,
+        _load_hud_texture_files,
+    )
+
+    hud = Pack(
+        1,
+        "chunithm",
+        {
+            "hud/scene": PackEntry(
+                "hud/scene",
+                "hud",
+                0,
+                0,
+                {
+                    "textures": [
+                        {"source": {"kind": "file", "url": "images/panel.png"}},
+                        {"source": {"kind": "encoded", "offset": 0, "length": 1}},
+                    ]
+                },
+            )
+        },
+        b"",
+    )
+    requests: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        requests.append(url)
+        return b"png"
+
+    files = _load_hud_texture_files(
+        hud,
+        "https://example.test/release/chunithm-hud.bin",
+        fetch=fetch,
+    )
+    assert files == {"images/panel.png": b"png"}
+    assert requests == ["https://example.test/release/images/panel.png"]
+
+    pack = Pack(1, "chunithm", {}, b"pack")
+    manifest = EngineManifest(
+        "https://example.test/release/",
+        "https://example.test/stages/",
+    )
+    first = EngineAssets(
+        manifest,
+        pack,
+        pack,
+        hud,
+        pack,
+        b"judge",
+        hud_texture_files=files,
+    )
+    second = EngineAssets(
+        manifest,
+        pack,
+        pack,
+        hud,
+        pack,
+        b"judge",
+        hud_texture_files={"images/panel.png": b"changed"},
+    )
+    assert first.fingerprint != second.fingerprint
+
+
 def _pack(entries: dict[str, bytes]) -> bytes:
     """构造只满足 EffectBundle 索引契约的 CHUNPACK。"""
     offset = 12

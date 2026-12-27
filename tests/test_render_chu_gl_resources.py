@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
+from types import SimpleNamespace
 
 
 class _FakeTexture:
@@ -18,6 +18,13 @@ class _FakeTexture:
 
 
 class _FakeContext:
+    NEAREST = "nearest"
+    LINEAR = "linear"
+    NEAREST_MIPMAP_NEAREST = "nearest_mipmap_nearest"
+    NEAREST_MIPMAP_LINEAR = "nearest_mipmap_linear"
+    LINEAR_MIPMAP_NEAREST = "linear_mipmap_nearest"
+    LINEAR_MIPMAP_LINEAR = "linear_mipmap_linear"
+
     def __init__(self, calls: list[object]) -> None:
         self.calls = calls
 
@@ -27,7 +34,17 @@ class _FakeContext:
 
     def sampler(self, **kwargs):
         self.calls.append(("sampler", kwargs))
-        return object()
+        return _FakeSampler(self.calls)
+
+
+class _FakeSampler:
+    _glo = 17
+
+    def __init__(self, calls: list[object]) -> None:
+        self.calls = calls
+
+    def release(self) -> None:
+        self.calls.append(("release", self._glo))
 
 
 class _FakeModerngl:
@@ -51,6 +68,20 @@ def _renderer():
     renderer._owned = []
     renderer._samplers = {}
     return renderer
+
+
+def _capture_gl_sampler_calls(monkeypatch) -> list[tuple[int, int, int]]:
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        gl_sampler,
+    )
+
+    calls: list[tuple[int, int, int]] = []
+    monkeypatch.setattr(
+        gl_sampler,
+        "_gl_sampler_parameter_i_function",
+        lambda: lambda handle, name, value: calls.append((handle, name, value)),
+    )
+    return calls
 
 
 def test_ktx2_uploads_declared_mip_chain_without_generating_fake_levels():
@@ -150,22 +181,141 @@ def test_field_anisotropic_repeat_sampler_matches_pack_state():
     ]
 
 
-def test_field_mirrored_sampler_fails_before_draw():
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.errors import (
-        ChartVideoUnsupportedError,
+def test_field_mirrored_sampler_sets_native_open_gl_address_modes(monkeypatch):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_sampler import (
+        GL_CLAMP_TO_EDGE,
+        GL_TEXTURE_WRAP_S,
+        GL_TEXTURE_WRAP_T,
+        GL_MIRRORED_REPEAT,
     )
 
+    gl_calls = _capture_gl_sampler_calls(monkeypatch)
     renderer = _renderer()
-    with pytest.raises(ChartVideoUnsupportedError, match="mirrored repeat"):
-        renderer._field_sampler(
+    renderer._field_sampler(
+        {
+            "addressU": 2,
+            "addressV": 3,
+            "minFilter": 3,
+            "magFilter": 2,
+            "mipFilter": 2,
+            "maxMipLevel": 0,
+            "maxAnisotropy": 8,
+        },
+        owner="field test",
+    )
+    assert renderer.calls == [
+        (
+            "sampler",
             {
-                "addressU": 2,
-                "addressV": 3,
-                "minFilter": 2,
-                "magFilter": 2,
-                "mipFilter": 2,
-                "maxMipLevel": 0,
-                "maxAnisotropy": 1,
+                "repeat_x": False,
+                "repeat_y": False,
+                "filter": (
+                    _FakeModerngl.LINEAR_MIPMAP_LINEAR,
+                    _FakeModerngl.LINEAR,
+                ),
+                "anisotropy": 8.0,
             },
-            owner="field test",
         )
+    ]
+    assert gl_calls == [
+        (17, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT),
+        (17, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE),
+    ]
+
+
+def test_note_and_band_sampler_accepts_double_axis_mirror(monkeypatch):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_sampler import (
+        GL_TEXTURE_WRAP_S,
+        GL_TEXTURE_WRAP_T,
+        GL_MIRRORED_REPEAT,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_material import (  # noqa: E501
+        NoteSampler,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_gl_bindings import (  # noqa: E501
+        sampler_key,
+    )
+
+    sampler = NoteSampler(
+        address_u=2,
+        address_v=2,
+        min_filter=2,
+        mag_filter=2,
+        mip_filter=2,
+        max_mip_level=0,
+        max_anisotropy=1,
+    )
+    assert sampler_key(sampler) == (2, 2, 2, 2, 2, 0, 1)
+    gl_calls = _capture_gl_sampler_calls(monkeypatch)
+    renderer = _renderer()
+    renderer._sampler(sampler_key(sampler), owner="note or band")
+    assert renderer.calls == [
+        (
+            "sampler",
+            {
+                "repeat_x": False,
+                "repeat_y": False,
+                "filter": (
+                    _FakeModerngl.LINEAR_MIPMAP_LINEAR,
+                    _FakeModerngl.LINEAR,
+                ),
+                "anisotropy": 1.0,
+            },
+        )
+    ]
+    assert gl_calls == [
+        (17, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT),
+        (17, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT),
+    ]
+
+
+def test_effect_sampler_maps_raw_mirrored_and_clamped_axes(monkeypatch):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_gl import (
+        EffectGlRenderer,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_sampler import (
+        GL_CLAMP_TO_EDGE,
+        GL_TEXTURE_WRAP_S,
+        GL_TEXTURE_WRAP_T,
+        GL_MIRRORED_REPEAT,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_program import (  # noqa: E501
+        Sampler,
+    )
+
+    gl_calls = _capture_gl_sampler_calls(monkeypatch)
+    renderer = object.__new__(EffectGlRenderer)
+    renderer.ctx = _FakeContext([])
+    renderer._owned = []
+    renderer._samplers = {}
+    binding = SimpleNamespace(
+        sampler=Sampler(
+            wrap_u=1,
+            wrap_v=2,
+            min_filter=1,
+            mag_filter=1,
+            mip_filter=0,
+            aniso_number=1,
+        )
+    )
+    renderer._sampler(binding, level_count=3)
+    assert renderer.ctx.calls == [
+        (
+            "sampler",
+            {
+                "repeat_x": False,
+                "repeat_y": False,
+                "filter": (
+                    _FakeModerngl.LINEAR_MIPMAP_NEAREST,
+                    _FakeModerngl.LINEAR,
+                ),
+                "anisotropy": 1.0,
+                "min_lod": 0.0,
+                "max_lod": 2.0,
+            },
+        )
+    ]
+    assert gl_calls == [
+        (17, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT),
+        (17, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE),
+    ]

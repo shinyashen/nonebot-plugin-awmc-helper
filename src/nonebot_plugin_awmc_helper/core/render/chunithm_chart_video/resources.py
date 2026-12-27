@@ -11,7 +11,7 @@ import hashlib
 import tempfile
 from typing import Any
 from pathlib import Path
-from dataclasses import replace, dataclass
+from dataclasses import field, replace, dataclass
 from urllib.parse import urljoin
 from collections.abc import Mapping, Callable, Iterable
 from typing_extensions import Self
@@ -316,7 +316,7 @@ def load_effect_bundle_set(
 
 @dataclass(frozen=True, slots=True)
 class EngineAssets:
-    """关闭 Stage 后仍需要的全部引擎 pack。"""
+    """中二谱面渲染所需的全部引擎资源。"""
 
     manifest: EngineManifest
     main: Pack
@@ -325,6 +325,7 @@ class EngineAssets:
     sfx: Pack
     judge_timing: bytes
     effects: EffectBundleSet | None = None
+    hud_texture_files: Mapping[str, bytes] = field(default_factory=dict)
 
     @property
     def fingerprint(self) -> str:
@@ -337,7 +338,36 @@ class EngineAssets:
         digest.update(hashlib.sha256(self.judge_timing).digest())
         if self.effects is not None:
             digest.update(self.effects.fingerprint.encode())
+        for url, raw in sorted(self.hud_texture_files.items()):
+            digest.update(url.encode())
+            digest.update(hashlib.sha256(raw).digest())
         return digest.hexdigest()
+
+
+def _load_hud_texture_files(
+    hud: Pack,
+    manifest_url: str,
+    *,
+    fetch: Callable[[str], bytes],
+) -> dict[str, bytes]:
+    """读取 HUD manifest 中 ``kind: file`` 的相对 URL，保留其原始 URL 键。"""
+    entry = hud.entries.get("hud/scene")
+    textures = entry.meta.get("textures") if entry is not None else None
+    if not isinstance(textures, list):
+        return {}
+    files: dict[str, bytes] = {}
+    for texture in textures:
+        if not isinstance(texture, Mapping):
+            continue
+        source = texture.get("source")
+        if not isinstance(source, Mapping) or source.get("kind") != "file":
+            continue
+        url = source.get("url")
+        if not isinstance(url, str) or not url:
+            # 场景解码会给出带纹理编号的精确错误，这里不把缺 URL 当成空图。
+            continue
+        files[url] = fetch(urljoin(manifest_url, url))
+    return files
 
 
 class ChartResourceStore:
@@ -490,6 +520,15 @@ class ChartResourceStore:
             ),
             expected_engine="chunithm",
         )
+        hud_texture_files = _load_hud_texture_files(
+            hud,
+            manifest.base_url + "chunithm-hud.bin",
+            fetch=lambda url: self.fetch(
+                url,
+                suffix=".hud",
+                revalidate=revalidate,
+            ),
+        )
         sfx = read_pack(
             self.fetch(
                 manifest.base_url + "chunithm-sfx.bin",
@@ -523,6 +562,7 @@ class ChartResourceStore:
             sfx=sfx,
             judge_timing=judge,
             effects=effects,
+            hud_texture_files=hud_texture_files,
         )
 
     def effect_bundles(

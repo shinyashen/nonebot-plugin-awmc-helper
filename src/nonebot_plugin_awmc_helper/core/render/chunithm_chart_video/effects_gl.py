@@ -38,6 +38,7 @@ from typing_extensions import Self
 import numpy as np
 from PIL import Image
 
+from .gl_sampler import apply_sampler_address_modes
 from .field_camera import FieldCameraFrame
 from .effects_decoder import EffectFormatError
 from .effects_program import UnsupportedEffectProgram
@@ -1054,31 +1055,31 @@ class EffectGlRenderer:
         if sampler.mip_filter != 0 or sampler.aniso_number != 1:
             raise UnsupportedEffectProgram("effect texture mip/anisotropy 尚未实现")
 
-        def repeat(value: int) -> bool:
+        def address_mode(value: int) -> int:
             if value == 0:
-                return True
-            if value == 2:
-                return False
+                return 1
             if value == 1:
-                raise UnsupportedEffectProgram(
-                    "effect sampler mirrored repeat 尚未实现"
-                )
+                return 2
+            if value == 2:
+                return 3
             if value == 3:
                 raise UnsupportedEffectProgram(
                     "effect sampler address mode 3 映射为无效的 4"
                 )
             if value > 3:
                 # publish.ts 将越界 wrap 钳到索引 2，即 clamp-to-edge。
-                return False
+                return 3
             raise UnsupportedEffectProgram(f"effect sampler address mode {value} 无效")
 
         if sampler.min_filter not in {0, 1} or sampler.mag_filter not in {0, 1}:
             raise UnsupportedEffectProgram(
                 "effect sampler filter 2 会映射到上游拒绝的 filter"
             )
+        address_u = address_mode(sampler.wrap_u)
+        address_v = address_mode(sampler.wrap_v)
         key = (
-            int(repeat(sampler.wrap_u)),
-            int(repeat(sampler.wrap_v)),
+            address_u,
+            address_v,
             sampler.min_filter,
             sampler.mag_filter,
             level_count,
@@ -1098,8 +1099,8 @@ class EffectGlRenderer:
             1: self.ctx.LINEAR,
         }
         created = self.ctx.sampler(
-            repeat_x=key[0] != 0,
-            repeat_y=key[1] != 0,
+            repeat_x=address_u == 1,
+            repeat_y=address_v == 1,
             filter=(min_filters[key[2]], mag_filters[key[3]]),
             anisotropy=1.0,
             min_lod=0.0,
@@ -1107,6 +1108,15 @@ class EffectGlRenderer:
             # build_mipmaps 生成但 manifest 未提供的尾层参与采样。
             max_lod=float(key[4] - 1),
         )
+        try:
+            apply_sampler_address_modes(
+                created,
+                address_u=address_u,
+                address_v=address_v,
+            )
+        except BaseException:
+            created.release()
+            raise
         self._owned.append(created)
         self._samplers[key] = created
         return created

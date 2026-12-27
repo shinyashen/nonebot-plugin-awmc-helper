@@ -23,6 +23,7 @@ HUD_VIEW_WIDTH = 1920
 HUD_VIEW_HEIGHT = 1080
 HUD_VERTICES = 6
 _QUAD = (0, 1, 2, 2, 1, 3)
+_MSAA_SAMPLE_OFFSETS = ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75))
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,27 +142,46 @@ def _primitive_columns(count: int) -> Mapping[str, tuple[int, int]]:
 def _load_texture_image(
     source: Mapping[str, Any],
     scene_bytes: bytes,
+    texture_files: Mapping[str, bytes],
     *,
     width: int,
     height: int,
     owner: str,
 ) -> _HudTexture:
-    """按上游 ``loadHudTextureImages`` 读取 encoded 或 packed 纹理。"""
-    offset = source.get("offset")
-    length = source.get("length")
-    if type(offset) is not int or type(length) is not int:
-        raise ValueError(f"HUD 纹理 {owner} 缺少 offset/length")
-    if offset < 0 or length <= 0 or offset + length > len(scene_bytes):
-        raise ValueError(f"HUD 纹理 {owner} 越界")
-    raw = scene_bytes[offset : offset + length]
-    if source.get("kind") == "packed":
+    """按上游 ``loadHudTextureImages`` 读取 file、encoded 或 packed 纹理。"""
+    kind = source.get("kind")
+    if kind == "packed":
+        offset = source.get("offset")
+        length = source.get("length")
+        if type(offset) is not int or type(length) is not int:
+            raise ValueError(f"HUD 纹理 {owner} 缺少 offset/length")
+        if offset < 0 or length <= 0 or offset + length > len(scene_bytes):
+            raise ValueError(f"HUD 纹理 {owner} 越界")
+        raw = scene_bytes[offset : offset + length]
         expected = width * height * 4
         if length != expected:
             raise ValueError(
                 f"HUD packed 纹理 {owner} 大小不匹配：{length} != {expected}"
             )
         return _HudTexture(np.frombuffer(raw, dtype="u1").reshape(height, width, 4))
-    if source.get("kind") != "encoded":
+    if kind == "encoded":
+        offset = source.get("offset")
+        length = source.get("length")
+        if type(offset) is not int or type(length) is not int:
+            raise ValueError(f"HUD 纹理 {owner} 缺少 offset/length")
+        if offset < 0 or length <= 0 or offset + length > len(scene_bytes):
+            raise ValueError(f"HUD 纹理 {owner} 越界")
+        raw = scene_bytes[offset : offset + length]
+    elif kind == "file":
+        url = source.get("url")
+        if not isinstance(url, str) or not url:
+            raise ValueError(f"HUD 纹理 {owner} 缺少文件 URL")
+        raw = texture_files.get(url)
+        if raw is None:
+            raise ValueError(f"HUD 纹理 {owner} 的发布文件未加载：{url}")
+        if not raw:
+            raise ValueError(f"HUD 纹理 {owner} 的发布文件为空：{url}")
+    else:
         raise ValueError(f"HUD 纹理 {owner} 使用不支持的来源")
     try:
         image = Image.open(io.BytesIO(raw)).convert("RGBA")
@@ -654,12 +674,14 @@ class HudOverlay:
         identity_player_name: str = "",
         identity_avatar_png: bytes | None = None,
         identity_font_path: str | None = None,
+        texture_files: Mapping[str, bytes] | None = None,
     ) -> None:
         entry = pack.entries.get("hud/scene")
         if entry is None:
             raise ValueError("HUD pack 缺少 hud/scene")
         self._scene = pack.read("hud/scene")
         self._meta = entry.meta
+        self._texture_files = dict(texture_files or {})
         self.chart = chart
         self.width = width
         self.height = height
@@ -692,7 +714,7 @@ class HudOverlay:
             "stock": "0",
         }
         self._validate_choices()
-        self._static_layers = self._build_static_layers()
+        self._static_ranges = self._build_static_ranges()
         self._text_layouts = self._prepare_text_layouts()
 
     def _decode_textures(self, jacket: bytes | None) -> tuple[_HudTexture | None, ...]:
@@ -726,6 +748,7 @@ class HudOverlay:
                 texture = _load_texture_image(
                     source,
                     self._scene,
+                    self._texture_files,
                     width=width,
                     height=height,
                     owner=str(raw.get("id", index)),
@@ -983,14 +1006,18 @@ class HudOverlay:
             for a in (0, 3)
         ]
 
-    def _build_static_layers(
-        self,
-    ) -> dict[int, tuple[Image.Image, tuple[int, int]]]:
-        """Cache each static slot as a cropped layer, preserving upstream slot order."""
-        layers: dict[int, tuple[Image.Image, tuple[int, int]]] = {}
+    def _build_static_ranges(self) -> dict[int, tuple[int, int]]:
+        """缓存静态 slot 的 primitive 范围，绘制时仍按 slot 原顺序直接合成。
+
+        不能预先把一个 slot 合成为透明图层再叠回主 HUD：``blend=4`` 的加色
+        目标因子为 ``ONE``，先分图层会错误地把已有 HUD 颜色也乘上
+        ``1 - 当前 slot alpha``，与落雪逐 primitive 写入同一 RGBA8 MSAA
+        目标的语义不一致。
+        """
+        ranges: dict[int, tuple[int, int]] = {}
         slots = self._meta.get("slots")
         if not isinstance(slots, list):
-            return layers
+            return ranges
         for slot_index, slot in enumerate(slots):
             if not isinstance(slot, Mapping):
                 continue
@@ -1008,13 +1035,8 @@ class HudOverlay:
                     first, count = _choice_variant(slot, self._choices[key])
             if first is None or count is None or count == 0:
                 continue
-            layer = Image.new("RGBA", (self.width, self.height))
-            self._draw_primitive_range(layer, first, count)
-            bounds = layer.getbbox()
-            if bounds is None:
-                continue
-            layers[slot_index] = (layer.crop(bounds), (bounds[0], bounds[1]))
-        return layers
+            ranges[slot_index] = (first, count)
+        return ranges
 
     def _prepare_text_layouts(self) -> dict[int, _TextLayout]:
         layouts: dict[int, _TextLayout] = {}
@@ -1070,7 +1092,7 @@ class HudOverlay:
         gauge: float = 0.0,
         text_seconds: float = 0.0,
     ) -> Image.Image:
-        """按 pack slot 顺序合成一帧；几何先在 1920×1080 空间计算，再映射到输出像素。"""
+        """按落雪槽位顺序写入预乘 RGBA8 HUD 目标。"""
         result = Image.new("RGBA", (self.width, self.height))
         slots = self._meta.get("slots")
         if not isinstance(slots, list):
@@ -1093,9 +1115,9 @@ class HudOverlay:
             if not isinstance(slot, Mapping):
                 continue
             kind = slot.get("type")
-            static = self._static_layers.get(slot_index)
-            if static is not None:
-                result.alpha_composite(static[0], static[1])
+            static_range = self._static_ranges.get(slot_index)
+            if static_range is not None:
+                self._draw_primitive_range(result, *static_range)
             if kind == "choice":
                 if slot.get("key") == "stock":
                     variant = _choice_variant(
@@ -1666,7 +1688,21 @@ def _draw_hud_triangle(
     a = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / denominator
     b = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / denominator
     c = 1.0 - a - b
-    inside = (a >= -1e-6) & (b >= -1e-6) & (c >= -1e-6)
+    coverage = np.zeros((*xx.shape, 1), dtype="f4")
+    for offset_x, offset_y in _MSAA_SAMPLE_OFFSETS:
+        sample_x = xx + offset_x
+        sample_y = yy + offset_y
+        sample_a = (
+            (y1 - y2) * (sample_x - x2) + (x2 - x1) * (sample_y - y2)
+        ) / denominator
+        sample_b = (
+            (y2 - y0) * (sample_x - x2) + (x0 - x2) * (sample_y - y2)
+        ) / denominator
+        sample_c = 1.0 - sample_a - sample_b
+        covered = (sample_a >= -1e-6) & (sample_b >= -1e-6) & (sample_c >= -1e-6)
+        coverage += covered.astype("f4")[..., None]
+    coverage *= np.float32(1.0 / len(_MSAA_SAMPLE_OFFSETS))
+    inside = coverage[..., 0] > 0
     if not inside.any():
         return
     u = a * uvs[0, 0] + b * uvs[1, 0] + c * uvs[2, 0]
@@ -1752,31 +1788,61 @@ def _draw_hud_triangle(
             source[..., 3] *= secondary[..., 0]
     source[..., :3] = np.clip(source[..., :3] * color[..., :3] + add[..., :3], 0, 1)
     source[..., 3] = np.clip(source[..., 3] * color[..., 3], 0, 1)
-    patch = np.zeros((y_max - y_min, x_max - x_min, 4), dtype="f4")
-    patch[inside] = source[inside]
-    if material.blend != 4:
-        rgba = (np.clip(patch, 0, 1) * 255).astype("u1")
-        target.alpha_composite(Image.fromarray(rgba, "RGBA"), (x_min, y_min))
-        return
+    source[..., 3:4] *= coverage
     destination = (
         np.asarray(target.crop((x_min, y_min, x_max, y_max)), dtype="f4") / 255.0
     )
-    source_alpha = patch[..., 3]
+    source_alpha = source[..., 3:4]
+    source_rgb = source[..., :3] * source_alpha
+    destination_factor = (
+        np.ones_like(source_alpha)
+        if material.blend == 4
+        else np.float32(1.0) - source_alpha
+    )
     result = np.empty_like(destination, dtype="f4")
     result[..., :3] = np.clip(
-        patch[..., :3] * source_alpha[..., None] + destination[..., :3],
+        source_rgb + destination[..., :3] * destination_factor,
         0,
         1,
     )
-    result[..., 3] = np.clip(
-        source_alpha + destination[..., 3] * (1 - source_alpha),
+    result[..., 3:4] = np.clip(
+        source_alpha + destination[..., 3:4] * (1 - source_alpha),
         0,
         1,
     )
     target.paste(
-        Image.fromarray((result * 255).astype("u1"), "RGBA"),
+        Image.fromarray(_unorm8(result), "RGBA"),
         (x_min, y_min),
     )
 
 
-__all__ = ["HUD_VIEW_HEIGHT", "HUD_VIEW_WIDTH", "HudChartInfo", "HudOverlay"]
+def _unorm8(value: np.ndarray) -> np.ndarray:
+    """按 UNORM8 写入规则量化，避免逐次截断造成累计偏差。"""
+    return np.floor(
+        np.clip(value, np.float32(0.0), np.float32(1.0)) * np.float32(255.0)
+        + np.float32(0.5)
+    ).astype("u1")
+
+
+def composite_hud_over(
+    background: np.ndarray,
+    hud: Image.Image,
+) -> np.ndarray:
+    """把预乘 RGBA8 HUD 目标按落雪 ``composite()`` 的 ONE 混合叠到 RGB8 场景。"""
+    if background.ndim != 3 or background.shape[2] != 3:
+        raise ValueError("场景背景必须是 RGB 数组")
+    if background.shape[:2] != (hud.height, hud.width):
+        raise ValueError("HUD 与场景背景尺寸不一致")
+    overlay = np.asarray(hud, dtype="f4") / np.float32(255.0)
+    scene = background.astype("f4") / np.float32(255.0)
+    result = overlay[..., :3] + scene * (np.float32(1.0) - overlay[..., 3:4])
+    return _unorm8(result)
+
+
+__all__ = [
+    "HUD_VIEW_HEIGHT",
+    "HUD_VIEW_WIDTH",
+    "HudChartInfo",
+    "HudOverlay",
+    "composite_hud_over",
+]
