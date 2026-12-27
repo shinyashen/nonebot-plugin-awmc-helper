@@ -319,6 +319,192 @@ def test_model_animation_recovery_latches_failures_and_keeps_successful_provider
     assert state.provider["pose"]["worlds"][0][3] == 6
 
 
+def test_model_animation_recovery_retries_bad_selection_once_and_clones_checkpoint(
+    monkeypatch,
+):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        stage_model,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_graph import (
+        StageElementRecord,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_model import (
+        StageModelError,
+        update_stage_model_provider,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_elements import (
+        ModelElement,
+        AnimationElement,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_snapshot import (
+        clone_stage_scene,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_nodes_model import (
+        StageModelState,
+        model_node,
+    )
+
+    class _Animation:
+        def __init__(self, offset: float) -> None:
+            self.offset = offset
+            self.cvu = SimpleNamespace(
+                frame_count=10,
+                tracks=(SimpleNamespace(name="root"),),
+            )
+
+        def sample(self, _index: int, _frame: float, output: SimpleNamespace) -> Any:
+            output.position[0] = np.float32(self.offset)
+            output.quaternion[:] = (0.0, 0.0, 0.0, 1.0)
+            output.scale[:] = (1.0, 1.0, 1.0)
+            output.active = True
+            return output
+
+    animations = {
+        b"first": _Animation(2.0),
+        b"second": _Animation(6.0),
+        b"third": _Animation(10.0),
+    }
+    resolve_calls: list[int] = []
+
+    def resolve_animation(ordinal: int) -> bytes | None:
+        resolve_calls.append(ordinal)
+        return {
+            10: b"first",
+            11: b"second",
+            12: None,
+            13: b"bad",
+            14: b"third",
+        }.get(ordinal)
+
+    def parse_animation(data: bytes) -> _Animation:
+        if data == b"bad":
+            raise StageModelError("Stage animation: signature")
+        return animations[data]
+
+    monkeypatch.setattr(stage_model, "stage_animation", parse_animation)
+    model = _model()
+    graph = SimpleNamespace(
+        u32=lambda _offset: 0,
+        pointer=lambda _offset: None,
+        f32=lambda _offset: 0.0,
+    )
+    scene = SimpleNamespace(
+        graph=graph,
+        options=SimpleNamespace(
+            model=lambda ordinal: model if ordinal in {0, 1} else None,
+            animation=resolve_animation,
+            target_scene=None,
+            draw_index=0,
+        ),
+        missing=set(),
+        class_state={},
+    )
+    node = SimpleNamespace(
+        scene=scene,
+        record=SimpleNamespace(type=6001001, offset=0, flags=0),
+        parent=None,
+        coordinate_parent=None,
+        coordinate_mode=1,
+        translation_only=0,
+        flags=0,
+        delta=1.0,
+        world=np.eye(4, dtype=np.float32).reshape(-1),
+        local=np.eye(4, dtype=np.float32).reshape(-1),
+        before=[],
+        state_motions=[],
+        after=[],
+        pending=[],
+        offset=None,
+        carry=None,
+        elements=[],
+        extension=None,
+        controller=None,
+        children=[],
+        id=0,
+        ordinal=0,
+        birth=0.0,
+        end=-1.0,
+        state_index=0,
+        half_rate_phase=0,
+        carry_phase=None,
+    )
+    models = ModelElement(StageElementRecord(0x10, 200), node)
+    models.ordinals = [0, 1]
+    animation = AnimationElement(StageElementRecord(0x20, 400), node, 400)
+    animation.ordinals = [10, 11, 12, 13, 14]
+    node.elements = [models, animation]
+    state = StageModelState(resources=[0], model_selection=0)
+    node.extension = state
+
+    model_node.update(node)
+    provider = state.provider
+    assert provider is not None
+    assert provider["pose"]["worlds"][0][3] == 2
+
+    animation.select(2, -1)
+    model_node.update(node)
+    assert "missing animation 12" in state.pose_error
+    assert state.pose_failure_animation == 12
+    assert state.provider is provider
+    calls = len(resolve_calls)
+    model_node.update(node)
+    assert len(resolve_calls) == calls
+
+    checkpoint = clone_stage_scene(
+        SimpleNamespace(
+            options=SimpleNamespace(),
+            extension=state,
+        )
+    ).scene
+    copied_state = checkpoint.extension
+    assert copied_state is not state
+    assert copied_state.provider is not provider
+    assert copied_state.pose_error == state.pose_error
+    assert copied_state.pose_failure_animation == 12
+    assert copied_state.provider["pose"]["worlds"][0][3] == 2
+    update_stage_model_provider(
+        model,
+        b"third",
+        0.0,
+        copied_state.provider,
+    )
+    assert copied_state.provider["pose"]["worlds"][0][3] == 10
+    assert provider["pose"]["worlds"][0][3] == 2
+    copied_state.pose_error = None
+    copied_state.pose_failure_animation = None
+
+    animation.select(3, -1)
+    model_node.update(node)
+    assert "signature" in state.pose_error
+    assert state.pose_failure_animation == 13
+    assert state.provider is provider
+    calls = len(resolve_calls)
+    model_node.update(node)
+    assert len(resolve_calls) == calls
+
+    animation.select(1, -1)
+    model_node.update(node)
+    assert state.pose_error is None
+    assert state.provider is provider
+    assert provider["pose"]["worlds"][0][3] == 6
+    animation.select(4, -1)
+    animation.blending = True
+    animation.blend_weight = 0.25
+    model_node.update(node)
+    assert state.pose_error is None
+    assert provider["pose"]["worlds"][0][3] == 7
+
+    animation.set_frame(math.nan)
+    model_node.update(node)
+    animation.set_frame(0.0)
+    model_node.update(node)
+    assert "non-finite frame" in state.pose_error
+    models.select(1)
+    model_node.update(node)
+    assert state.pose_error is None
+    assert state.pose_failure_animation is None
+
+
 @pytest.mark.parametrize("targets", [1, 31, 32, 34])
 def test_skin_targets_adjustment_mesh_world_and_palette_order(targets):
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_pack import (

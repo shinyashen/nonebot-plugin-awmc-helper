@@ -1028,6 +1028,12 @@ def test_stage_gpu_compiler_builds_all_draws_and_fake_executor_contract(
     plan = executor.plans[0]
     assert executor.bindings[0]["width"] == 640
     assert len(executor.binding_keys) == (len(plan.base.draws) + len(plan.field.draws))
+    assert plan.base.role == "base"
+    assert plan.field.role == "field"
+    assert plan.base.capture_alpha is True
+    assert plan.base.defer_front is True
+    assert plan.field.capture_alpha is False
+    assert plan.field.defer_front is False
 
     categories = {draw.category for draw in (*plan.base.draws, *plan.field.draws)}
     assert categories == {
@@ -1324,8 +1330,26 @@ def test_stage_gpu_compiler_preserves_full_bloom2_dof_and_shadow_retention(
     )
     compiler._builder._reset_shadow_history(reset, 640, 360)
     assert compiler._builder.shadow_cameras["sun"] is not retained
+    disabled = replace(
+        no_reset,
+        shadows=(),
+        shadow_keys=("sun",),
+    )
+    retained = compiler._builder.shadow_cameras["sun"]
+    compiler._builder._reset_shadow_history(disabled, 640, 360)
+    assert compiler._builder.shadow_cameras["sun"] is retained
+    disabled_reset = replace(
+        disabled,
+        plan=replace(plan_value, history_reset=True),
+    )
+    compiler._builder._reset_shadow_history(disabled_reset, 640, 360)
+    assert compiler._builder.shadow_cameras["sun"] is not retained
+    detached = replace(
+        disabled,
+        shadow_keys=(),
+    )
     compiler._builder._reset_shadow_history(
-        replace(no_reset, shadows=()),
+        detached,
         640,
         360,
     )

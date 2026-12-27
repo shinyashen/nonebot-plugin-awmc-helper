@@ -666,6 +666,74 @@ def test_stage_presentation_camera_plan_covers_roles_reflections_shadows_and_rim
     assert plan.missing == ("Stage rim: unavailable source scene Missing",)
 
 
+def test_stage_presentation_cameras_rebuild_defaults_and_half_far_reflection():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_view import (
+        stage_scene_camera_from_display,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_nodes_light import (
+        ReflectionLight,
+        reflection_render_camera,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_presentation import (
+        stage_presentation_cameras,
+    )
+
+    field, _field_root = _scene(0, "MainScene")
+    base, _base_root = _scene(16, "BgScene")
+    environment = _environment()
+    plane = np.asarray((0.0, 1.0, 0.0, 0.0), dtype=np.float32)
+    base.class_state["reflection"] = {
+        "Mirror": ReflectionLight(
+            1,
+            {
+                "key": "Mirror",
+                "source_draw_index": 0,
+                "draw_index": 16,
+                "plane": plane,
+                "size_mode": 1,
+                "width": 16,
+                "height": 9,
+                "request_hdr": False,
+            },
+        )
+    }
+    raw_identity = np.eye(4, dtype=np.float32).reshape(-1)
+    incoming = {
+        "view": raw_identity,
+        "projection": raw_identity,
+        "view_projection": raw_identity,
+        "position": (1.0, 2.0, 3.0),
+        "environment": environment,
+    }
+    plan = stage_presentation_cameras(field, base, incoming)
+    expected = stage_scene_camera_from_display(environment)
+    half = stage_scene_camera_from_display(environment, 0.5)
+    assert np.array_equal(plan.base_camera["view"], expected["view"])
+    assert np.array_equal(plan.field_camera["view"], expected["view"])
+    assert not np.array_equal(plan.base_camera["view"], incoming["view"])
+    assert plan.instance_cameras["MainScene"] is plan.field_camera
+    assert plan.instance_cameras["BgScene"] is plan.base_camera
+    reflection = plan.reflections[0]
+    assert reflection.source_scene is field
+    assert reflection.caster_scene is base
+    assert reflection.source_camera is plan.field_camera
+    assert np.array_equal(reflection.cull_projection, half["projection"])
+    mirrored = reflection_render_camera(
+        plan.field_camera,
+        half["projection"],
+        plane,
+    )
+    assert np.array_equal(reflection.camera["view"], plan.field_camera["view"])
+    assert np.array_equal(
+        reflection.camera["projection"],
+        plan.field_camera["projection"],
+    )
+    assert np.array_equal(
+        reflection.camera["view_projection"],
+        mirrored["view_projection"],
+    )
+
+
 def test_stage_field_brightness_static_update_and_diagnostics_replacement():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_graph import (
         StageNodeRecord,

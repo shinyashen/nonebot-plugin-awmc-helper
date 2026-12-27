@@ -134,6 +134,17 @@ def test_reflection_target_retains_size_reuses_unbinds_and_hdr_transitions():
     with pytest.raises(RuntimeError, match="half-float"):
         target.begin(64, 32, True)
     target.dispose()
+    for create_name, delete_name in (
+        ("createTexture", "deleteTexture"),
+        ("createFramebuffer", "deleteFramebuffer"),
+        ("createRenderbuffer", "deleteRenderbuffer"),
+    ):
+        created = sum(name == create_name for name, _args in gl.calls)
+        deleted = sum(
+            name == delete_name and args[0] is not None for name, args in gl.calls
+        )
+        assert created == 4
+        assert deleted == created
 
 
 def test_reflection_target_cleans_partial_allocation_on_incomplete_framebuffer():
@@ -161,6 +172,50 @@ def test_reflection_target_cleans_partial_allocation_on_incomplete_framebuffer()
             == 1
         )
     target.dispose()
+
+
+def test_mirror_device_state_preserves_none_and_rewrites_face_culling():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_device_state import (
+        CULL,
+        mirror_device_state,
+        compile_device_state,
+    )
+
+    commands = (
+        (27, 1),
+        (206, 0),
+        (171, 1),
+        (19, 5),
+        (20, 6),
+        (209, 1),
+        (207, 1),
+        (208, 1),
+        (193, 0xFF000000),
+        (15, 0),
+        (24, 0),
+        (25, 5),
+        (7, 1),
+        (14, 0),
+        (23, 4),
+        (195, 0x3F800000),
+        (175, 0x80000000),
+        (22, 1),
+        (52, 0),
+        (174, 0),
+        (168, 15),
+        (8, 3),
+    )
+    for value, expected in ((1, 1), (2, 3), (3, 3)):
+        state = compile_device_state(
+            tuple(
+                (slot, value if slot == CULL else current) for slot, current in commands
+            ),
+            f"mirror-{value}",
+        )
+        mirrored = mirror_device_state(state)
+        assert mirrored.values[CULL] == expected
+        assert state.values[CULL] == value
+        assert mirror_device_state(state) is mirrored
 
 
 def test_shadow_targets_clear_rim_reuse_prefix_and_release_retired_cascades():

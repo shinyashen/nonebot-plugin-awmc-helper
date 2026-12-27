@@ -359,6 +359,16 @@ def test_uv_transforms_offsets_animation_and_blend_map_routing():
     assert reused.layers[0] is layer
     assert reused.layers == [[0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0]]
     assert reused.specular == [0.0, 0.0, 1.0, 1.0]
+    stage_uv_transforms(
+        material,
+        None,
+        draw_mask=material.uv_offset_mask,
+        out=reused,
+    )
+    assert reused.layers[0] is layer
+    fresh = stage_uv_transforms(material, None)
+    assert reused.layers == fresh.layers
+    assert reused.specular == fresh.specular
 
     animation = UvAnimation(
         1,
@@ -408,6 +418,25 @@ def test_uv_transforms_offsets_animation_and_blend_map_routing():
         None,
         {"state": blend_state, "draw": 0},
     ).blend.tolist() == pytest.approx(expected)
+
+    latent_state = StageMaterialUvState(1)
+    latent = {"state": latent_state, "draw": 0}
+    latent_material = _replace_material(material, uv_offset_mask=0)
+    before = stage_uv_transforms(latent_material, None, latent)
+    assert before.layers == [[0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0]]
+    assert before.specular == [0.0, 0.0, 1.0, 1.0]
+    latent_offsets = np.arange(1, 29, dtype=np.float32)
+    latent_state.publish_offsets(latent_offsets)
+    after = stage_uv_transforms(latent_material, None, latent)
+    assert after.layers == [[1.0, 2.0, 1.0, 1.0], [3.0, 4.0, 1.0, 1.0]]
+    assert after.specular == [5.0, 6.0, 1.0, 1.0]
+    after_offsets = stage_uv_transforms(
+        latent_material,
+        latent_offsets,
+        latent,
+    )
+    assert after_offsets.layers == after.layers
+    assert after_offsets.specular == after.specular
 
 
 def _replace_material(material, **changes):

@@ -203,6 +203,12 @@ async def test_prepare_stage_presentation_loads_concurrent_assets_and_cleanup_li
     )
     await asyncio.wait_for(core_started.wait(), 1)
     await asyncio.wait_for(texture_started.wait(), 1)
+    assert state.status == "loading"
+    assert fetch_urls == [
+        "https://preview.test/stages/stages.json",
+        "https://assets.test/stage/1.bin",
+        "https://preview.test/stages/1-bc.bin",
+    ]
     release_core.set()
     session = await task
     assert session.ready
@@ -230,7 +236,10 @@ async def test_prepare_stage_presentation_loads_concurrent_assets_and_cleanup_li
 
 
 @pytest.mark.asyncio
-async def test_prepare_stage_presentation_cancels_other_download_and_keeps_first_error():
+@pytest.mark.parametrize("failed", ["1.bin", "1-textures.bin"])
+async def test_prepare_stage_presentation_cancels_other_download_and_keeps_first_error(
+    failed,
+):
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_presentation import (
         StageTextureSignals,
         StagePresentationState,
@@ -244,18 +253,18 @@ async def test_prepare_stage_presentation_cancels_other_download_and_keeps_first
     scene = _Scene(events)
     state = StagePresentationState("/stages/")
     signal = StageAbortSignal()
-    texture_aborted = False
+    other_aborted = False
 
     async def fetch(url: str, *, signal: StageAbortSignal) -> _Response:
-        nonlocal texture_aborted
+        nonlocal other_aborted
         if url.endswith("stages.json"):
             return _Response(200, _index(1))
-        if url.endswith("1.bin"):
+        if url.endswith(failed):
             return _Response(502, b"")
 
         def aborted() -> None:
-            nonlocal texture_aborted
-            texture_aborted = True
+            nonlocal other_aborted
+            other_aborted = True
 
         signal.subscribe(aborted)
         await asyncio.Event().wait()
@@ -271,9 +280,14 @@ async def test_prepare_stage_presentation_cancels_other_download_and_keeps_first
         read_texture_pack=lambda _data, _engine: b"texture-pack",
     )
     assert not session.ready
-    assert texture_aborted
+    assert other_aborted
     assert state.status == "error"
-    assert state.error == "Stage pack https://assets.test/stage/1.bin: 502"
+    expected = (
+        "https://assets.test/stage/1.bin"
+        if failed == "1.bin"
+        else "https://preview.test/stages/1-textures.bin"
+    )
+    assert state.error == f"Stage pack {expected}: 502"
 
 
 @pytest.mark.asyncio

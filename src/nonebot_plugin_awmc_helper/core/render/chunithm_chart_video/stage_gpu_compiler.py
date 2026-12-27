@@ -1008,8 +1008,11 @@ class _StagePlanBuilder:
         height: int,
     ) -> None:
         active = {str(item.shadow.get("key", "")) for item in request.shadows}
+        declared = (
+            {str(key) for key in request.shadow_keys} if request.shadow_keys else active
+        )
         for key in tuple(self.shadow_cameras):
-            if key not in active:
+            if key not in declared:
                 self.shadow_cameras.pop(key, None)
             elif request.plan.history_reset:
                 self.shadow_cameras[key] = create_stage_shadow_cameras()
@@ -4287,6 +4290,42 @@ class StageFrameCompiler:
             self._shadow_cameras.clear()
 
 
+def _upload_stage_resources(context: Any) -> Any:
+    """生产 uploader：上传 texture pack，并建立绑定同一 GL 的帧编译器。"""
+    from .stage_gpu_service import StageUploadedPresentation
+    from .stage_gpu_texture import (
+        upload_stage_texture_pack,
+        create_native_stage_texture_gl,
+    )
+    from .stage_gpu_executor import StageGlExecutor
+
+    textures = upload_stage_texture_pack(
+        create_native_stage_texture_gl(),
+        context.textures,
+    )
+    try:
+        executor = StageGlExecutor(
+            context.pack,
+            textures.textures,
+            textures.cube_textures,
+        )
+        compiler = StageFrameCompiler(executor)
+    except BaseException:
+        textures.dispose()
+        raise
+    context.cleanup.push(textures.dispose)
+    return StageUploadedPresentation(
+        stage_compiler=compiler,
+        uploaded_textures=textures.textures,
+        cube_textures=textures.cube_textures,
+    )
+
+
+def create_stage_resource_uploader() -> Any:
+    """``stage_gpu_service`` 延迟发现的生产 Stage 资源上传工厂。"""
+    return _upload_stage_resources
+
+
 __all__ = [
     "StageBloom2PostPlan",
     "StageBloomPostPlan",
@@ -4324,4 +4363,5 @@ __all__ = [
     "StageUvTransformPacket",
     "build_stage_frame_plan",
     "compile_stage_frame",
+    "create_stage_resource_uploader",
 ]

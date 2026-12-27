@@ -50,10 +50,14 @@ from .stage_nodes_basic import (
     StageWind,
     stage_wind,
 )
-from .stage_nodes_light import stage_lighting, stage_reflection_scenes
+from .stage_nodes_light import (
+    stage_lighting,
+    stage_reflection_keys,
+    stage_reflection_scenes,
+)
 from .stage_nodes_model import MODEL_TYPE, INSTANCED_TYPE
 from .stage_nodes_ribbon import RIBBON_TYPE, RIBBON_102_TYPE
-from .stage_nodes_shadow import stage_shadow_caster_scene
+from .stage_nodes_shadow import stage_shadow_keys, stage_shadow_caster_scene
 from .stage_presentation import (
     STAGE_SCENE_CREATE_ROLES,
     StageFieldHold,
@@ -214,6 +218,8 @@ class StageFrameRequest:
     reflections: tuple[StageReflectionRequest, ...]
     rims: tuple[StageRimRequest, ...]
     post: StagePostRequest
+    shadow_keys: tuple[str, ...] = ()
+    reflection_keys: tuple[str, ...] = ()
 
 
 def _default_environment(width: int, height: int) -> dict[str, Any]:
@@ -565,11 +571,15 @@ class StageGpuFrameProvider(StageFrameProvider):
         height: int,
         history_reset: bool,
         scenes: tuple[Any, ...],
+        reflection_keys: tuple[str, ...] = (),
     ) -> tuple[StageReflectionRequest, ...]:
         active = {str(item.reflection["key"]) for item in cameras.reflections}
+        declared = set(reflection_keys) | active
         for key in tuple(self._reflection_sizing):
-            if key not in active:
+            if key not in declared:
                 self._reflection_sizing.pop(key, None)
+            elif history_reset:
+                self._reflection_sizing[key].reset()
         result: list[StageReflectionRequest] = []
         for plan in cameras.reflections:
             reflection = plan.reflection
@@ -577,8 +587,6 @@ class StageGpuFrameProvider(StageFrameProvider):
             sizing = self._reflection_sizing.get(key)
             if sizing is None:
                 sizing = self._reflection_sizing[key] = StageReflectionSizing()
-            if history_reset:
-                sizing.reset()
             size = sizing.update(
                 width,
                 height,
@@ -703,6 +711,8 @@ class StageGpuFrameProvider(StageFrameProvider):
             base_scene,
             incoming,
         )
+        reflection_keys = tuple(stage_reflection_keys(base_scene))
+        shadow_keys = tuple(stage_shadow_keys(base_scene))
         history_reset = plan.history_reset
         reflections = self._reflection_requests(
             cameras,
@@ -710,6 +720,7 @@ class StageGpuFrameProvider(StageFrameProvider):
             height,
             history_reset,
             scene_tuple,
+            reflection_keys,
         )
         shadows = self._shadow_requests(
             cameras,
@@ -746,6 +757,8 @@ class StageGpuFrameProvider(StageFrameProvider):
                 width=width,
                 height=height,
             ),
+            shadow_keys=shadow_keys,
+            reflection_keys=reflection_keys,
         )
         compiled = compiler.compile_frame(request)
         if isinstance(compiled, StageFrameResult):

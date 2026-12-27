@@ -536,3 +536,133 @@ def test_stage_gpu_provider_attaches_after_upload_and_owns_compiler_dispose():
     assert not provider.ready
     with pytest.raises(RuntimeError, match="已关闭"):
         provider(0.0)
+
+
+def test_stage_gpu_provider_retains_disabled_effect_keys_and_resets_histories(
+    monkeypatch,
+):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu import (
+        StageGpuFrame,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_nodes_basic import (
+        StageWind,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_provider import (
+        StageGpuFrameProvider,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_presentation import (
+        StageReflectionCameraPlan,
+        StagePresentationCameraPlan,
+    )
+
+    module = __import__(
+        "nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_provider",
+        fromlist=["*"],
+    )
+    field = _scene(0, "MainScene", ())
+    base = _scene(16, "BgScene", ())
+    base.class_state["shadow.scene"] = {
+        "sun": {"owners": 1, "light": None},
+    }
+    base.class_state["reflection"] = {
+        "mirror": {"owners": 1, "value": None},
+    }
+    camera = _camera()
+    active = [True]
+    reflection_plan = StageReflectionCameraPlan(
+        reflection={
+            "key": "mirror",
+            "plane": (0.0, 1.0, 0.0, 0.0),
+            "size_mode": 0,
+            "width": 16,
+            "height": 9,
+            "source_draw_index": 0,
+            "draw_index": 16,
+        },
+        source_scene=field,
+        caster_scene=base,
+        source_camera=dict(camera),
+        cull_projection=np.eye(4, dtype=np.float32),
+        camera=dict(camera),
+        scopes={},
+        reflected_scopes={},
+    )
+
+    def cameras(_field, _base, _incoming):
+        return StagePresentationCameraPlan(
+            default_camera=dict(camera),
+            base_camera=dict(camera),
+            field_camera=dict(camera),
+            instance_cameras={"MainScene": dict(camera), "BgScene": dict(camera)},
+            draw_cameras={"MainScene": dict(camera)},
+            field_scopes={},
+            base_scopes={},
+            reflections=(reflection_plan,) if active[0] else (),
+            rims=(),
+            shadows=(),
+            missing=(),
+        )
+
+    class _Rewind:
+        def sample(self, _tick: int, _fraction: float, presentation_changed=False):
+            return [field, base]
+
+    monkeypatch.setattr(module, "create_stage_rewind", lambda _build: _Rewind())
+    monkeypatch.setattr(module, "stage_presentation_cameras", cameras)
+    monkeypatch.setattr(
+        module,
+        "stage_wind",
+        lambda _scene: StageWind(
+            enabled=False,
+            vector=np.zeros(3, dtype=np.float32),
+            matrix=np.zeros(9, dtype=np.float32),
+            direction=np.zeros(3, dtype=np.float32),
+        ),
+    )
+    monkeypatch.setattr(module, "stage_lighting", lambda _scene: {"lights": []})
+    monkeypatch.setattr(module, "stage_post_filters", lambda *_args: [])
+    compiler = _Compiler(StageGpuFrame(()))
+    provider = StageGpuFrameProvider(
+        pack=_pack(),
+        textures={},
+        compiler=compiler,
+        build_scenes=lambda _environment, _viewport, _held: (field, base),
+    )
+    provider.bind_context(
+        context=object(),
+        framebuffer=object(),
+        gpu_gl=object(),
+        device_state=object(),
+        sampler_cache=object(),
+        width=16,
+        height=9,
+    )
+
+    provider(0.0)
+    request = compiler.requests[-1]
+    assert request.shadow_keys == ("sun",)
+    assert request.reflection_keys == ("mirror",)
+    assert request.reflections[0].width == 16
+    sizing = provider._reflection_sizing["mirror"]
+    assert sizing._state is not None
+
+    active[0] = False
+    provider(0.0)
+    request = compiler.requests[-1]
+    assert request.shadow_keys == ("sun",)
+    assert request.reflection_keys == ("mirror",)
+    assert request.shadows == ()
+    assert request.reflections == ()
+    assert provider._reflection_sizing["mirror"] is sizing
+    assert sizing._state is not None
+
+    provider.reset_history()
+    provider(0.0)
+    assert provider._reflection_sizing["mirror"] is sizing
+    assert sizing._state is None
+    assert compiler.requests[-1].plan.history_reset is True
+
+    active[0] = True
+    provider(0.0)
+    assert sizing._state is not None
+    assert compiler.requests[-1].reflections[0].width == 16
