@@ -2530,8 +2530,18 @@ class ChunithmGlRenderer:
         stage_gpu = self._stage_gpu
         if stage_gpu is None:
             raise RuntimeError("Stage GPU renderer 已关闭")
+        prepare_frame = getattr(stage_gpu, "prepare_frame", None)
+        prepared_draws = (
+            prepare_frame(
+                frame,
+                width=self.width,
+                height=self.height,
+            )
+            if callable(prepare_frame)
+            else stage_gpu.prepare(frame)
+        )
         result: list[SceneDraw] = []
-        for stage_draw in stage_gpu.prepare(frame):
+        for stage_draw in prepared_draws:
             draw = scene_draw(
                 pass_index=stage_draw.pass_index,
                 key=stage_draw.key,

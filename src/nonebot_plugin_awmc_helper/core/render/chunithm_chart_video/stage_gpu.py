@@ -110,6 +110,9 @@ class StageMirrorPass:
 
     clip_plane: tuple[float, float, float, float]
     draws: tuple[StageGpuDraw, ...] = ()
+    width: int = 0
+    height: int = 0
+    hdr: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +121,66 @@ class StageGpuFrame:
 
     draws: tuple[StageGpuDraw, ...]
     mirror: StageMirrorPass | None = None
+
+
+class StageReflectionTarget:
+    """复用主 GL context 的 Stage reflection 离屏 colour/depth target。"""
+
+    def __init__(self, gpu_gl: ModernglGpuRuntime) -> None:
+        self._context = gpu_gl.context
+        self._main_framebuffer = gpu_gl.framebuffer
+        self._texture: Any | None = None
+        self._framebuffer: Any | None = None
+        self._depth: Any | None = None
+        self._width = 0
+        self._height = 0
+        self._hdr = False
+
+    def _release_target(self) -> None:
+        for value in (self._framebuffer, self._depth, self._texture):
+            release = getattr(value, "release", None)
+            if callable(release):
+                release()
+        self._texture = None
+        self._framebuffer = None
+        self._depth = None
+        self._width = self._height = 0
+
+    def begin(self, width: int, height: int, hdr: bool = False) -> Any:
+        if width < 1 or height < 1:
+            raise ValueError("Stage reflection target size must be positive")
+        if (
+            self._texture is None
+            or width != self._width
+            or height != self._height
+            or hdr != self._hdr
+        ):
+            self._release_target()
+            texture = self._context.texture(
+                (width, height),
+                4,
+                dtype="f2" if hdr else "f1",
+            )
+            depth = self._context.depth_renderbuffer((width, height))
+            framebuffer = self._context.framebuffer(
+                color_attachments=[texture],
+                depth_attachment=depth,
+            )
+            self._texture = texture
+            self._depth = depth
+            self._framebuffer = framebuffer
+            self._width = width
+            self._height = height
+            self._hdr = hdr
+        self._framebuffer.use()
+        self._framebuffer.clear(0.0, 0.0, 0.0, 1.0, depth=1.0)
+        return self._texture
+
+    def finish(self) -> None:
+        self._main_framebuffer.use()
+
+    def dispose(self) -> None:
+        self._release_target()
 
 
 class StageFrameProvider(Protocol):
@@ -160,6 +223,7 @@ class StageGpuRenderer:
         self._sampler_state: StageSamplerState = create_stage_sampler_state(
             gpu_gl.sampler
         )
+        self._reflection_target = StageReflectionTarget(gpu_gl)
         self._applied_uniforms: AppliedUniforms = {}
         self._uniform_scratch: UniformScratch = create_uniform_scratch()
 
@@ -191,6 +255,60 @@ class StageGpuRenderer:
                     )
                 )
         return tuple(result)
+
+    def prepare_frame(
+        self,
+        frame: StageGpuFrame,
+        *,
+        width: int,
+        height: int,
+        depth: SnapshotBinding | None = None,
+        color: SnapshotBinding | None = None,
+    ) -> tuple[StageGpuDraw, ...]:
+        """先执行 reflection mirror 离屏预 pass，再返回主 pass draws。
+
+        与 ``prepare`` 的兼容展开不同，主渲染路径使用本方法保证反射 texture
+        在同帧任何主 draw 之前已经完成，并让主 pass 的 reflection binding 指向
+        该离屏 target。
+        """
+        main = tuple(
+            replace(
+                draw,
+                mirror=False,
+                mirror_clip_plane=None,
+            )
+            for draw in frame.draws
+        )
+        for draw in main:
+            self._validate(draw)
+        mirror = frame.mirror
+        if mirror is None:
+            return main
+        plane = mirror.clip_plane
+        if len(plane) != 4 or not all(math.isfinite(float(value)) for value in plane):
+            raise ValueError("Stage mirror clip plane 必须是 4 个有限数")
+        target_width = mirror.width or width
+        target_height = mirror.height or height
+        texture = self._reflection_target.begin(
+            target_width,
+            target_height,
+            mirror.hdr,
+        )
+        try:
+            for draw in mirror.draws or main:
+                mirrored = replace(
+                    draw,
+                    mirror=True,
+                    mirror_clip_plane=tuple(float(value) for value in plane),
+                )
+                self.draw(mirrored, depth=depth, color=color)
+        finally:
+            self._reflection_target.finish()
+        resource = StageReflectionBinding(texture)
+        return tuple(
+            replace(draw, reflection=resource) if draw.reflection is not None else draw
+            for draw in main
+        )
 
     @staticmethod
     def _validate(draw: StageGpuDraw) -> None:
@@ -373,6 +491,7 @@ class StageGpuRenderer:
         """释放缓存状态；共享 DeviceState/SamplerCache 由主 renderer 持有。"""
         self._sampler_state.clear()
         self._applied_uniforms.clear()
+        self._reflection_target.dispose()
         self._device_state.invalidate()
 
 
@@ -385,5 +504,6 @@ __all__ = [
     "StageGpuRenderer",
     "StageMirrorPass",
     "StageReflectionBinding",
+    "StageReflectionTarget",
     "StageSamplerSlot",
 ]
