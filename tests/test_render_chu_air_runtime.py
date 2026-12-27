@@ -456,6 +456,9 @@ tap 384 0-3
     monkeypatch.setattr(service, "ChartResourceStore", _Store)
     monkeypatch.setattr(service, "JudgeTimingConfig", _JudgeTiming)
     monkeypatch.setattr(service, "LxchuLifecycle", _Lifecycle)
+    # 该用例只验证 AIR 语义预检发生在 effect 之前；不要在无 ffmpeg 的 CI
+    # runner 上提前停在环境检查。
+    monkeypatch.setattr(service.shutil, "which", lambda _name: "/fake/ffmpeg")
 
     assert unsupported_air_semantics(score) == ("AIR-SLIDE pink variant",)
     with pytest.raises(ChartVideoUnsupportedError, match="AIR-SLIDE pink variant"):
