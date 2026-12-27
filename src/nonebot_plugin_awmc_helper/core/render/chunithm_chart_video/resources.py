@@ -19,6 +19,7 @@ from typing_extensions import Self
 import httpx
 
 from .pack import Pack, read_pack
+from .asset_urls import parse_engine_manifest
 from .effects_decoder import (
     EffectBundle,
     EffectResource,
@@ -477,15 +478,14 @@ class ChartResourceStore:
 
     def manifest(self) -> EngineManifest:
         raw = self._json(ENGINE_MANIFEST_URL, revalidate=True)
-        base = raw.get("base")
-        stages = raw.get("stages")
-        if not isinstance(base, str) or not isinstance(stages, str):
-            raise ChartVideoResourceError("引擎清单缺少 base/stages")
-        if not base.endswith("/"):
-            base += "/"
-        if not stages.endswith("/"):
-            stages += "/"
-        return EngineManifest(base_url=base, stage_url=stages)
+        try:
+            directories = parse_engine_manifest(raw)
+        except ValueError as exc:
+            raise ChartVideoResourceError("引擎清单格式不正确") from exc
+        return EngineManifest(
+            base_url=directories.base,
+            stage_url=directories.stages,
+        )
 
     def engine(
         self,
