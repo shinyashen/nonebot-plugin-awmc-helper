@@ -46,12 +46,14 @@ class HudChartInfo:
 class _Material:
     texture: int
     blend: int
-    nearest: bool
+    min_nearest: bool
+    mag_nearest: bool
     wrap_u: bool
     wrap_v: bool
     secondary_texture: int = -1
     secondary_blend_mode: int = 0
-    secondary_nearest: bool = False
+    secondary_min_nearest: bool = False
+    secondary_mag_nearest: bool = False
     secondary_wrap_u: bool = True
     secondary_wrap_v: bool = True
 
@@ -759,19 +761,19 @@ class HudOverlay:
             if sampling is not None and not isinstance(sampling, Mapping):
                 raise ValueError(f"HUD material {index} sampling 不合法")
             if sampling is None:
-                nearest = False
+                min_nearest = False
+                mag_nearest = False
                 wrap_u = False
                 wrap_v = False
             else:
-                nearest = (
-                    sampling.get("minFilter") == "nearest"
-                    and sampling.get("magFilter") == "nearest"
-                )
+                min_nearest = sampling.get("minFilter") == "nearest"
+                mag_nearest = sampling.get("magFilter") == "nearest"
                 wrap_u = sampling.get("wrapS") == "repeat"
                 wrap_v = sampling.get("wrapT") == "repeat"
             secondary_texture = -1
             secondary_blend_mode = 0
-            secondary_nearest = False
+            secondary_min_nearest = False
+            secondary_mag_nearest = False
             secondary_wrap_u = False
             secondary_wrap_v = False
             if isinstance(secondary, Mapping):
@@ -787,9 +789,11 @@ class HudOverlay:
                 ):
                     raise ValueError(f"HUD material {index} secondary sampling 不合法")
                 if secondary_sampling is not None:
-                    secondary_nearest = (
+                    secondary_min_nearest = (
                         secondary_sampling.get("minFilter") == "nearest"
-                        and secondary_sampling.get("magFilter") == "nearest"
+                    )
+                    secondary_mag_nearest = (
+                        secondary_sampling.get("magFilter") == "nearest"
                     )
                     secondary_wrap_u = secondary_sampling.get("wrapS") == "repeat"
                     secondary_wrap_v = secondary_sampling.get("wrapT") == "repeat"
@@ -797,12 +801,14 @@ class HudOverlay:
                 _Material(
                     texture=texture,
                     blend=blend,
-                    nearest=nearest,
+                    min_nearest=min_nearest,
+                    mag_nearest=mag_nearest,
                     wrap_u=wrap_u,
                     wrap_v=wrap_v,
                     secondary_texture=secondary_texture,
                     secondary_blend_mode=secondary_blend_mode,
-                    secondary_nearest=secondary_nearest,
+                    secondary_min_nearest=secondary_min_nearest,
+                    secondary_mag_nearest=secondary_mag_nearest,
                     secondary_wrap_u=secondary_wrap_u,
                     secondary_wrap_v=secondary_wrap_v,
                 )
@@ -1542,17 +1548,40 @@ def _texture_coordinate(
     return lower, upper, fraction
 
 
+def _texture_footprint(
+    texture: _HudTexture,
+    du_dx: float,
+    dv_dx: float,
+    du_dy: float,
+    dv_dy: float,
+) -> float:
+    """返回一个三角形在屏幕空间覆盖的最大 texel 投影像。"""
+    width = float(texture.width)
+    height = float(texture.height)
+    return max(
+        math.hypot(du_dx * width, dv_dx * height),
+        math.hypot(du_dy * width, dv_dy * height),
+    )
+
+
 def _sample_texture(
     texture: _HudTexture,
     u: np.ndarray,
     v: np.ndarray,
     *,
-    nearest: bool,
+    nearest: bool | None = None,
+    min_nearest: bool = False,
+    mag_nearest: bool = False,
+    footprint: np.ndarray | None = None,
     wrap_u: bool,
     wrap_v: bool,
 ) -> np.ndarray:
-    """Sample an RGBA8 HUD texture with the material's sampler state."""
-    if nearest:
+    """按 WebGL min/mag 分离状态采样；``footprint`` 大于 1 texel 时选 minFilter。"""
+    if nearest is not None:
+        min_nearest = nearest
+        mag_nearest = nearest
+
+    def nearest_sample() -> np.ndarray:
         if wrap_u:
             x = np.mod((u * texture.width).astype(np.int64), texture.width)
         else:
@@ -1570,19 +1599,32 @@ def _sample_texture(
                 texture.height - 1,
             )
         return texture.pixels[y, x].astype("f4") / 255.0
-    x0, x1, fx = _texture_coordinate(u, texture.width, wrap_u)
-    y0, y1, fy = _texture_coordinate(v, texture.height, wrap_v)
-    fx = fx[..., None]
-    fy = fy[..., None]
-    top = (
-        texture.pixels[y0, x0].astype("f4") * (1 - fx)
-        + texture.pixels[y0, x1].astype("f4") * fx
+
+    def linear_sample() -> np.ndarray:
+        x0, x1, fx = _texture_coordinate(u, texture.width, wrap_u)
+        y0, y1, fy = _texture_coordinate(v, texture.height, wrap_v)
+        fx = fx[..., None]
+        fy = fy[..., None]
+        top = (
+            texture.pixels[y0, x0].astype("f4") * (1 - fx)
+            + texture.pixels[y0, x1].astype("f4") * fx
+        )
+        bottom = (
+            texture.pixels[y1, x0].astype("f4") * (1 - fx)
+            + texture.pixels[y1, x1].astype("f4") * fx
+        )
+        return (top * (1 - fy) + bottom * fy) / 255.0
+
+    if min_nearest == mag_nearest:
+        return nearest_sample() if min_nearest else linear_sample()
+    minified = (
+        np.zeros(u.shape, dtype=bool)
+        if footprint is None
+        else np.asarray(footprint, dtype="f4") > np.float32(1.0)
     )
-    bottom = (
-        texture.pixels[y1, x0].astype("f4") * (1 - fx)
-        + texture.pixels[y1, x1].astype("f4") * fx
-    )
-    return (top * (1 - fy) + bottom * fy) / 255.0
+    minified = minified[..., None]
+    use_nearest = np.where(minified, min_nearest, mag_nearest)
+    return np.where(use_nearest, nearest_sample(), linear_sample())
 
 
 def _draw_hud_triangle(
@@ -1635,6 +1677,16 @@ def _draw_hud_triangle(
     secondary_v = (
         a * secondary_uvs[0, 1] + b * secondary_uvs[1, 1] + c * secondary_uvs[2, 1]
     )
+    u0, u1, u2 = uvs[:, 0]
+    v0, v1, v2 = uvs[:, 1]
+    da_dx = (y1 - y2) / denominator
+    db_dx = (y2 - y0) / denominator
+    da_dy = (x2 - x1) / denominator
+    db_dy = (x0 - x2) / denominator
+    du_dx = da_dx * (u0 - u2) + db_dx * (u1 - u2)
+    dv_dx = da_dx * (v0 - v2) + db_dx * (v1 - v2)
+    du_dy = da_dy * (u0 - u2) + db_dy * (u1 - u2)
+    dv_dy = da_dy * (v0 - v2) + db_dy * (v1 - v2)
     color = (
         a[..., None] * colors[0] + b[..., None] * colors[1] + c[..., None] * colors[2]
     ) / 255.0
@@ -1646,7 +1698,15 @@ def _draw_hud_triangle(
             texture,
             u,
             v,
-            nearest=material.nearest,
+            min_nearest=material.min_nearest,
+            mag_nearest=material.mag_nearest,
+            footprint=_texture_footprint(
+                texture,
+                du_dx,
+                dv_dx,
+                du_dy,
+                dv_dy,
+            ),
             wrap_u=material.wrap_u,
             wrap_v=material.wrap_v,
         )
@@ -1666,7 +1726,15 @@ def _draw_hud_triangle(
             secondary_texture,
             secondary_u,
             secondary_v,
-            nearest=material.secondary_nearest,
+            min_nearest=material.secondary_min_nearest,
+            mag_nearest=material.secondary_mag_nearest,
+            footprint=_texture_footprint(
+                secondary_texture,
+                du_dx,
+                dv_dx,
+                du_dy,
+                dv_dy,
+            ),
             wrap_u=material.secondary_wrap_u,
             wrap_v=material.secondary_wrap_v,
         )

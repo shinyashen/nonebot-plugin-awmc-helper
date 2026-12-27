@@ -100,3 +100,91 @@ def test_hud_luminance_alpha_uses_red_and_alpha_channels():
         sampled,
         [[10 / 255, 10 / 255, 10 / 255, 200 / 255]],
     )
+
+
+def test_hud_material_decodes_min_and_mag_filters_independently():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud import (
+        HudOverlay,
+    )
+
+    overlay = object.__new__(HudOverlay)
+    overlay._meta = {
+        "materials": [
+            {
+                "texture": 0,
+                "blend": 0,
+                "sampling": {
+                    "minFilter": "nearest",
+                    "magFilter": "linear",
+                    "wrapS": "repeat",
+                    "wrapT": "clamp",
+                },
+                "secondary": {
+                    "texture": 1,
+                    "blendMode": 12,
+                    "sampling": {
+                        "minFilter": "linear",
+                        "magFilter": "nearest",
+                        "wrapS": "clamp",
+                        "wrapT": "repeat",
+                    },
+                },
+            }
+        ]
+    }
+
+    material = overlay._decode_materials()[0]
+    assert material.min_nearest
+    assert not material.mag_nearest
+    assert material.secondary_min_nearest is False
+    assert material.secondary_mag_nearest is True
+    assert material.wrap_u
+    assert not material.wrap_v
+    assert not material.secondary_wrap_u
+    assert material.secondary_wrap_v
+
+
+@pytest.mark.parametrize(
+    ("min_nearest", "mag_nearest", "footprint", "expected"),
+    [
+        (True, False, 2.0, 200 / 255),
+        (True, False, 1.0, 100 / 255),
+        (False, True, 2.0, 100 / 255),
+        (False, True, 1.0, 200 / 255),
+    ],
+)
+def test_hud_sampler_selects_min_and_mag_filters_from_footprint(
+    min_nearest,
+    mag_nearest,
+    footprint,
+    expected,
+):
+    import numpy as np
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud import (
+        _HudTexture,
+        _sample_texture,
+    )
+
+    texture = _HudTexture(
+        np.array(
+            [
+                [
+                    [0, 0, 0, 255],
+                    [200, 0, 0, 255],
+                ]
+            ],
+            dtype="u1",
+        )
+    )
+    sampled = _sample_texture(
+        texture,
+        np.array([0.5], dtype="f4"),
+        np.array([0.5], dtype="f4"),
+        min_nearest=min_nearest,
+        mag_nearest=mag_nearest,
+        footprint=np.array([footprint], dtype="f4"),
+        wrap_u=False,
+        wrap_v=False,
+    )
+    assert float(sampled[0, 0]) == pytest.approx(expected)
