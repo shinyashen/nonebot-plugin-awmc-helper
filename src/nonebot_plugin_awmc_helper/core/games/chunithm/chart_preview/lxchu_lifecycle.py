@@ -31,6 +31,13 @@ from .lxchu_events import (
     _f32,
     is_speed_stop_at,
 )
+from .lxchu_note_visibility import (
+    LxchuVisibleIntervals,
+    cover_runs,
+    ground_runs_of,
+    steps_for_score,
+    compute_visible_intervals,
+)
 
 STEPS_PER_SECOND = 120
 ACTIVE_AFTER = 2
@@ -327,8 +334,23 @@ class LxchuLifecycle:
         self,
         score: LxchuScore,
         settings: LxchuRenderSettings | None = None,
+        *,
+        visibility_block_steps: float | None = None,
     ):
         self.settings = settings or LxchuRenderSettings()
+        if visibility_block_steps is not None:
+            if (
+                isinstance(visibility_block_steps, bool)
+                or not isinstance(visibility_block_steps, (int, float))
+                or not math.isfinite(visibility_block_steps)
+                or int(visibility_block_steps) != visibility_block_steps
+                or not 1 <= visibility_block_steps <= 0x1FFFFFFFFFFFFF
+            ):
+                raise ValueError(
+                    "Visibility block size must be a positive safe integer"
+                )
+            visibility_block_steps = int(visibility_block_steps)
+        self.visibility_block_steps = visibility_block_steps
         self.score = bind_lxchu_score(
             score,
             self.settings.judge_config,
@@ -422,6 +444,22 @@ class LxchuLifecycle:
             )
             for timed in self.timed
         )
+        self._ground_runs = ground_runs_of(
+            self.score.air_model_events,
+            len(self.score.notes),
+        )
+        # NoteLayer 的 ``lifetimes`` 路径以对象生命期裁切 active set；现有 bake
+        # 已将待到期 tick、未显示元素与 native removal 汇入 ``timed.remove_step``。
+        self._note_removal_steps = tuple(timed.remove_step for timed in self.timed)
+        self.steps = steps_for_score(self.score)
+        self._visible_table: LxchuVisibleIntervals | None = None
+        self._visible_from_step = 0
+        self._visible_to_step = self.steps + 1
+        if self.visibility_block_steps is None:
+            self._visible_table = self._build_visible_table(
+                0,
+                self.steps + 1,
+            )
         self._all_judgment_steps = tuple(item.step for item in judgments)
         # ``scoreEvents`` 消费每个 committed judge；HOLD/SLIDE tick 与 AIR element
         # 同样进入 combo、score、gauge 与 counts。
@@ -460,6 +498,56 @@ class LxchuLifecycle:
             end_step=step_for_ms(end_ms),
             remove_step=step_for_ms(end_ms),
         )
+
+    def _build_visible_table(
+        self,
+        from_step: int,
+        to_step: int,
+    ) -> LxchuVisibleIntervals:
+        visible = compute_visible_intervals(
+            self.score,
+            speed=self.settings.speed,
+            row=self.settings.speed_row,
+            steps=self.steps,
+            from_step=from_step,
+            to_step=to_step,
+        )
+        return cover_runs(visible, self._ground_runs)
+
+    def _visible_table_for_step(self, step: int) -> LxchuVisibleIntervals:
+        if self.visibility_block_steps is None:
+            assert self._visible_table is not None
+            return self._visible_table
+        if (
+            self._visible_table is None
+            or step < self._visible_from_step
+            or step >= self._visible_to_step
+        ):
+            block = self.visibility_block_steps
+            from_step = math.floor(step / block) * block
+            to_step = min(from_step + block, self.steps + 1)
+            self._visible_table = self._build_visible_table(from_step, to_step)
+            self._visible_from_step = from_step
+            self._visible_to_step = to_step
+        return self._visible_table
+
+    def _active_records_at_step(
+        self,
+        table: LxchuVisibleIntervals,
+        step: int,
+    ) -> tuple[int, ...]:
+        active: list[int] = []
+        at = 0
+        for record, count in enumerate(table.interval_counts):
+            if step < self._note_removal_steps[record]:
+                for index in range(count):
+                    start = table.intervals[at + index * 2]
+                    finish = table.intervals[at + index * 2 + 1]
+                    if start <= step < finish:
+                        active.append(record)
+                        break
+            at += count * 2
+        return tuple(active)
 
     def _config_float(self, offset: int) -> float:
         config = self.settings.judge_config
@@ -1428,12 +1516,13 @@ class LxchuLifecycle:
         step: int,
         time_ms: float,
     ) -> LxchuVisibleNote | None:
-        if step < timed.spawn_step or step >= timed.remove_step:
+        remove_step = self._note_removal_steps[timed.index]
+        if step >= remove_step:
             return None
         note = timed.note
         head_visible = (
             step >= timed.spawn_step + ACTIVE_AFTER
-            and step < self._head_steps.get(timed.index, timed.remove_step)
+            and step < self._head_steps.get(timed.index, remove_step)
         )
         tail_visible = (
             note.kind
@@ -1443,7 +1532,7 @@ class LxchuLifecycle:
                 LxchuObjectKind.CRUSH,
                 LxchuObjectKind.SLA,
             }
-            and step < timed.remove_step
+            and step < remove_step
         )
         visible_segments = tuple(
             index
@@ -1577,11 +1666,16 @@ class LxchuLifecycle:
     def snapshot(self, step: int) -> LxchuSnapshot:
         """返回指定 step 的独立快照。"""
         time_ms = ms_for_step(step)
-        visible = tuple(
-            state
-            for timed in self.timed
-            if (state := self._visible_note(timed, step, time_ms)) is not None
-        )
+        if 0 <= step <= self.steps:
+            table = self._visible_table_for_step(step)
+            visible = tuple(
+                state
+                for index in self._active_records_at_step(table, step)
+                if (state := self._visible_note(self.timed[index], step, time_ms))
+                is not None
+            )
+        else:
+            visible = ()
         judged = bisect_right(self._judgment_steps, step)
         return LxchuSnapshot(
             step=step,

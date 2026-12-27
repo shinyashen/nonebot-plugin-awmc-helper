@@ -18,11 +18,10 @@ from .judge_timing import JudgeTimingConfig
 from .lxchu_events import (
     LxchuNote,
     LxchuScore,
-    LxchuAirHold,
-    LxchuAirSlide,
     LxchuObjectKind,
     LxchuSpeedEvent,
     LxchuScrollEvent,
+    region_key_at,
 )
 
 RESOLUTION = 384
@@ -804,6 +803,8 @@ def _spawn_side(
     key: int,
     speed: float,
 ) -> bool:
+    if _EARLY_FRAMES > _f32(requested_frames - now_frames):
+        return True
     now_ms = _to_ms(now_frames)
     requested_ms = _to_ms(requested_frames)
     event_rows = tuple(event for event in score.timeline.speeds if event.layer == key)
@@ -934,22 +935,147 @@ def _tail_region(score: LxchuScore, note: LxchuNote) -> tuple[int, int, int]:
 
 def chart_spawn_step_count(score: LxchuScore) -> int:
     """对象网格步数：到最晚主/次对象结束时间再加两秒。"""
-    end_ms = 0.0
-    for note in score.notes:
-        tick = _primary_end_tick(note) if _primary_long(note) else note.start_tick
-        end_ms = max(end_ms, _f32(score.timeline.ms_at_tick(tick)))
-        for attachment in note.attachments:
-            if isinstance(attachment, LxchuAirHold):
-                secondary_tick = attachment.end_tick
-            elif isinstance(attachment, LxchuAirSlide) and attachment.segments:
-                secondary_tick = attachment.segments[-1].end_tick
-            else:
+    from .lxchu_note_visibility import steps_for_score
+
+    return steps_for_score(score)
+
+
+class _SpawnEnvironment:
+    """一次扫描共享的 SFL/scroll 缓存与每个主对象的窗口端点。"""
+
+    def __init__(self, score: LxchuScore, speed: float) -> None:
+        self.score = score
+        self.speed = _f32(speed)
+        self.scales = _read_scales(score.timeline.scrolls, score.timeline)
+        bounded_scales = self.scales is not None
+        event_lists: dict[int, list[LxchuSpeedEvent]] = {}
+        for event in score.timeline.speeds:
+            event_lists.setdefault(event.layer, []).append(event)
+        events_by_key = {key: tuple(values) for key, values in event_lists.items()}
+        rate_cache: dict[int, _RateRows | None] = {}
+
+        def rates_of(key: int) -> tuple[_RateRows | None, bool]:
+            if key < 0:
+                return None, True
+            events = events_by_key.get(key, ())
+            if key not in rate_cache:
+                rate_cache[key] = (
+                    _read_rates(events, score.timeline) if events else None
+                )
+            rates = rate_cache[key]
+            return rates, (not events or rates is not None) and bounded_scales
+
+        self._rates_of = rates_of
+
+    def side(self, time_ms: float, key: int) -> _Side:
+        frames = _to_frames(time_ms)
+        rates, bounded = self._rates_of(key)
+        return _Side(
+            frames=frames,
+            key=key,
+            time_ms=_f32(frames * _MS_PER_FRAME),
+            rates=rates,
+            bounded=bounded,
+        )
+
+    def sides(self, note: LxchuNote) -> tuple[_Side, ...]:
+        if note.kind is LxchuObjectKind.SLA:
+            return ()
+        head_ms = _f32(self.score.timeline.ms_at_tick(note.start_tick))
+        head_key = region_key_at(
+            self.score.notes,
+            note.start_tick,
+            note.lane,
+            note.width,
+        )
+        head = self.side(head_ms, head_key)
+        if not _primary_long(note):
+            return (head,)
+        tail_tick, _lane, tail_key = _tail_region(self.score, note)
+        tail_ms = _f32(self.score.timeline.ms_at_tick(tail_tick))
+        return head, self.side(tail_ms, tail_key)
+
+    def exact(self, side: _Side, step: int) -> bool:
+        return _spawn_side(
+            self.score,
+            now_frames=_f32(step * _STEP_FRAMES),
+            requested_frames=side.frames,
+            key=side.key,
+            speed=self.speed,
+        )
+
+    def first_visible(self, sides: tuple[_Side, ...], limit: int) -> int:
+        if not sides:
+            return -1
+        scales = self.scales or _Scales((), _RangeMax(()), _RangeMax(()))
+        head = _first_open(
+            self.score,
+            sides[0],
+            limit,
+            scales,
+            self.speed,
+        )
+        if len(sides) == 1:
+            return head
+        tail = _first_open(
+            self.score,
+            sides[1],
+            head if head >= 0 else limit,
+            scales,
+            self.speed,
+        )
+        return tail if tail >= 0 else head
+
+    def next_possible(
+        self,
+        sides: tuple[_Side, ...],
+        step: int,
+        limit: int,
+    ) -> int:
+        """下一个可能可见的 step；跳过有界窗口外可证明为空的步段。"""
+        best = limit
+        scales = self.scales or _Scales((), _RangeMax(()), _RangeMax(()))
+        for side in sides:
+            opened_by_early = _early_step(side.frames)
+            if step >= opened_by_early:
+                return step
+            best = min(best, opened_by_early)
+            if not side.bounded:
+                return step
+            base = _estimate(side, step)
+            if _may_reach(side, scales, self.speed, step, 0, base):
+                return step
+            most = limit - 1 - step
+            if most <= 0:
                 continue
-            end_ms = max(
-                end_ms,
-                _f32(score.timeline.ms_at_tick(secondary_tick)),
-            )
-    return max(1, math.floor((end_ms / 1000.0 + 2.0) * _STEPS_PER_SECOND + 0.5))
+            closed = 0
+            count = 1
+            while count <= most and not _may_reach(
+                side,
+                scales,
+                self.speed,
+                step,
+                count,
+                base,
+            ):
+                closed = count
+                count *= 2
+            opened_count = min(count, most + 1)
+            while opened_count - closed > 1:
+                middle = (closed + opened_count) // 2
+                if _may_reach(
+                    side,
+                    scales,
+                    self.speed,
+                    step,
+                    middle,
+                    base,
+                ):
+                    opened_count = middle
+                else:
+                    closed = middle
+            best = min(best, step + closed + 1)
+        return best
 
 
 def spawn_steps(
@@ -959,70 +1085,81 @@ def spawn_steps(
     step_count: int | None = None,
 ) -> tuple[int, ...]:
     """计算每个主对象首次进入 depth 窗口的 120Hz step；永不出窗为 -1。"""
-    from .lxchu_events import region_key_at
-
     limit = chart_spawn_step_count(score) if step_count is None else step_count
-    speed_value = _f32(speed)
-    scales = _read_scales(score.timeline.scrolls, score.timeline)
-    bounded_scales = scales is not None
-    event_lists: dict[int, list[LxchuSpeedEvent]] = {}
-    for event in score.timeline.speeds:
-        event_lists.setdefault(event.layer, []).append(event)
-    events_by_key = {key: tuple(values) for key, values in event_lists.items()}
-    rate_cache: dict[int, _RateRows | None] = {}
+    environment = _SpawnEnvironment(score, speed)
+    return tuple(
+        environment.first_visible(environment.sides(note), limit)
+        for note in score.notes
+    )
 
-    def rates_of(key: int) -> tuple[_RateRows | None, bool]:
-        if key < 0:
-            return None, True
-        events = events_by_key.get(key, ())
-        if key not in rate_cache:
-            rate_cache[key] = _read_rates(events, score.timeline) if events else None
-        rates = rate_cache[key]
-        return rates, (not events or rates is not None) and bounded_scales
 
-    def side_of(time_ms: float, key: int) -> _Side:
-        frames = _to_frames(time_ms)
-        rates, bounded = rates_of(key)
-        return _Side(
-            frames=frames,
-            key=key,
-            time_ms=_f32(frames * _MS_PER_FRAME),
-            rates=rates,
-            bounded=bounded,
-        )
+def spawn_visible_ranges(
+    score: LxchuScore,
+    *,
+    speed: float = float(_DEFAULT_SPEED),
+    steps: int,
+    from_step: int = 0,
+    to_step: int | None = None,
+    max_intervals: int = 4,
+) -> tuple[tuple[tuple[int, int], ...], ...]:
+    """逐 step 求 ``spawnPredicate``，返回每个主对象的有序可见区间。"""
+    if type(steps) is not int or steps < 0:
+        raise ValueError(f"invalid grid step count {steps!r}")
+    total = steps + 1
+    if type(from_step) is not int or from_step < 0:
+        raise ValueError(f"invalid from_step {from_step!r}")
+    end = total if to_step is None else to_step
+    if type(end) is not int or end <= from_step or end > total:
+        raise ValueError(f"invalid to_step {end!r} for a grid of {total} steps")
+    if type(max_intervals) is not int or max_intervals < 1:
+        raise ValueError(f"invalid max_intervals {max_intervals!r}")
 
-    result: list[int] = []
-    for note in score.notes:
-        if note.kind is LxchuObjectKind.SLA:
-            result.append(-1)
+    environment = _SpawnEnvironment(score, speed)
+    result: list[tuple[tuple[int, int], ...]] = []
+    for record, note in enumerate(score.notes):
+        sides = environment.sides(note)
+        if not sides:
+            result.append(())
             continue
-        head_ms = _f32(score.timeline.ms_at_tick(note.start_tick))
-        head_key = region_key_at(
-            score.notes,
-            note.start_tick,
-            note.lane,
-            note.width,
-        )
-        head = _first_open(
-            score,
-            side_of(head_ms, head_key),
-            limit,
-            scales or _Scales((), _RangeMax(()), _RangeMax(())),
-            speed_value,
-        )
-        if not _primary_long(note) or head >= limit:
-            result.append(head)
-            continue
-        tail_tick, _lane, tail_key = _tail_region(score, note)
-        tail_ms = _f32(score.timeline.ms_at_tick(tail_tick))
-        tail = _first_open(
-            score,
-            side_of(tail_ms, tail_key),
-            head if head >= 0 else limit,
-            scales or _Scales((), _RangeMax(()), _RangeMax(())),
-            speed_value,
-        )
-        result.append(tail if tail >= 0 else head)
+        intervals: list[tuple[int, int]] = []
+        opened = -1
+        earliest = min(_early_step(side.frames) for side in sides)
+        step = from_step
+        while step < end:
+            if step >= earliest:
+                if opened < 0:
+                    opened = step
+                if len(intervals) >= max_intervals:
+                    raise ValueError(
+                        f"record {record} has more than "
+                        f"{max_intervals} visible intervals"
+                    )
+                intervals.append((opened, end))
+                opened = -1
+                break
+            if opened < 0:
+                step = environment.next_possible(sides, step, end)
+            if step >= end:
+                break
+            visible = any(environment.exact(side, step) for side in sides)
+            if visible and opened < 0:
+                opened = step
+            elif not visible and opened >= 0:
+                if len(intervals) >= max_intervals:
+                    raise ValueError(
+                        f"record {record} has more than "
+                        f"{max_intervals} visible intervals"
+                    )
+                intervals.append((opened, step))
+                opened = -1
+            step += 1
+        if opened >= 0:
+            if len(intervals) >= max_intervals:
+                raise ValueError(
+                    f"record {record} has more than {max_intervals} visible intervals"
+                )
+            intervals.append((opened, end))
+        result.append(tuple(intervals))
     return tuple(result)
 
 
@@ -1032,5 +1169,6 @@ __all__ = [
     "chart_spawn_step_count",
     "promote_ex_notes",
     "spawn_steps",
+    "spawn_visible_ranges",
     "tighten_judge_windows",
 ]
