@@ -17,7 +17,28 @@ import numpy as np
 from PIL import Image, ImageFont
 
 from .pack import Pack
+from .hud_scene import (
+    HudValues,
+    HudChartState,
+    HudPreparedText,
+    assemble_hud,
+    read_hud_scene,
+    primitive_columns,
+    create_hud_geometry,
+)
+from .hud_values import (
+    layout_hud_digits,
+    resolve_hud_gauge,
+    create_hud_digit_run,
+)
 from .hud_identity import apply_hud_identity
+from .hud_text_layout import (
+    HudFont,
+    HudTextGlyph,
+    HudTextProfile,
+    layout_hud_tag_line,
+    layout_hud_text_line,
+)
 
 HUD_VIEW_WIDTH = 1920
 HUD_VIEW_HEIGHT = 1080
@@ -83,11 +104,7 @@ class _NumberRun:
     vertices: np.ndarray
 
 
-@dataclass(frozen=True, slots=True)
-class _TextGlyph:
-    page: int
-    vertices: np.ndarray
-    uvs: np.ndarray
+_TextGlyph = HudTextGlyph
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,45 +114,18 @@ class _TextLayout:
     scroll_period: float | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class _HudFont:
-    """HUD pack 的位图字体列；每 glyph 固定占 19 字节。"""
-
-    pixel_size: int
-    ascent: int
-    descent: int
-    pages: tuple[tuple[int, int], ...]
-    codepoints: np.ndarray
-    origin_x: np.ndarray
-    origin_y: np.ndarray
-    advance: np.ndarray
-    source_x: np.ndarray
-    source_y: np.ndarray
-    source_w: np.ndarray
-    source_h: np.ndarray
-    page: np.ndarray
-
-    def glyph_index(self, codepoint: int) -> int:
-        index = int(np.searchsorted(self.codepoints, codepoint))
-        if index < len(self.codepoints) and int(self.codepoints[index]) == codepoint:
-            return index
-        return -1
+_HudFont = HudFont
 
 
 def _primitive_columns(count: int) -> Mapping[str, tuple[int, int]]:
-    positions = (0, count * 18 * 4)
-    uvs = (positions[1], positions[1] + count * 12 * 4)
-    secondary = (uvs[1], uvs[1] + count * 12 * 4)
-    multiply = (secondary[1], secondary[1] + count * 24)
-    add = (multiply[1], multiply[1] + count * 24)
-    materials = (add[1], add[1] + count * 2)
+    columns = primitive_columns(count)
     return {
-        "positions": positions,
-        "uvs": uvs,
-        "secondary": secondary,
-        "multiply": multiply,
-        "add": add,
-        "materials": materials,
+        "positions": (columns["positions"], columns["uvs"]),
+        "uvs": (columns["uvs"], columns["secondary_uvs"]),
+        "secondary": (columns["secondary_uvs"], columns["multiply"]),
+        "multiply": (columns["multiply"], columns["add"]),
+        "add": (columns["add"], columns["materials"]),
+        "materials": (columns["materials"], columns["end"]),
     }
 
 
@@ -209,6 +199,18 @@ def _choice_variant(slot: Mapping[str, Any], value: str) -> tuple[int, int]:
 
 def _f32(value: Any) -> np.float32:
     return np.float32(float(value))
+
+
+def _text_profile(profile: Mapping[str, Any]) -> HudTextProfile:
+    return HudTextProfile(
+        flags=int(profile.get("flags", 0)),
+        width=float(profile.get("width", 0.0)),
+        height=float(profile.get("height", 0.0)),
+        pivot_x=float(profile.get("pivotX", 0.0)),
+        pivot_y=float(profile.get("pivotY", 0.0)),
+        scale_x=float(profile.get("scaleX", 1.0)),
+        scale_y=float(profile.get("scaleY", 1.0)),
+    )
 
 
 def _prepare_text(font: _HudFont, text: str) -> list[int] | None:
@@ -378,44 +380,18 @@ def _layout_hud_text_line(
     text: str,
     registered: bool,
 ) -> _TextLayout | None:
-    source = _prepare_text(font, text)
-    if source is None:
-        return None
-    if not registered:
-        result = _layout_text_line(
-            profile,
-            font,
-            source,
-            float(_f32(0.00001)),
-            False,
-        )
-        return result[1] if result is not None else None
-    if int(profile.get("flags", 0)) not in {32, 34}:
-        return None
-    line = _layout_text_line(profile, font, source, 0.0, True, True)
-    if line is None:
-        return None
-    measured, layout = line
-    if measured <= float(profile.get("width", 0.0)):
-        return layout
-    space = font.glyph_index(0x3000)
-    if space < 0:
-        return None
-    repeated = _layout_text_line(
-        profile,
+    result = layout_hud_text_line(
+        _text_profile(profile),
         font,
-        [*source, space, space, space, space, *source],
-        0.0,
-        True,
-        True,
+        text,
+        registered,
     )
-    if repeated is None:
+    if result.status != "ready":
         return None
-    repeated_width, repeated_layout = repeated
     return _TextLayout(
-        repeated_layout.glyphs,
-        True,
-        float(_f32(repeated_width - measured)),
+        result.glyphs,
+        result.registered,
+        result.scroll_period,
     )
 
 
@@ -425,196 +401,32 @@ def _layout_hud_tag_line(
     text: str,
     cell: float,
 ) -> _TextLayout | None:
-    source = _prepare_text(font, text)
-    if source is None:
+    result = layout_hud_tag_line(
+        _text_profile(profile),
+        font,
+        text,
+        cell,
+    )
+    if result.status != "ready":
         return None
-    scale_x = _f32(float(profile.get("scaleX", 1.0)))
-    scale_y = _f32(float(profile.get("scaleY", 1.0)))
-    box_width = _f32(float(profile.get("width", 0.0)))
-    box_height = _f32(float(profile.get("height", 0.0)))
-    advance = _f32(0)
-    for _index in source:
-        advance = _f32(advance + _f32(_f32(cell) * scale_x))
-    if advance > box_width:
-        return None
-    height = _f32(font.pixel_size * scale_y)
-    if height > box_height:
-        return None
-    flags = int(profile.get("flags", 0))
-    horizontal = (flags & 12) >> 2
-    if horizontal == 1:
-        x = _f32(int(_f32((box_width - advance) * _f32(0.5))))
-    elif horizontal == 2:
-        x = _f32(box_width - advance)
-    else:
-        x = _f32(0)
-    vertical = (flags & 48) >> 4
-    if vertical == 1:
-        baseline = _f32(int(_f32((box_height - height) * _f32(0.5))))
-    elif vertical == 2:
-        baseline = _f32(box_height - height)
-    else:
-        baseline = _f32(0)
-    pivot_x = _f32(float(profile.get("pivotX", 0.0)))
-    pivot_y = _f32(float(profile.get("pivotY", 0.0)))
-    uv_bias = _f32(0.00001)
-    glyphs: list[_TextGlyph] = []
-    for index in source:
-        page = int(font.page[index])
-        if page != 0xFF:
-            atlas_width, atlas_height = font.pages[page]
-            origin_x = _f32(
-                x + _f32(_f32(_f32(cell) - font.advance[index]) * _f32(0.5)) * scale_x
-            )
-            glyph_top = _f32(
-                height + _f32((-font.origin_y[index] - font.descent + 2) * scale_y)
-            )
-            top = _f32(glyph_top + _f32(baseline - pivot_y))
-            left = _f32(
-                _f32(origin_x + _f32((font.origin_x[index] - 1) * scale_x)) - pivot_x
-            )
-            right_edge = _f32(
-                _f32(
-                    _f32((font.source_w[index] + 2) * scale_x)
-                    + _f32(origin_x + _f32((font.origin_x[index] - 1) * scale_x))
-                )
-                - pivot_x
-            )
-            bottom = _f32(
-                _f32(_f32((font.source_h[index] + 2) * scale_y) + glyph_top)
-                + _f32(baseline - pivot_y)
-            )
-            inv_w = _f32(1 / atlas_width)
-            inv_h = _f32(1 / atlas_height)
-            u0 = _f32(_f32((font.source_x[index] - 1) * inv_w) + uv_bias)
-            v0 = _f32(_f32((font.source_y[index] - 1) * inv_h) + uv_bias)
-            u1 = _f32(
-                _f32((font.source_x[index] + font.source_w[index] + 1) * inv_w)
-                + uv_bias
-            )
-            v1 = _f32(
-                _f32((font.source_y[index] + font.source_h[index] + 1) * inv_h)
-                + uv_bias
-            )
-            glyphs.append(
-                _TextGlyph(
-                    page,
-                    np.array(
-                        [
-                            [right_edge, top, 0],
-                            [left, top, 0],
-                            [left, bottom, 0],
-                            [right_edge, bottom, 0],
-                            [right_edge, top, 0],
-                            [left, bottom, 0],
-                        ],
-                        dtype="f4",
-                    ),
-                    np.array(
-                        [
-                            [u1, v0],
-                            [u0, v0],
-                            [u0, v1],
-                            [u1, v1],
-                            [u1, v0],
-                            [u0, v1],
-                        ],
-                        dtype="f4",
-                    ),
-                )
-            )
-        x = _f32(x + _f32(_f32(cell) * scale_x))
-    return _finish_layout(glyphs, True)
+    return _TextLayout(
+        result.glyphs,
+        result.registered,
+        result.scroll_period,
+    )
 
 
 def _layout_hud_digits(
     profile: Mapping[str, Any],
     value: int,
 ) -> _NumberRun:
-    digits = profile.get("digits")
-    flags = profile.get("flags")
-    group_size = profile.get("groupSize")
-    reference_count = profile.get("referenceCount")
-    if (
-        type(digits) is not int
-        or not 1 <= digits <= 9
-        or type(flags) is not int
-        or type(group_size) is not int
-        or type(reference_count) is not int
-    ):
-        raise ValueError("HUD number profile 不合法")
-    if not isinstance(value, int) or value < 0 or value > 0x7FFFFFFF:
-        raise ValueError("HUD number 必须是 nonnegative int32")
-    shown = min(value, 10**digits - 1)
-    digit_count = 1 if shown == 0 else len(str(shown))
-    width_count = digits if flags & 4 else digit_count
-    chars: list[int] = []
-    if flags & 2 and group_size > 0:
-        text = f"{shown:,}"
-        chars = [ord(char) - 48 if char.isdigit() else 10 for char in text]
-    else:
-        text = str(shown).rjust(width_count, "0")
-        chars = [ord(char) - 48 for char in text]
-    digit_width = float(profile.get("digitWidth", 0.0))
-    punctuation_width = float(profile.get("punctuationWidth", 0.0))
-    spacing = float(profile.get("spacing", 0.0))
-    measured = _f32(0)
-    for index, char in enumerate(chars):
-        if char == 10:
-            measured = _f32(measured + punctuation_width)
-        else:
-            measured = _f32(measured + digit_width)
-            if index < len(chars) - 1:
-                measured = _f32(measured + spacing)
-    measured_width = math.ceil(float(measured))
-    pivot_x = float(profile.get("pivotX", 0.0))
-    pivot_y = float(profile.get("pivotY", 0.0))
-    x = _f32(-pivot_x)
-    available = _f32(float(profile.get("width", 0.0)) - _f32(measured_width))
-    layout_flags = int(profile.get("layoutFlags", 0))
-    if (layout_flags & 12) == 4:
-        x = _f32(_f32(available * _f32(0.5)) + x)
-    elif (layout_flags & 12) == 8:
-        x = _f32(x + available)
-    digit_height = float(profile.get("digitHeight", 0.0))
-    punctuation_height = float(profile.get("punctuationHeight", 0.0))
-    digit_y = pivot_y
-    comma_y = float(
-        _f32(
-            -_f32(
-                _f32(_f32(digit_height - punctuation_height) + _f32(-pivot_y))
-                - float(profile.get("commaOffsetY", 0.0))
-            )
-        )
-    )
-    references = [0] * len(chars)
-    vertices = np.empty((len(chars), 4, 3), dtype="f4")
-    comma_reference = int(profile.get("commaReference", 10))
-    for text_index, char in enumerate(chars):
-        comma = char == 10
-        reference = comma_reference if comma else char
-        if reference < 0 or reference >= reference_count:
-            raise ValueError(f"HUD number profile 缺少 glyph {char}")
-        width = punctuation_width if comma else digit_width
-        height = punctuation_height if comma else digit_height
-        y = comma_y if comma else digit_y
-        bottom = _f32(y - height)
-        right = _f32(x + width)
-        slot = len(chars) - 1 - text_index
-        references[slot] = reference
-        vertices[slot] = np.array(
-            [
-                [x, y, 0],
-                [x, bottom, 0],
-                [right, y, 0],
-                [right, bottom, 0],
-            ],
-            dtype="f4",
-        )
-        x = right
-        if text_index < len(chars) - 1 and chars[text_index + 1] != 10:
-            x = _f32(x + spacing)
-    return _NumberRun(value, measured_width, tuple(references), vertices)
+    run = create_hud_digit_run()
+    layout_hud_digits(profile, value, run)
+    assert run.references is not None
+    assert run.vertices is not None
+    references = tuple(int(run.references[index]) for index in range(run.count))
+    vertices = run.vertices[: run.count * 12].reshape(run.count, 4, 3).copy()
+    return _NumberRun(value, run.measured_width, references, vertices)
 
 
 @dataclass(frozen=True, slots=True)
@@ -626,37 +438,12 @@ class _GaugeState:
 
 
 def _resolve_hud_gauge(value: float, limit: float) -> _GaugeState:
-    capacities = (12000,) * 20
-    fixed_scale = 100
-    if not math.isfinite(value) or value < 0 or value > limit:
-        raise ValueError("HUD gauge 越界")
-    if not math.isfinite(limit) or limit <= 0:
-        raise ValueError("HUD gaugeLimit 不合法")
-    fixed_value = math.trunc(value * fixed_scale)
-    maximum_fixed = capacities[0] * fixed_scale
-    if limit * fixed_scale != maximum_fixed:
-        raise ValueError("HUD gaugeLimit 与容量规则不一致")
-    remainder = fixed_value
-    stock_count = 0
-    for capacity in capacities:
-        capacity_fixed = capacity * fixed_scale
-        if remainder < capacity_fixed:
-            break
-        remainder -= capacity_fixed
-        stock_count += 1
-    full = stock_count > 0
-    remainder_whole = math.trunc(remainder / fixed_scale)
-    scale = _f32(1000 / capacities[min(stock_count, 0)])
-    animation_frame = (
-        1000.0
-        if full
-        else float(_f32(max(0, min(1000, remainder_whole * float(scale)))))
-    )
+    gauge = resolve_hud_gauge(value, limit)
     return _GaugeState(
         value=value,
-        animation_frame=animation_frame,
-        stock_count=stock_count,
-        clear=fixed_value >= 1_200_000,
+        animation_frame=float(gauge.animation_frame),
+        stock_count=gauge.stock_count,
+        clear=gauge.clear,
     )
 
 
@@ -676,11 +463,10 @@ class HudOverlay:
         identity_font_path: str | None = None,
         texture_files: Mapping[str, bytes] | None = None,
     ) -> None:
-        entry = pack.entries.get("hud/scene")
-        if entry is None:
-            raise ValueError("HUD pack 缺少 hud/scene")
-        self._scene = pack.read("hud/scene")
-        self._meta = entry.meta
+        scene = read_hud_scene(pack)
+        self._hud_scene = scene
+        self._scene = scene.bytes
+        self._meta = scene.meta
         self._texture_files = dict(texture_files or {})
         self.chart = chart
         self.width = width
@@ -700,8 +486,16 @@ class HudOverlay:
                 raise ValueError("无法加载 HUD 玩家名字体") from exc
         self._textures = self._decode_textures(jacket)
         self._materials = self._decode_materials()
-        self._primitive = self._decode_primitives()
-        self._fonts = self._decode_fonts()
+        primitive_count = self._meta["primitives"]["count"]
+        self._primitive = {
+            "positions": scene.positions.reshape(primitive_count, 18),
+            "uvs": scene.uvs.reshape(primitive_count, 12),
+            "secondary": scene.secondary_uvs.reshape(primitive_count, 12),
+            "multiply": scene.multiply.reshape(primitive_count, 24),
+            "add": scene.add.reshape(primitive_count, 24),
+            "materials": scene.materials,
+        }
+        self._fonts = scene.fonts
         self._level_mode, self._level_value = self._resolve_level()
         self._choices = {
             "difficulty": self.chart.difficulty.upper(),
@@ -716,6 +510,20 @@ class HudOverlay:
         self._validate_choices()
         self._static_ranges = self._build_static_ranges()
         self._text_layouts = self._prepare_text_layouts()
+        self._geometry = create_hud_geometry(scene)
+        self._chart_state = HudChartState(
+            choices=dict(self._choices),
+            level=self._level_value,
+            texts={
+                index: HudPreparedText(
+                    layout.glyphs,
+                    layout.registered,
+                    layout.scroll_period,
+                )
+                for index, layout in self._text_layouts.items()
+            },
+            missing=[],
+        )
 
     def _decode_textures(self, jacket: bytes | None) -> tuple[_HudTexture | None, ...]:
         textures = self._meta.get("textures")
@@ -1094,75 +902,46 @@ class HudOverlay:
     ) -> Image.Image:
         """按落雪槽位顺序写入预乘 RGBA8 HUD 目标。"""
         result = Image.new("RGBA", (self.width, self.height))
-        slots = self._meta.get("slots")
-        if not isinstance(slots, list):
-            raise ValueError("HUD scene 缺少 slots")
         counts = counts or (0, 0, 0, 0)
-        gauge_limit = self._meta.get("gaugeLimit", 12000)
-        if not isinstance(gauge_limit, (int, float)):
-            raise ValueError("HUD gaugeLimit 不合法")
-        gauge_state = _resolve_hud_gauge(float(gauge), float(gauge_limit))
-        values = {
-            "score": score,
-            "combo": combo,
-            "level": self._level_value,
-            "justiceCritical": counts[0],
-            "justice": counts[1],
-            "attack": counts[2],
-            "miss": counts[3],
-        }
-        for slot_index, slot in enumerate(slots):
-            if not isinstance(slot, Mapping):
-                continue
-            kind = slot.get("type")
-            static_range = self._static_ranges.get(slot_index)
-            if static_range is not None:
-                self._draw_primitive_range(result, *static_range)
-            if kind == "choice":
-                if slot.get("key") == "stock":
-                    variant = _choice_variant(
-                        slot,
-                        str(gauge_state.stock_count),
-                    )
-                    self._draw_primitive_range(result, *variant)
-                continue
-            if kind == "zero":
-                value = slot.get("value")
-                if (
-                    isinstance(value, str)
-                    and values.get(value) == 0
-                    and type(slot.get("first")) is int
-                    and type(slot.get("count")) is int
-                ):
-                    self._draw_primitive_range(
-                        result,
-                        int(slot["first"]),
-                        int(slot["count"]),
-                    )
-            elif kind == "clear":
-                if (
-                    gauge_state.clear
-                    and type(slot.get("first")) is int
-                    and type(slot.get("count")) is int
-                ):
-                    self._draw_primitive_range(
-                        result,
-                        int(slot["first"]),
-                        int(slot["count"]),
-                    )
-            elif kind == "gauge":
-                self._draw_gauge(result, slot, gauge_state)
-            elif kind == "number":
-                levels = slot.get("levels")
-                if isinstance(levels, list) and self._level_mode not in levels:
-                    continue
-                value = slot.get("value")
-                if isinstance(value, str) and value in values:
-                    self._draw_number(result, slot, values[value])
-            elif kind == "text":
-                layout = self._text_layouts.get(slot_index)
-                if layout is not None:
-                    self._draw_text(result, slot, layout, text_seconds)
+        assemble_hud(
+            self._hud_scene,
+            self._chart_state,
+            HudValues(
+                score=score,
+                combo=combo,
+                gauge=float(gauge),
+                counts=counts,
+            ),
+            self._geometry,
+            float(text_seconds),
+        )
+        for index in range(self._geometry.count):
+            positions = self._geometry.positions[index * 18 : (index + 1) * 18]
+            uvs = self._geometry.uvs[index * 12 : (index + 1) * 12]
+            secondary = self._geometry.secondary_uvs[index * 12 : (index + 1) * 12]
+            multiply = self._geometry.multiply[index * 24 : (index + 1) * 24]
+            add = self._geometry.add[index * 24 : (index + 1) * 24]
+            material = int(self._geometry.materials[index])
+            xy = positions.reshape(6, 3)[:, :2]
+            uv_pairs = uvs.reshape(6, 2)
+            secondary_pairs = secondary.reshape(6, 2)
+            color_pairs = multiply.reshape(6, 4)
+            add_pairs = add.reshape(6, 4)
+            for start in (0, 3):
+                _draw_hud_triangle(
+                    result,
+                    _scale_positions(
+                        xy[start : start + 3],
+                        result.size,
+                    ),
+                    uv_pairs[start : start + 3],
+                    secondary_pairs[start : start + 3],
+                    color_pairs[start : start + 3],
+                    add_pairs[start : start + 3],
+                    material,
+                    self._materials,
+                    self._textures,
+                )
         if self._identity_font is not None:
             result = apply_hud_identity(
                 result,
