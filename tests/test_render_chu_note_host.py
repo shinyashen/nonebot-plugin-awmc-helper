@@ -65,6 +65,33 @@ class _Renderer:
     def ensure_models(self, models):
         self.models.append(set(models))
 
+    def prepare(self, frame, order):
+        from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_layer import (  # noqa: E501
+            DrawStats,
+            PreparedNoteFrame,
+        )
+
+        return PreparedNoteFrame(entries=(), stats=DrawStats())
+
+    def frame(self, frame):
+        from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_layer import (  # noqa: E501
+            DrawStats,
+        )
+
+        return DrawStats()
+
+    def bands(self):
+        from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.render_buffers import (  # noqa: E501
+            create_band_buffer,
+        )
+
+        return getattr(self, "_bands", None) or (
+            setattr(self, "_bands", create_band_buffer(64)) or self._bands
+        )
+
+    def set_view_projection(self, matrix):
+        self.view_projection = np.array(matrix, copy=True)
+
     def dispose(self):
         self.disposed += 1
 
@@ -110,7 +137,7 @@ class _Layer:
         self.disposed += 1
 
 
-def _setup(*, first=None, take_pack=None, build_layer=None):
+def _setup(*, first=None, take_pack=None, build_layer=None, inject_layer=True):
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_host import (
         NoteHostInput,
     )
@@ -123,10 +150,18 @@ def _setup(*, first=None, take_pack=None, build_layer=None):
     disposed_assets = []
 
     async def default_load(_chart, speed_row, _signal):
+        from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_space import (  # noqa: E501
+            ScrollTable,
+        )
+
         load_calls.append(speed_row)
         return SimpleNamespace(
-            score=SimpleNamespace(records=()),
-            timeline=SimpleNamespace(),
+            score=SimpleNamespace(records=(), timeline={}, scroll=ScrollTable()),
+            timeline=SimpleNamespace(
+                meta=SimpleNamespace(default_speed_row=0),
+                column=lambda _kind, _name: (),
+                count=lambda _kind: 0,
+            ),
             effects=(),
         )
 
@@ -146,6 +181,9 @@ def _setup(*, first=None, take_pack=None, build_layer=None):
         result = _Layer(options)
         layers.append(result)
         return result
+
+    def renderer_factory(_gl, _pack, _options):
+        return _Renderer()
 
     input = NoteHostInput(
         canvas=SimpleNamespace(
@@ -168,7 +206,8 @@ def _setup(*, first=None, take_pack=None, build_layer=None):
         take_pack=take_pack,
         load_chart=default_load,
         load_assets=load_assets,
-        create_layer=create_layer,
+        create_layer=create_layer if inject_layer else None,
+        renderer_factory=renderer_factory,
         camera_view_projection=lambda _w, _h: np.zeros(16, dtype="f4"),
     )
     return input, scene, layers, disposed_assets, load_calls, asset_calls
@@ -338,3 +377,30 @@ async def test_host_invalidates_shared_gl_bindings_when_construction_fails():
     with pytest.raises(RuntimeError, match="controlled construction"):
         await create_note_host(input)
     assert scene.invalidations > 0
+
+
+@pytest.mark.asyncio
+async def test_host_default_create_layer_uses_note_layer_and_injected_renderer():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_host import (
+        create_note_host,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_layer import (
+        NoteLayer,
+    )
+
+    input, scene, _layers, disposed, _loads, _assets = _setup(
+        inject_layer=False,
+    )
+    host = await create_note_host(input)
+    try:
+        assert isinstance(host._state.layer, NoteLayer)
+        assert isinstance(host._state.renderer, _Renderer)
+        assert callable(scene.producer)
+        frame = scene.producer(_frame_input())
+        assert frame.entries == ()
+        assert frame.notes == 0
+    finally:
+        renderer = host._state.renderer
+        host.dispose()
+    assert renderer.disposed == 1
+    assert len(disposed) == 1

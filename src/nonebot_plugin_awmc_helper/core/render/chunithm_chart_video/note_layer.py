@@ -87,7 +87,7 @@ class FrameInput:
     animation_frame_of: Callable[[str], float | None] | None = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class DrawStats:
     draws: int = 0
     instances: int = 0
@@ -100,6 +100,7 @@ class NoteFrameOrder:
     camera_position: Sequence[float]
     model_depth: Callable[[Sequence[float], float], float] = lambda joint, offset: 0.0
     band_depth: Callable[[str], float] = lambda profile: 0.0
+    gpu_epoch: Callable[[], Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)

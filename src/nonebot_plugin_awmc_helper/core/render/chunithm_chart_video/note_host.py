@@ -16,6 +16,8 @@ from .note_layer import (
     create_note_layer,
 )
 from .record_plans import build_record_plans
+from .note_renderer import create_note_renderer
+from .note_score_adapter import adapt_loaded_note_chart
 from ...games.chunithm.chart_preview.lxchu_note_visibility import (
     step_for_seconds,
 )
@@ -109,6 +111,30 @@ def _scene_effect_camera(scene: Any) -> Any:
     raise NoteHostError("The scene has no effect camera")
 
 
+def _capture_gpu_epoch(scene: Any) -> Callable[[], Any] | None:
+    """捕获宿主 presentation 的 execution sequence getter。"""
+    captured: dict[str, Callable[[], Any]] = {}
+
+    def action(device: Any) -> None:
+        for canonical, alias in (
+            ("execution_sequence", "executionSequence"),
+            ("executionSequence", "execution_sequence"),
+        ):
+            value = getattr(device, canonical, None)
+            if type(value) is int:
+                captured["getter"] = lambda device=device, name=canonical: getattr(
+                    device,
+                    name,
+                )
+                return
+
+    try:
+        _scene_with_presentation(scene, action)
+    except NoteHostError:
+        return None
+    return captured.get("getter")
+
+
 def _invalidate_resources(scene: Any, signal: Any) -> None:
     if signal is not None and bool(_field(signal, "aborted", default=False)):
         return
@@ -157,6 +183,7 @@ class NoteHostInput:
     load_chart: Callable[[Any, int, Any], Any] | None = None
     load_assets: Callable[[Any, str, dict[str, Any]], Any] | None = None
     create_layer: Callable[[Any], Any] | None = None
+    renderer_factory: Callable[[Any, Any, dict[str, Any]], Any] | None = None
     create_effect_slot: Callable[[Any, Any], Any] | None = None
     camera_view_projection: Callable[[int, int], np.ndarray] | None = None
     create_sort_camera: Callable[[Any, Any, Any], Any] | None = None
@@ -178,6 +205,46 @@ class _State:
     live_slack: int = 0
     speed_row: int = 0
     speed_multiplier: float = 1.0
+    gpu_epoch: Callable[[], Any] | None = None
+
+
+def _normalize_chart(chart: Any, speed_row: int) -> Any:
+    """把 worker 的 PlayScore/timeline 结果接到上游 NoteScore。
+
+    已经适配的 chart 保持原对象；测试或宿主提供的已 shaped chart 也不会被复制。
+    """
+    score = _field(chart, "score")
+    if score is not None and hasattr(score, "source"):
+        return adapt_loaded_note_chart(chart, speed_row=speed_row)
+    return chart
+
+
+def _create_note_layer_from_options(options: dict[str, Any]) -> Any:
+    """``NoteHostInput.create_layer`` 缺省时的生产 layer 构造。"""
+    renderer_factory = options.get("renderer_factory") or create_note_renderer
+    return create_note_layer(
+        NoteLayerInput(
+            pack=options["pack"],
+            score=options["score"],
+            timeline=options["timeline"],
+            speed_row=int(options["speed_row"]),
+            view_projection=options["view_projection"],
+            renderer=options.get("renderer"),
+            renderer_factory=renderer_factory,
+            gl=options.get("gl"),
+            strict_resources=bool(options.get("strict_resources", False)),
+            record_plans=options.get("record_plans"),
+            motion=options.get("motion"),
+            lifetimes=options.get("lifetimes"),
+            live_playback_data=options.get("live_playback_data"),
+            visibility_block_steps=options.get("visibility_block_steps"),
+            textures=options.get("textures"),
+            textures_by_name=options.get("textures_by_name"),
+            live=options.get("live"),
+            live_slack=int(options.get("live_slack", 0)),
+            band_assemblers=options.get("band_assemblers"),
+        )
+    )
 
 
 class NoteHost:
@@ -238,7 +305,8 @@ class NoteHost:
         next_mirror: bool,
         next_live: Any,
     ) -> None:
-        create_layer = self.input.create_layer or create_note_layer
+        next_chart = _normalize_chart(next_chart, self._state.speed_row)
+        create_layer = self.input.create_layer or _create_note_layer_from_options
         plans = build_record_plans(self._state.assets.pack, next_chart.score)
         mirror_chart = getattr(next_chart, "mirrored", None)
         alternate = (
@@ -293,24 +361,37 @@ class NoteHost:
             "live_slack": self._state.live_slack,
             "speed_row": self._state.speed_row,
             "record_plans": plans,
+            "gl": self._layer_options.get("gl"),
+            "renderer_factory": (self.input.renderer_factory or create_note_renderer),
+            "textures": self._layer_options.get("textures"),
+            "textures_by_name": self._textures_by_name,
+            "visibility_block_steps": VISIBILITY_BLOCK_STEPS,
+            "strict_resources": True,
         }
         next_layer = None
         next_alternate = None
         try:
-            try:
+            attached = {
+                **options,
+                "renderer": self._state.renderer,
+            }
+            if create_layer in {
+                _create_note_layer_from_options,
+                create_note_layer,
+            }:
                 next_layer = self._make_layer(
                     create_layer,
-                    {
-                        **options,
-                        "renderer": self._state.renderer,
-                    },
+                    attached,
                 )
-            except TypeError:
-                next_layer = self._make_layer(
-                    create_layer,
-                    options,
-                    attached_renderer=self._state.renderer,
-                )
+            else:
+                try:
+                    next_layer = self._make_layer(create_layer, attached)
+                except TypeError:
+                    next_layer = self._make_layer(
+                        create_layer,
+                        options,
+                        attached_renderer=self._state.renderer,
+                    )
             if mirror_chart is not None:
                 mirror_options = {
                     **options,
@@ -318,21 +399,30 @@ class NoteHost:
                     "record_plans": alternate,
                     "renderer": self._state.renderer,
                 }
-                try:
+                if create_layer in {
+                    _create_note_layer_from_options,
+                    create_note_layer,
+                }:
                     next_alternate = self._make_layer(
                         create_layer,
                         mirror_options,
                     )
-                except TypeError:
-                    next_alternate = self._make_layer(
-                        create_layer,
-                        {
-                            **options,
-                            "score": mirror_chart.score,
-                            "record_plans": alternate,
-                        },
-                        attached_renderer=self._state.renderer,
-                    )
+                else:
+                    try:
+                        next_alternate = self._make_layer(
+                            create_layer,
+                            mirror_options,
+                        )
+                    except TypeError:
+                        next_alternate = self._make_layer(
+                            create_layer,
+                            {
+                                **options,
+                                "score": mirror_chart.score,
+                                "record_plans": alternate,
+                            },
+                            attached_renderer=self._state.renderer,
+                        )
             next_layer.set_speed(
                 self._state.speed_row,
                 self._state.speed_multiplier,
@@ -363,7 +453,7 @@ class NoteHost:
         options: dict[str, Any],
         attached_renderer: Any = None,
     ) -> Any:
-        if factory is create_note_layer:
+        if factory in {_create_note_layer_from_options, create_note_layer}:
             return create_note_layer(
                 NoteLayerInput(
                     pack=self._state.assets.pack,
@@ -371,14 +461,19 @@ class NoteHost:
                     timeline=options["timeline"],
                     speed_row=int(options["speed_row"]),
                     view_projection=self._view_projection,
-                    renderer=attached_renderer,
+                    renderer=attached_renderer or options.get("renderer"),
+                    renderer_factory=(
+                        options.get("renderer_factory") or create_note_renderer
+                    ),
+                    gl=options.get("gl"),
                     strict_resources=True,
                     record_plans=options["record_plans"],
                     motion=options.get("motion"),
                     lifetimes=options.get("lifetimes"),
                     live_playback_data=options.get("live_playback_data"),
                     visibility_block_steps=VISIBILITY_BLOCK_STEPS,
-                    textures=self._textures_by_name,
+                    textures=options.get("textures"),
+                    textures_by_name=self._textures_by_name,
                     live=options.get("live"),
                     live_slack=int(options.get("live_slack", 0)),
                 )
@@ -386,6 +481,7 @@ class NoteHost:
         return factory(options)
 
     def replace_chart(self, next_chart: Any, next_mirror: bool) -> None:
+        next_chart = _normalize_chart(next_chart, self._state.speed_row)
         next_live = self.input.live(next_chart) if self.input.live is not None else None
         self._rebuild(next_chart, next_mirror, next_live)
 
@@ -539,6 +635,7 @@ def create_producer(
             camera_position=camera_position,
             model_depth=model_depth,
             band_depth=band_depth,
+            gpu_epoch=state.gpu_epoch,
         )
         frame = selected.prepare(
             step,
@@ -628,8 +725,6 @@ def create_producer(
 
 async def create_note_host(input: NoteHostInput) -> NoteHost:
     """创建页面 Note Host；所有 GL/资源/Worker 入口均可注入。"""
-    if input.create_layer is None:
-        raise NoteHostError("NoteHost requires an injected create_layer adapter")
     if input.load_chart is None and input.first is None:
         raise NoteHostError("NoteHost requires first or load_chart")
     if input.load_assets is None:
@@ -657,6 +752,7 @@ async def create_note_host(input: NoteHostInput) -> NoteHost:
         gl = _canvas_context(input.canvas)
         if gl is None:
             raise NoteHostError("The scene's WebGL context is not available")
+        first = _normalize_chart(first, input.speed_row)
     except Exception:
         if effect_slot is not None:
             effect_slot.dispose()
@@ -729,7 +825,9 @@ async def create_note_host(input: NoteHostInput) -> NoteHost:
         for name, value in assets.textures.items()
     }
     live = input.live(first) if input.live is not None else None
+    renderer_factory = input.renderer_factory or create_note_renderer
     options = {
+        "gl": gl,
         "strict_resources": True,
         "pack": assets.pack,
         "speed_row": input.speed_row,
@@ -748,13 +846,15 @@ async def create_note_host(input: NoteHostInput) -> NoteHost:
         "live": live,
         "live_slack": 0,
         "record_plans": plans,
+        "renderer_factory": renderer_factory,
     }
     layer = None
     mirrored_layer = None
     renderer = None
     try:
         _throw_if_aborted(input.signal)
-        layer = input.create_layer(options)
+        create_layer = input.create_layer or _create_note_layer_from_options
+        layer = create_layer(options)
         renderer = layer.renderer
         detach = getattr(layer, "detach_renderer", None)
         if detach is None:
@@ -767,7 +867,7 @@ async def create_note_host(input: NoteHostInput) -> NoteHost:
                 "record_plans": mirrored_plans,
                 "renderer": renderer,
             }
-            mirrored_layer = input.create_layer(mirrored_options)
+            mirrored_layer = create_layer(mirrored_options)
         _invalidate_resources(input.scene, input.signal)
     except Exception:
         if mirrored_layer is not None:
@@ -782,6 +882,9 @@ async def create_note_host(input: NoteHostInput) -> NoteHost:
         _invalidate_resources(input.scene, input.signal)
         raise
 
+    layout_mirror = bool(
+        _field(first.score, "mirror", default=getattr(input.chart, "mirror", False))
+    )
     state = _State(
         first=first,
         assets=assets,
@@ -789,10 +892,11 @@ async def create_note_host(input: NoteHostInput) -> NoteHost:
         mirrored_layer=mirrored_layer,
         renderer=renderer,
         effect_slot=effect_slot,
-        layout_mirror=bool(getattr(input.chart, "mirror", False)),
-        mirror=bool(getattr(input.chart, "mirror", False)),
+        layout_mirror=layout_mirror,
+        mirror=layout_mirror,
         live=live,
         speed_row=input.speed_row,
+        gpu_epoch=_capture_gpu_epoch(input.scene),
     )
     host = NoteHost(input, state, view_projection)
     host._textures = assets.textures
@@ -803,6 +907,9 @@ async def create_note_host(input: NoteHostInput) -> NoteHost:
         "visibility_block_steps": VISIBILITY_BLOCK_STEPS,
         "view_projection": view_projection,
         "textures_by_name": textures_by_name,
+        "textures": None,
+        "renderer_factory": renderer_factory,
+        "strict_resources": True,
     }
     host._gl = gl  # type: ignore[attr-defined]
     producer = create_producer(host, state)

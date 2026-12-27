@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+from types import SimpleNamespace
 from typing import Any
 from dataclasses import field, dataclass
 from collections.abc import Mapping, Sequence
@@ -59,7 +60,8 @@ class EventTable:
             offset,
         )[0]
 
-    def get_uint8(self, offset: int) -> int:
+    def get_uint8(self, offset: int, little: bool = True) -> int:
+        del little
         return self.data[offset]
 
     def get_uint8_at(self, offset: int) -> int:
@@ -69,16 +71,14 @@ class EventTable:
 @dataclass(frozen=True, slots=True)
 class NoteScoreView:
     records: Sequence[Any]
-    timeline: Mapping[int, EventTable]
-    scroll: EventTable
+    timeline: Mapping[int, Any]
+    scroll: Any
     mirror: bool = False
     bar_times: tuple[float, ...] = ()
     slide_joints: Mapping[int, Sequence[EventTable]] = field(default_factory=dict)
     air_slides: Mapping[int, Sequence[EventTable]] = field(default_factory=dict)
     air_holds: Mapping[int, Sequence[EventTable]] = field(default_factory=dict)
-    ladders: Mapping[int, tuple[Sequence[EventTable], Sequence[EventTable]]] = field(
-        default_factory=dict
-    )
+    ladders: Mapping[int, Any] = field(default_factory=dict)
     ticks: Mapping[int, Sequence[EventTable]] = field(default_factory=dict)
     secondary_ticks: Mapping[int, Sequence[EventTable]] = field(default_factory=dict)
 
@@ -142,7 +142,7 @@ def note_score_of(bound: Any) -> NoteScoreView:
     slide_joints: dict[int, tuple[EventTable, ...]] = {}
     air_slides: dict[int, tuple[EventTable, ...]] = {}
     air_holds: dict[int, tuple[EventTable, ...]] = {}
-    ladders: dict[int, tuple[tuple[EventTable, ...], tuple[EventTable, ...]]] = {}
+    ladders: dict[int, Any] = {}
     ticks: dict[int, tuple[EventTable, ...]] = {}
     secondary_ticks: dict[int, tuple[EventTable, ...]] = {}
     for index, record in enumerate(records):
@@ -191,13 +191,15 @@ def note_score_of(bound: Any) -> NoteScoreView:
         if primary == SLIDE_TYPE:
             slide_joints[index] = joints
         else:
-            ladders[index] = (
-                joints,
-                _rows(
-                    _value(_value(note_vectors, "0x60", None), "items", None),
-                    SAMPLE_BYTES,
-                )
-                or (),
+            ladders[index] = SimpleNamespace(
+                joints=joints,
+                samples=(
+                    _rows(
+                        _value(_value(note_vectors, "0x60", None), "items", None),
+                        SAMPLE_BYTES,
+                    )
+                    or ()
+                ),
             )
     lines = run.lines
     measure_line = lines[2] if len(lines) > 2 else None
