@@ -22,7 +22,7 @@ _SEMANTIC: dict[int, tuple[str, ...]] = {
     0x20: ("tail_time_ms", "tail_ms", "width_index"),
     0x24: ("tail_element", "tail_flag", "tail_present"),
     0x28: ("lane",),
-    0x2c: ("width_index",),
+    0x2C: ("width_index",),
     0x30: ("tail_position",),
     0x38: ("hold_tail_time_ms", "tail_time_ms"),
     0x70: ("head_key", "timeline_key", "key", "region_key"),
@@ -30,7 +30,7 @@ _SEMANTIC: dict[int, tuple[str, ...]] = {
     0x90: ("air_direction", "direction"),
     0x94: ("air_colour", "air_color", "colour", "color"),
     0x98: ("slide_kind", "kind"),
-    0x9c: ("air_height_tenths", "height_tenths"),
+    0x9C: ("air_height_tenths", "height_tenths"),
 }
 
 

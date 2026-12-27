@@ -51,16 +51,14 @@ def _read_air(
     if branch == 3:
         raise ValueError("Unsupported AIR parent type")
     direction = int_field(record, 0x90, ("air_direction", "direction"))
-    colour = int_field(
-        record, 0x94, ("air_colour", "air_color", "colour", "color")
-    )
+    colour = int_field(record, 0x94, ("air_colour", "air_color", "colour", "color"))
     if not 0 <= direction < len(SIDES):
         raise ValueError("AIR direction out of range")
     if not 0 <= colour <= 2:
         raise ValueError("AIR colour out of range")
 
     lane = int_field(record, 0x28, ("lane",))
-    width = _width_of(int_field(record, 0x2c, ("width_index",)))
+    width = _width_of(int_field(record, 0x2C, ("width_index",)))
     milliseconds: float
     if branch == 2:
         if not joints:
@@ -68,9 +66,7 @@ def _read_air(
         last = joints[-1]
         milliseconds = float_field(last, 0x08, ("time_ms", "time", "end_time_ms"))
         lane = int_field(last, 0x10, ("lane", "end_lane"))
-        width = _width_of(
-            int_field(last, 0x20, ("width_index", "end_width_index"))
-        )
+        width = _width_of(int_field(last, 0x20, ("width_index", "end_width_index")))
     elif branch == 1:
         milliseconds = float_field(
             record,
@@ -130,9 +126,7 @@ def air_prepare(
     return AirPlan(
         model_id=model_id,
         direction=direction,
-        colour_flag=int(
-            colour == 2 or (colour == 0 and SIDES[direction] == 0)
-        ),
+        colour_flag=int(colour == 2 or (colour == 0 and SIDES[direction] == 0)),
         lane=lane,
         width=width,
         time_frames=_f32(_f32(milliseconds) * FRAMES_PER_MS),
