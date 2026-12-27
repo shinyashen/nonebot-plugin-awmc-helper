@@ -37,6 +37,7 @@ from .effects_gl import (
 )
 from .field_pack import read_field_pack
 from .gl_sampler import apply_sampler_address_modes
+from .note_layer import NoteFrameOrder
 from .note_space import ScrollTable
 from .air_runtime import AirRuntime
 from .effect_scene import EffectScene
@@ -70,6 +71,11 @@ from .field_resources import (
     ModernglFieldBackend,
     create_field_resources,
 )
+from .note_gpu_bridge import (
+    prepared_scene_draws,
+    build_note_frame_input,
+    create_production_note_renderer,
+)
 from .field_primitives import FieldFrame
 from .gpu_device_state import (
     DEVICE_UNIFORMS,
@@ -88,12 +94,6 @@ from .gpu_mesh_binding import (
     mesh_binding_of,
 )
 from .note_gl_bindings import NoteGlBinding
-from .note_gpu_bridge import (
-    build_note_frame_input,
-    create_production_note_renderer,
-    prepared_scene_draws,
-)
-from .note_layer import NoteFrameOrder
 from .gpu_color_snapshot import ColorSnapshot, create_color_snapshot
 from .gpu_depth_snapshot import DepthSnapshot, create_depth_snapshot
 from ...games.chunithm.chart_preview.lxchu_events import (
@@ -2542,9 +2542,7 @@ class ChunithmGlRenderer:
                         f"Band {profile} has no primitive sort inputs; "
                         "rebuild the note pack"
                     )
-                value = float(
-                    self._field_sort_depth.primitive(position, float(offset))
-                )
+                value = float(self._field_sort_depth.primitive(position, float(offset)))
                 self._note_band_depths[profile] = value
                 return value
 
