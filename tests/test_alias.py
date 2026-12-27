@@ -254,6 +254,7 @@ async def test_alias_multi_match_forward_fallback(app: App, songs):
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot.adapters.onebot.v11 import ActionFailed as OB11ActionFailed
 
     from nonebot_plugin_awmc_helper.plugins import alias
 
@@ -295,7 +296,12 @@ async def test_alias_multi_match_forward_fallback(app: App, songs):
             "send_group_forward_msg",
             {"group_id": 87654321, "message": forward, "messages": forward},
             result=None,
-            exception=RuntimeError("protocol error"),
+            exception=OB11ActionFailed(status="failed", retcode=1404),
+        )
+        ctx.should_call_api(
+            "get_group_msg_history",
+            {"group_id": 87654321, "count": 10},
+            result={"messages": []},
         )
         ctx.should_call_send(
             event,
@@ -913,6 +919,7 @@ async def _assert_chu_alias_forward(
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot.adapters.onebot.v11 import ActionFailed as OB11ActionFailed
 
     from nonebot_plugin_awmc_helper.plugins import alias
 
@@ -940,7 +947,11 @@ async def _assert_chu_alias_forward(
             {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
             result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
         )
-        kwargs = {"exception": RuntimeError("protocol error")} if fail else {}
+        kwargs = (
+            {"exception": OB11ActionFailed(status="failed", retcode=1404)}
+            if fail
+            else {}
+        )
         ctx.should_call_api(
             "send_group_forward_msg",
             {"group_id": 87654321, "message": forward, "messages": forward},
@@ -948,6 +959,11 @@ async def _assert_chu_alias_forward(
             **kwargs,
         )
         if fail:
+            ctx.should_call_api(
+                "get_group_msg_history",
+                {"group_id": 87654321, "count": 10},
+                result={"messages": []},
+            )
             ctx.should_call_send(
                 event,
                 Message(

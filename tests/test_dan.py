@@ -323,6 +323,7 @@ async def test_dan_random_overview_fallback(app: App, dan_ready):
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot.adapters.onebot.v11 import ActionFailed as OB11ActionFailed
 
     from nonebot_plugin_awmc_helper.plugins.dan import matchers
 
@@ -359,7 +360,12 @@ async def test_dan_random_overview_fallback(app: App, dan_ready):
             "send_group_forward_msg",
             {"group_id": 87654321, "message": forward, "messages": forward},
             result=None,
-            exception=RuntimeError("protocol error"),
+            exception=OB11ActionFailed(status="failed", retcode=1404),
+        )
+        ctx.should_call_api(
+            "get_group_msg_history",
+            {"group_id": 87654321, "count": 10},
+            result={"messages": []},
         )
         ctx.should_call_send(
             event,

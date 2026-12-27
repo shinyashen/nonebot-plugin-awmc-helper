@@ -1131,6 +1131,11 @@ async def test_command_forward_fallback(
             {"group_id": ANY, "message": ANY, "messages": ANY},
             exception=ActionFailed(),
         )
+        ctx.should_call_api(
+            "get_group_msg_history",
+            {"group_id": 87654321, "count": 10},
+            result={"messages": []},
+        )
         ctx.should_call_send(
             event,
             Message([MessageSegment.video(fake_out.read_bytes())]),

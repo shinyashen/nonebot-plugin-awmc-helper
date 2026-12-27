@@ -234,6 +234,7 @@ async def test_forward_fallback_to_image(app: App):
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+    from nonebot.adapters.onebot.v11 import ActionFailed as OB11ActionFailed
 
     from nonebot_plugin_awmc_helper.plugins import base
     from nonebot_plugin_awmc_helper.core.help import (
@@ -258,7 +259,12 @@ async def test_forward_fallback_to_image(app: App):
             "send_group_forward_msg",
             {"group_id": 87654321, "message": nodes, "messages": nodes},
             result=None,
-            exception=RuntimeError("protocol error"),
+            exception=OB11ActionFailed(status="failed", retcode=1404),
+        )
+        ctx.should_call_api(
+            "get_group_msg_history",
+            {"group_id": 87654321, "count": 10},
+            result={"messages": []},
         )
         ctx.should_call_send(
             event,
