@@ -1,4 +1,5 @@
 """Stage GL executor 默认入口与绑定缓存合同。"""
+# ruff: noqa: E501
 
 from __future__ import annotations
 
@@ -11,15 +12,15 @@ def test_default_stage_uploader_factory_composes_uploader_and_compiler(monkeypat
         stage_gpu_compiler,
         stage_gpu_executor,
     )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_service import (  # noqa: E501
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_service import (
         resolve_stage_uploader_factory,
     )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_compiler import (  # noqa: E501
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_compiler import (
         StageFrameCompiler,
         _upload_stage_resources,
         create_stage_resource_uploader,
     )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_presentation_runtime import (  # noqa: E501
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_presentation_runtime import (
         StageCleanupStack,
         StageUploadedPresentation,
     )
@@ -73,7 +74,7 @@ def test_default_stage_uploader_factory_composes_uploader_and_compiler(monkeypat
 
 
 def test_executor_resolve_draw_binding_dispatches_and_caches_by_key():
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_executor import (  # noqa: E501
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_executor import (
         StageGlExecutor,
     )
 
@@ -105,10 +106,10 @@ def test_executor_resolve_draw_binding_dispatches_and_caches_by_key():
 
 
 def test_executor_primitive_semantics_match_upstream_fixed_function_values():
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_motion_math import (  # noqa: E501
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_motion_math import (
         f32,
     )
-    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_executor import (  # noqa: E501
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_executor import (
         _ZERO,
         _ONE_MINUS_SRC_ALPHA,
         StageGlExecutor,
@@ -153,3 +154,143 @@ def test_executor_primitive_semantics_match_upstream_fixed_function_values():
     executor = object.__new__(StageGlExecutor)
     packet = SimpleNamespace(viewport=(10, 20, 160, 80))
     assert executor._viewport(packet) == (10, 20, 160, 80)
+
+
+def test_executor_captures_frame_depth_before_first_pass16_draw():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_executor import (
+        StageGlExecutor,
+    )
+
+    events: list[object] = []
+    contexts = []
+    executor = object.__new__(StageGlExecutor)
+    executor.device_state = None
+    executor.width = 320
+    executor.height = 180
+    executor._frame_for = lambda packet, **_kwargs: packet
+    executor.resolve_draw_binding = lambda _packet: (
+        lambda packet, context: (
+            events.append(("draw", packet.label, context.depth, context.color)),
+            contexts.append(context),
+        )
+    )
+
+    def snapshot_for(*, depth: bool, width: int, height: int):
+        kind = "depth" if depth else "color"
+        events.append(("snapshot", kind, width, height))
+        return SimpleNamespace(binding=f"{kind}-binding")
+
+    executor._snapshot_for = snapshot_for
+    draws = (
+        SimpleNamespace(
+            label="under",
+            pass_index=4,
+            requires_depth_snapshot=False,
+            requires_color_snapshot=False,
+        ),
+        SimpleNamespace(
+            label="pass16-before",
+            pass_index=16,
+            requires_depth_snapshot=False,
+            requires_color_snapshot=False,
+        ),
+        SimpleNamespace(
+            label="depth-reader",
+            pass_index=16,
+            requires_depth_snapshot=True,
+            requires_color_snapshot=False,
+        ),
+        SimpleNamespace(
+            label="color-reader",
+            pass_index=24,
+            requires_depth_snapshot=False,
+            requires_color_snapshot=True,
+        ),
+    )
+
+    depth, color = executor._execute_draws(
+        draws,
+        lighting={"lights": []},
+        wind={},
+    )
+
+    assert (depth, color) == ("depth-binding", "color-binding")
+    assert events == [
+        ("draw", "under", None, None),
+        ("snapshot", "depth", 320, 180),
+        ("draw", "pass16-before", "depth-binding", None),
+        ("draw", "depth-reader", "depth-binding", None),
+        ("snapshot", "color", 320, 180),
+        ("draw", "color-reader", "depth-binding", "color-binding"),
+    ]
+    assert all(context.lod_bias == {} for context in contexts)
+
+
+def test_executor_shares_base_back_depth_with_deferred_front_and_clears_color_until_needed():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_executor import (
+        StageGlExecutor,
+    )
+
+    events: list[object] = []
+    executor = object.__new__(StageGlExecutor)
+    executor.device_state = None
+    executor.width = 640
+    executor.height = 360
+    executor._frame_for = lambda packet, **_kwargs: packet
+    executor.resolve_draw_binding = lambda _packet: (
+        lambda packet, context: events.append(
+            ("draw", packet.label, context.depth, context.color)
+        )
+    )
+
+    def snapshot_for(*, depth: bool, width: int, height: int):
+        kind = "depth" if depth else "color"
+        events.append(("snapshot", kind, width, height))
+        return SimpleNamespace(binding=f"{kind}-binding")
+
+    executor._snapshot_for = snapshot_for
+    back = (
+        SimpleNamespace(
+            label="back",
+            pass_index=4,
+            requires_depth_snapshot=False,
+            requires_color_snapshot=False,
+        ),
+    )
+    front = (
+        SimpleNamespace(
+            label="front",
+            pass_index=24,
+            requires_depth_snapshot=True,
+            requires_color_snapshot=True,
+        ),
+    )
+    depth, color = executor._execute_draws(
+        back,
+        lighting={"lights": []},
+        wind={},
+        viewport_scale=(320, 180),
+        back_only=True,
+        depth_needed=True,
+    )
+    assert (depth, color) == ("depth-binding", None)
+    carried_depth, carried_color = executor._execute_draws(
+        front,
+        lighting={"lights": []},
+        wind={},
+        viewport_scale=(320, 180),
+        front_only=True,
+        depth_needed=True,
+        depth_binding=depth,
+        color_binding=color,
+    )
+    assert (carried_depth, carried_color) == (
+        "depth-binding",
+        "color-binding",
+    )
+    assert events == [
+        ("draw", "back", None, None),
+        ("snapshot", "depth", 320, 180),
+        ("snapshot", "color", 320, 180),
+        ("draw", "front", "depth-binding", "color-binding"),
+    ]

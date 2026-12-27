@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import struct
 from typing import Any
-from dataclasses import replace, dataclass
+from dataclasses import dataclass
 from collections.abc import Mapping, Sequence
 
 import numpy as np
@@ -1191,12 +1191,16 @@ class StageGlExecutor:
         )
         self._current_target_fbo = raw_gl_handle(post._scene.framebuffer)
         self._reset_snapshots()
-        self._execute_draws(
+        base_depth_needed = any(
+            packet.requires_depth_snapshot for packet in plan.base.draws
+        )
+        base_depth, base_color = self._execute_draws(
             plan.base.back_draws,
             lighting=plan.base.lighting,
             wind=plan.base.wind,
             capture_alpha=plan.base.capture_alpha,
             viewport_scale=(width, height),
+            depth_needed=base_depth_needed,
         )
         destination = raw_gl_handle(self.framebuffer)
         filters = sorted(
@@ -1213,7 +1217,6 @@ class StageGlExecutor:
             self.raw_gl.depth_mask(True)
             self.raw_gl.clear(_DEPTH_BUFFER_BIT)
             self._current_target_fbo = raw_gl_handle(post._scene.framebuffer)
-            self._reset_snapshots()
             self._execute_draws(
                 plan.base.front_draws,
                 lighting=plan.base.lighting,
@@ -1221,6 +1224,9 @@ class StageGlExecutor:
                 capture_alpha=plan.base.capture_alpha,
                 viewport_scale=(width, height),
                 front_only=True,
+                depth_needed=base_depth_needed,
+                depth_binding=base_depth,
+                color_binding=base_color,
             )
 
         post.end(
@@ -1268,18 +1274,18 @@ class StageGlExecutor:
         self._snapshot_depth.clear()
         self._snapshot_color.clear()
 
-    def _snapshot_for(self, context: Any, *, depth: bool) -> _RawSnapshot:
+    def _snapshot_for(
+        self,
+        *,
+        depth: bool,
+        width: int,
+        height: int,
+    ) -> _RawSnapshot:
         target = self._snapshot_depth if depth else self._snapshot_color
         known = target.get(self._current_target_fbo)
         if known is not None:
             known.capture(self._current_target_fbo)
             return known
-        scale = (self._active_frame or {}).get(
-            "viewport_scale",
-            (1.0, 1.0),
-        )
-        width = max(1, math.trunc(self.width * scale[0]))
-        height = max(1, math.trunc(self.height * scale[1]))
         snapshot = _RawSnapshot(
             self.raw_gl,
             self.context,
@@ -1305,7 +1311,10 @@ class StageGlExecutor:
         viewport_scale: tuple[int, int] | None = None,
         back_only: bool = False,
         front_only: bool = False,
-    ) -> None:
+        depth_needed: bool | None = None,
+        depth_binding: SnapshotBinding | None = None,
+        color_binding: SnapshotBinding | None = None,
+    ) -> tuple[SnapshotBinding | None, SnapshotBinding | None]:
         if self.device_state is not None:
             self.device_state.invalidate()
         if viewport_scale is not None:
@@ -1313,11 +1322,20 @@ class StageGlExecutor:
             sy = viewport_scale[1] / max(1, self.height)
         else:
             sx = sy = 1.0
-        for packet in draws:
-            if back_only and packet.pass_index == 24:
-                continue
-            if front_only and packet.pass_index != 24:
-                continue
+        snapshot_width = max(1, math.trunc(self.width * sx))
+        snapshot_height = max(1, math.trunc(self.height * sy))
+        executable = tuple(
+            packet
+            for packet in draws
+            if not (back_only and packet.pass_index == 24)
+            and not (front_only and packet.pass_index != 24)
+        )
+        if depth_needed is None:
+            depth_needed = any(packet.requires_depth_snapshot for packet in executable)
+        for packet in executable:
+            if packet.requires_depth_snapshot and packet.pass_index < 16:
+                raise RuntimeError("深度快照只服务 pass 16 及之后")
+        for packet in executable:
             frame = self._frame_for(
                 packet,
                 lighting=lighting,
@@ -1328,24 +1346,38 @@ class StageGlExecutor:
                 capture_alpha=capture_alpha,
                 viewport_scale=(sx, sy),
             )
+            if depth_needed and depth_binding is None and packet.pass_index >= 16:
+                depth_binding = self._snapshot_for(
+                    depth=True,
+                    width=snapshot_width,
+                    height=snapshot_height,
+                ).binding
+            if packet.requires_color_snapshot and color_binding is None:
+                color_binding = self._snapshot_for(
+                    depth=False,
+                    width=snapshot_width,
+                    height=snapshot_height,
+                ).binding
             context = StageDrawContext(
-                depth=None,
-                color=None,
+                depth=depth_binding,
+                color=color_binding,
                 lod_bias={},
                 mirror=mirror,
                 clip_plane=clip_plane,
             )
-            if packet.requires_depth_snapshot:
-                snapshot = self._snapshot_for(packet, depth=True)
-                context = replace(context, depth=snapshot.binding)
-            if packet.requires_color_snapshot:
-                snapshot = self._snapshot_for(packet, depth=False)
-                context = replace(context, color=snapshot.binding)
             self._active_frame = frame
             try:
                 self.resolve_draw_binding(packet)(packet, context)
             finally:
                 self._active_frame = None
+        if depth_needed and depth_binding is None:
+            # FrameHost 在遍历到 pass 16 时捕获，即使本段没有 pass 16 draw。
+            depth_binding = self._snapshot_for(
+                depth=True,
+                width=snapshot_width,
+                height=snapshot_height,
+            ).binding
+        return depth_binding, color_binding
 
     def _frame_for(
         self,

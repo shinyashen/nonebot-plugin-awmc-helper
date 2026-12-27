@@ -104,3 +104,92 @@ def test_prepare_frame_executes_mirror_pass_before_returning_main_draws():
         "reflection-texture",
         7,
     )
+
+
+def test_prepare_frame_captures_mirror_target_snapshots_at_pass_boundaries():
+    from dataclasses import replace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu import (
+        StageGpuFrame,
+        StageMirrorPass,
+        StageGpuRenderer,
+    )
+
+    events: list[object] = []
+
+    class Target:
+        def begin(self, width, height, hdr=False):
+            events.append(("begin", width, height, hdr))
+            return "reflection-texture"
+
+        def finish(self):
+            events.append("finish")
+
+        def dispose(self):
+            events.append("dispose")
+
+    renderer = object.__new__(StageGpuRenderer)
+    renderer._reflection_target = Target()
+
+    def depth_capture(width: int, height: int):
+        events.append(("depth", width, height))
+        return "mirror-depth"
+
+    def color_capture():
+        events.append("color")
+        return "mirror-color"
+
+    renderer._capture_mirror_depth = depth_capture
+    renderer._capture_mirror_color = color_capture
+    renderer.draw = lambda draw, **kwargs: events.append(
+        (
+            "draw",
+            draw.label,
+            kwargs["depth"],
+            kwargs["color"],
+        )
+    )
+    under = _draw("under")
+    early = _draw("early")
+    depth_reader = replace(
+        _draw("depth-reader"),
+        requires_depth_snapshot=True,
+    )
+    color_reader = replace(
+        _draw("color-reader"),
+        requires_color_snapshot=True,
+    )
+    draws = (
+        replace(early, pass_index=16, key=0x10),
+        replace(color_reader, pass_index=16, key=0x30),
+        replace(depth_reader, pass_index=16, key=0x20),
+        replace(under, pass_index=4, key=0x100),
+    )
+    prepared = renderer.prepare_frame(
+        StageGpuFrame(
+            draws=(_draw("main"),),
+            mirror=StageMirrorPass(
+                (0.0, 1.0, 0.0, 0.0),
+                draws,
+                width=64,
+                height=32,
+                hdr=True,
+            ),
+        ),
+        width=128,
+        height=128,
+        depth="main-depth",
+        color="main-color",
+    )
+
+    assert events == [
+        ("begin", 64, 32, True),
+        ("draw", "under", None, None),
+        ("depth", 64, 32),
+        ("draw", "early", "mirror-depth", None),
+        ("draw", "depth-reader", "mirror-depth", None),
+        "color",
+        ("draw", "color-reader", "mirror-depth", "mirror-color"),
+        "finish",
+    ]
+    assert len(prepared) == 1

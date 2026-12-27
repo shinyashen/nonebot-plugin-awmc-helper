@@ -20,7 +20,11 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from .draw_queue import PASS_SORT_MODES
+from .draw_queue import (
+    PASS_SORT_MODES,
+    DEPTH_SNAPSHOT_FIRST_PASS,
+    order_pass,
+)
 from .gpu_moderngl import ModernglGpuRuntime
 from .gpu_samplers import (
     SamplerCache,
@@ -42,6 +46,8 @@ from .gpu_device_state import (
     mirror_device_state,
     assert_device_uniforms,
 )
+from .gpu_color_snapshot import ColorSnapshot, create_color_snapshot
+from .gpu_depth_snapshot import DepthSnapshot, create_depth_snapshot
 
 
 class StageDrawExecutor(Protocol):
@@ -228,6 +234,8 @@ class StageGpuRenderer:
             gpu_gl.sampler
         )
         self._reflection_target = StageReflectionTarget(gpu_gl)
+        self._mirror_depth_snapshot: DepthSnapshot | None = None
+        self._mirror_color_snapshot: ColorSnapshot | None = None
         self._applied_uniforms: AppliedUniforms = {}
         self._uniform_scratch: UniformScratch = create_uniform_scratch()
 
@@ -299,13 +307,49 @@ class StageGpuRenderer:
             mirror.hdr,
         )
         try:
-            for draw in mirror.draws or main:
-                mirrored = replace(
+            mirrored_draws = tuple(
+                replace(
                     draw,
                     mirror=True,
                     mirror_clip_plane=tuple(float(value) for value in plane),
                 )
-                self.draw(mirrored, depth=depth, color=color)
+                for draw in (mirror.draws or main)
+            )
+            for draw in mirrored_draws:
+                self._validate(draw)
+                if (
+                    draw.requires_depth_snapshot
+                    and draw.pass_index < DEPTH_SNAPSHOT_FIRST_PASS
+                ):
+                    raise ValueError("深度快照只服务 pass 16 及之后")
+            depth_needed = any(draw.requires_depth_snapshot for draw in mirrored_draws)
+            by_pass: dict[int, list[StageGpuDraw]] = {}
+            for draw in mirrored_draws:
+                by_pass.setdefault(draw.pass_index, []).append(draw)
+            # mirror 目标拥有独立 framebuffer；主场景传入的 binding 不能跨目标复用。
+            mirror_depth: SnapshotBinding | None = None
+            mirror_color: SnapshotBinding | None = None
+            for pass_index in sorted(by_pass):
+                if (
+                    depth_needed
+                    and mirror_depth is None
+                    and pass_index >= DEPTH_SNAPSHOT_FIRST_PASS
+                ):
+                    mirror_depth = self._capture_mirror_depth(
+                        target_width,
+                        target_height,
+                    )
+                for draw in order_pass(
+                    by_pass[pass_index],
+                    PASS_SORT_MODES[pass_index],
+                ):
+                    if draw.requires_color_snapshot and mirror_color is None:
+                        mirror_color = self._capture_mirror_color()
+                    self.draw(
+                        draw,
+                        depth=mirror_depth,
+                        color=mirror_color,
+                    )
         finally:
             self._reflection_target.finish()
         resource = StageReflectionBinding(texture)
@@ -313,6 +357,37 @@ class StageGpuRenderer:
             replace(draw, reflection=resource) if draw.reflection is not None else draw
             for draw in main
         )
+
+    def _capture_mirror_depth(
+        self,
+        width: int,
+        height: int,
+    ) -> SnapshotBinding:
+        gpu_gl = getattr(self, "_gpu_gl", None)
+        context = getattr(gpu_gl, "context", None)
+        if context is None:
+            raise RuntimeError("Stage mirror depth snapshot 缺少 GPU context")
+        snapshot = getattr(self, "_mirror_depth_snapshot", None)
+        if snapshot is None:
+            snapshot = create_depth_snapshot(context)
+            self._mirror_depth_snapshot = snapshot
+        source = getattr(context, "fbo", None)
+        if source is None and hasattr(context, "get_parameter"):
+            source = context.get_parameter(context.DRAW_FRAMEBUFFER_BINDING)
+        snapshot.capture(source, width, height)
+        return snapshot.binding
+
+    def _capture_mirror_color(self) -> SnapshotBinding:
+        gpu_gl = getattr(self, "_gpu_gl", None)
+        context = getattr(gpu_gl, "context", None)
+        if context is None:
+            raise RuntimeError("Stage mirror color snapshot 缺少 GPU context")
+        snapshot = getattr(self, "_mirror_color_snapshot", None)
+        if snapshot is None:
+            snapshot = create_color_snapshot(context)
+            self._mirror_color_snapshot = snapshot
+        snapshot.capture()
+        return snapshot.binding
 
     @staticmethod
     def _validate(draw: StageGpuDraw) -> None:
@@ -496,6 +571,14 @@ class StageGpuRenderer:
         self._sampler_state.clear()
         self._applied_uniforms.clear()
         self._reflection_target.dispose()
+        mirror_depth = getattr(self, "_mirror_depth_snapshot", None)
+        if mirror_depth is not None:
+            mirror_depth.dispose()
+            self._mirror_depth_snapshot = None
+        mirror_color = getattr(self, "_mirror_color_snapshot", None)
+        if mirror_color is not None:
+            mirror_color.dispose()
+            self._mirror_color_snapshot = None
         self._device_state.invalidate()
 
 

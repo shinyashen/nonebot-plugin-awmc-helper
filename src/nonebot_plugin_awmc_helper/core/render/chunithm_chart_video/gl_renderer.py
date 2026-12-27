@@ -50,6 +50,7 @@ from .gpu_samplers import (
     create_sampler_cache,
     stage_sampler_parameters,
 )
+from .gpu_snapshot import SnapshotBinding
 from .gpu_uniforms import (
     UniformScratch,
     AppliedUniforms,
@@ -823,6 +824,8 @@ class ChunithmGlRenderer:
             self._owned.append(self.fbo)
             self._effect_depth_snapshot: DepthSnapshot | None = None
             self._effect_color_snapshot: ColorSnapshot | None = None
+            self._frame_depth_binding: SnapshotBinding | None = None
+            self._frame_color_binding: SnapshotBinding | None = None
             self._gpu_gl = ModernglGpuRuntime(self.ctx, self.fbo)
             self._device_state: DeviceState = create_device_state(self._gpu_gl.device)
             self._sampler_cache: SamplerCache = create_sampler_cache(
@@ -1043,6 +1046,8 @@ class ChunithmGlRenderer:
         if color_snapshot is not None:
             color_snapshot.dispose()
             self._effect_color_snapshot = None
+        self._frame_depth_binding = None
+        self._frame_color_binding = None
         sampler_cache = getattr(self, "_sampler_cache", None)
         if sampler_cache is not None:
             try:
@@ -2607,16 +2612,8 @@ class ChunithmGlRenderer:
         return result
 
     def _draw_stage_entry(self, draw: StageGpuDraw) -> None:
-        depth = (
-            self._effect_depth_snapshot.binding
-            if self._effect_depth_snapshot is not None
-            else None
-        )
-        color = (
-            self._effect_color_snapshot.binding
-            if self._effect_color_snapshot is not None
-            else None
-        )
+        depth = getattr(self, "_frame_depth_binding", None)
+        color = getattr(self, "_frame_color_binding", None)
         stage_gpu = self._stage_gpu
         if stage_gpu is None:
             raise RuntimeError("Stage GPU renderer 已关闭")
@@ -2952,6 +2949,8 @@ class ChunithmGlRenderer:
         snapshot = self._lifecycle.snapshot(_step_for_seconds(seconds))
         self._hud_score = snapshot.hud.score
         self._hud_combo = snapshot.hud.combo
+        self._frame_depth_binding = None
+        self._frame_color_binding = None
         self._clear_frame()
         entries = [
             *self._field_draws(),
@@ -3009,6 +3008,7 @@ class ChunithmGlRenderer:
         )
         self.fbo.use()
         self._device_state.invalidate()
+        self._frame_depth_binding = self._effect_depth_snapshot.binding
         if self._effect_gl is not None:
             self._effect_gl.set_scene_depth(self._effect_depth_snapshot.binding)
 
@@ -3019,6 +3019,7 @@ class ChunithmGlRenderer:
         self._effect_color_snapshot.capture()
         self.fbo.use()
         self._device_state.invalidate()
+        self._frame_color_binding = self._effect_color_snapshot.binding
         if self._effect_gl is not None:
             self._effect_gl.set_scene_color(self._effect_color_snapshot.binding)
 

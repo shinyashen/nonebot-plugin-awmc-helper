@@ -1041,8 +1041,10 @@ def test_stage_main_queue_uses_shared_snapshots_and_retains_flags():
     renderer._frame_ms = 2000.0
     renderer._stage_frame_provider = lambda _seconds: StageGpuFrame(())
     renderer._stage_gpu = _StageGpu()  # type: ignore[assignment]
-    renderer._effect_depth_snapshot = SimpleNamespace(binding="depth-binding")
-    renderer._effect_color_snapshot = SimpleNamespace(binding="color-binding")
+    renderer._effect_depth_snapshot = SimpleNamespace(binding="persistent-depth")
+    renderer._effect_color_snapshot = SimpleNamespace(binding="persistent-color")
+    renderer._frame_depth_binding = "depth-binding"
+    renderer._frame_color_binding = "color-binding"
 
     entries = renderer._stage_draws()
 
@@ -1052,6 +1054,10 @@ def test_stage_main_queue_uses_shared_snapshots_and_retains_flags():
     assert entries[0].requires_color_snapshot
     entries[0].draw()
     assert seen == [(stage_draw, "depth-binding", "color-binding")]
+    renderer._frame_depth_binding = None
+    renderer._frame_color_binding = None
+    entries[0].draw()
+    assert seen[-1] == (stage_draw, None, None)
 
 
 def test_effect_renderer_uses_shared_device_state_and_sampler_cache():
