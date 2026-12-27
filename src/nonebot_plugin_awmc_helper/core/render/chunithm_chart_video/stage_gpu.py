@@ -1,0 +1,389 @@
+"""Stage 绘制的共享 GPU 状态、sampler 与 snapshot 执行层。
+
+对应落雪 ``stage/render/stageRenderer.ts`` 中与具体 shader 资源无关的公共合同：
+
+* ``createDeviceState`` / ``mirrorDeviceState`` 提交固定功能状态；
+* ``createStageSamplerState`` 按 backing image 先同步、再查缓存并保留 ``lodBias``；
+* 首个 refraction 绘制消费主 renderer 提供的共享 ``ColorSnapshot``；
+* mirror pass 使用镜像 cull 状态，且不绑定反射纹理。
+
+Stage 节点/模型求值仍在 ``stage_*`` 模块中完成；本模块只接收已经准备的
+``StageGpuDraw``，从而不修改并行中的 Stage runtime。
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Protocol
+from dataclasses import field, replace, dataclass
+from collections.abc import Mapping
+
+import numpy as np
+
+from .draw_queue import PASS_SORT_MODES
+from .gpu_moderngl import ModernglGpuRuntime
+from .gpu_samplers import (
+    SamplerCache,
+    StageSamplerState,
+    create_stage_sampler_state,
+)
+from .gpu_snapshot import SnapshotBinding
+from .gpu_uniforms import (
+    UniformScratch,
+    AppliedUniforms,
+    resolve_uniforms,
+    apply_program_uniforms,
+    create_uniform_scratch,
+)
+from .gpu_device_state import (
+    DEVICE_UNIFORMS,
+    DeviceState,
+    DeviceStateSet,
+    mirror_device_state,
+    assert_device_uniforms,
+)
+
+
+class StageDrawExecutor(Protocol):
+    def __call__(self, context: "StageDrawContext") -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class StageSamplerSlot:
+    """一条 Stage material 的 sampler 绑定。"""
+
+    unit: int
+    image: str
+    state: Mapping[str, Any] | Any
+    texture: Any | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StageReflectionBinding:
+    """非 mirror pass 可采样的反射纹理与 sampler unit。"""
+
+    texture: Any
+    unit: int = 7
+
+
+@dataclass(frozen=True, slots=True)
+class StageDrawContext:
+    """传给 shader/material 执行器的每 draw 环境。"""
+
+    depth: SnapshotBinding | None
+    color: SnapshotBinding | None
+    lod_bias: Mapping[int, float]
+    mirror: bool
+    clip_plane: tuple[float, float, float, float] | None
+
+
+@dataclass(frozen=True, slots=True)
+class StageGpuDraw:
+    """已经完成 Stage CPU 求值、等待共享 GPU 状态提交的一条绘制。"""
+
+    label: str
+    pass_index: int
+    key: int
+    depth: float
+    program: Any
+    state: DeviceStateSet
+    executor: StageDrawExecutor
+    uniforms: Mapping[str, Any] = field(default_factory=dict)
+    textures: Mapping[int, Any] = field(default_factory=dict)
+    sampler_slots: tuple[StageSamplerSlot, ...] = ()
+    clear_sampler_units: tuple[int, ...] = ()
+    lod_bias_uniforms: tuple[tuple[str, int], ...] = ()
+    lod_bias_pair_uniform: tuple[str, int, int] | None = None
+    lod_bias_array_uniform: tuple[str, tuple[int, ...]] | None = None
+    reflection: StageReflectionBinding | None = None
+    scene_depth_unit: int | None = None
+    scene_color_unit: int | None = None
+    requires_depth_snapshot: bool = False
+    requires_color_snapshot: bool = False
+    mirror: bool = False
+    mirror_clip_plane: tuple[float, float, float, float] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StageMirrorPass:
+    """Stage reflection 使用的镜像 pass。"""
+
+    clip_plane: tuple[float, float, float, float]
+    draws: tuple[StageGpuDraw, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class StageGpuFrame:
+    """一帧 Stage 主 pass 与可选 mirror/reflection pass。"""
+
+    draws: tuple[StageGpuDraw, ...]
+    mirror: StageMirrorPass | None = None
+
+
+class StageFrameProvider(Protocol):
+    """主 renderer 注入的 Stage 帧提供者扩展点。
+
+    提供者可实现 ``bind_context`` 取得主 GL context 与共享 GPU 对象，并按时间返回
+    :class:`StageGpuFrame`；``ChunithmGlRenderer`` 在关闭时会调用可选的
+    ``dispose``/``close``。
+    """
+
+    def bind_context(
+        self,
+        *,
+        context: Any,
+        framebuffer: Any,
+        gpu_gl: ModernglGpuRuntime,
+        device_state: DeviceState,
+        sampler_cache: SamplerCache,
+        width: int,
+        height: int,
+    ) -> None: ...
+
+    def __call__(self, seconds: float) -> StageGpuFrame | None: ...
+
+    def dispose(self) -> None: ...
+
+
+class StageGpuRenderer:
+    """Stage 与主 renderer 共享 DeviceState/SamplerCache 的执行器。"""
+
+    def __init__(
+        self,
+        gpu_gl: ModernglGpuRuntime,
+        device_state: DeviceState,
+        sampler_cache: SamplerCache,
+    ) -> None:
+        self._gpu_gl = gpu_gl
+        self._device_state = device_state
+        self._sampler_cache = sampler_cache
+        self._sampler_state: StageSamplerState = create_stage_sampler_state(
+            gpu_gl.sampler
+        )
+        self._applied_uniforms: AppliedUniforms = {}
+        self._uniform_scratch: UniformScratch = create_uniform_scratch()
+
+    def prepare(self, frame: StageGpuFrame) -> tuple[StageGpuDraw, ...]:
+        """校验并展开主 pass 与 mirror pass。"""
+        result: list[StageGpuDraw] = []
+        for draw in frame.draws:
+            self._validate(draw)
+            result.append(replace(draw, mirror=False, mirror_clip_plane=None))
+        if frame.mirror is not None:
+            plane = frame.mirror.clip_plane
+            if len(plane) != 4 or not all(
+                math.isfinite(float(value)) for value in plane
+            ):
+                raise ValueError("Stage mirror clip plane 必须是 4 个有限数")
+            mirrored = frame.mirror.draws or frame.draws
+            for draw in mirrored:
+                self._validate(draw)
+                result.append(
+                    replace(
+                        draw,
+                        mirror=True,
+                        mirror_clip_plane=(
+                            float(plane[0]),
+                            float(plane[1]),
+                            float(plane[2]),
+                            float(plane[3]),
+                        ),
+                    )
+                )
+        return tuple(result)
+
+    @staticmethod
+    def _validate(draw: StageGpuDraw) -> None:
+        if draw.pass_index not in PASS_SORT_MODES:
+            raise ValueError(f"Stage pass_index 不受支持：{draw.pass_index}")
+        if type(draw.key) is not int or not 0 <= draw.key <= 0xFFFF:
+            raise ValueError("Stage key 必须是 0..0xffff 的整数")
+        if not math.isfinite(draw.depth) or float(np.float32(draw.depth)) != draw.depth:
+            raise ValueError("Stage depth 必须是有限 binary32")
+        if not callable(draw.executor):
+            raise TypeError("Stage draw 缺少 executor")
+        if not isinstance(draw.state, DeviceStateSet):
+            raise TypeError("Stage draw.state 必须是 DeviceStateSet")
+
+    def _sampler_lods(
+        self,
+        draw: StageGpuDraw,
+    ) -> tuple[dict[int, Any], dict[int, float]]:
+        # 与 stageRenderer.ts 相同：先按 material slot 顺序同步共享 backing image，
+        # 再查询当前参数，避免同一 draw 后槽依赖前槽尚未传播的继承状态。
+        for slot in draw.sampler_slots:
+            self._sampler_state.synchronize(
+                self._gpu_gl.sampler,
+                slot.image,
+                slot.state,
+                f"{draw.label} texture {slot.image}",
+            )
+        samplers: dict[int, Any] = {}
+        lods: dict[int, float] = {}
+        for slot in draw.sampler_slots:
+            current = self._sampler_state.current(
+                self._gpu_gl.sampler,
+                slot.image,
+                f"{draw.label} texture {slot.image}",
+            )
+            samplers[slot.unit] = self._sampler_cache.sampler_for(
+                current.parameters,
+                f"{draw.label} texture {slot.image}",
+            )
+            lods[slot.unit] = float(current.lod_bias)
+        return samplers, lods
+
+    def draw(
+        self,
+        draw: StageGpuDraw,
+        *,
+        depth: SnapshotBinding | None = None,
+        color: SnapshotBinding | None = None,
+    ) -> int:
+        """提交一条 Stage draw；mirror pass 实际使用 ``mirrorDeviceState``。"""
+        self._validate(draw)
+        target = self._gpu_gl.uniform
+        extra = (
+            "clipEnabled",
+            "clipPlane",
+            "reflectionEnabled",
+            *DEVICE_UNIFORMS,
+            *(name for name, _unit in draw.lod_bias_uniforms),
+            *(
+                (draw.lod_bias_pair_uniform[0],)
+                if draw.lod_bias_pair_uniform is not None
+                else ()
+            ),
+            *(
+                (draw.lod_bias_array_uniform[0],)
+                if draw.lod_bias_array_uniform is not None
+                else ()
+            ),
+        )
+        locations = resolve_uniforms(
+            target,
+            draw.program,
+            draw.uniforms,
+            extra,
+        )
+        samplers, lods = self._sampler_lods(draw)
+        selected_state = mirror_device_state(draw.state) if draw.mirror else draw.state
+        assert_device_uniforms(selected_state, locations, draw.label)
+        self._device_state.apply(selected_state, draw.program, locations)
+        apply_program_uniforms(
+            target,
+            self._applied_uniforms,
+            draw.program,
+            locations,
+            draw.uniforms,
+            self._uniform_scratch,
+        )
+
+        clip_location = locations.get("clipEnabled")
+        target.uniform1i(
+            clip_location,
+            int(draw.mirror and draw.mirror_clip_plane is not None),
+        )
+        if draw.mirror_clip_plane is not None:
+            target.uniform4fv(
+                locations.get("clipPlane"),
+                draw.mirror_clip_plane,
+            )
+        reflection_allowed = draw.reflection is not None and not draw.mirror
+        target.uniform1i(
+            locations.get("reflectionEnabled"),
+            int(reflection_allowed),
+        )
+        for name, unit in draw.lod_bias_uniforms:
+            target.uniform1f(
+                locations.get(name),
+                lods.get(unit, 0.0),
+            )
+        if draw.lod_bias_pair_uniform is not None:
+            name, first, second = draw.lod_bias_pair_uniform
+            target.uniform2fv(
+                locations.get(name),
+                (
+                    lods.get(first, 0.0),
+                    lods.get(second, 0.0),
+                ),
+            )
+        if draw.lod_bias_array_uniform is not None:
+            name, units = draw.lod_bias_array_uniform
+            target.uniform1fv(
+                locations.get(name),
+                tuple(lods.get(unit, 0.0) for unit in units),
+            )
+
+        touched: set[int] = set()
+        for unit, texture in draw.textures.items():
+            target.active_texture(target.TEXTURE0 + unit)
+            target.bind_texture(target.TEXTURE_2D, texture)
+            touched.add(unit)
+        for slot in draw.sampler_slots:
+            if slot.texture is not None:
+                target.active_texture(target.TEXTURE0 + slot.unit)
+                target.bind_texture(target.TEXTURE_2D, slot.texture)
+                touched.add(slot.unit)
+            target.bind_sampler(slot.unit, samplers[slot.unit])
+            touched.add(slot.unit)
+        for unit in draw.clear_sampler_units:
+            target.bind_sampler(unit, None)
+            touched.add(unit)
+        if reflection_allowed:
+            assert draw.reflection is not None
+            target.active_texture(target.TEXTURE0 + draw.reflection.unit)
+            target.bind_texture(target.TEXTURE_2D, draw.reflection.texture)
+            target.bind_sampler(draw.reflection.unit, None)
+            touched.add(draw.reflection.unit)
+        if draw.requires_depth_snapshot:
+            if depth is None:
+                raise RuntimeError(f"{draw.label} 缺少共享深度快照")
+            if draw.scene_depth_unit is not None:
+                target.active_texture(target.TEXTURE0 + draw.scene_depth_unit)
+                target.bind_texture(target.TEXTURE_2D, depth.texture)
+                target.bind_sampler(draw.scene_depth_unit, depth.sampler)
+                touched.add(draw.scene_depth_unit)
+        if draw.requires_color_snapshot:
+            if color is None:
+                raise RuntimeError(f"{draw.label} 缺少共享颜色快照")
+            if draw.scene_color_unit is not None:
+                target.active_texture(target.TEXTURE0 + draw.scene_color_unit)
+                target.bind_texture(target.TEXTURE_2D, color.texture)
+                target.bind_sampler(draw.scene_color_unit, color.sampler)
+                touched.add(draw.scene_color_unit)
+
+        draw.executor(
+            StageDrawContext(
+                depth=depth,
+                color=color,
+                lod_bias=lods,
+                mirror=draw.mirror,
+                clip_plane=draw.mirror_clip_plane,
+            )
+        )
+
+        for unit in sorted(touched):
+            target.bind_sampler(unit, None)
+        for unit in range(13):
+            target.bind_sampler(unit, None)
+        return 1
+
+    def close(self) -> None:
+        """释放缓存状态；共享 DeviceState/SamplerCache 由主 renderer 持有。"""
+        self._sampler_state.clear()
+        self._applied_uniforms.clear()
+        self._device_state.invalidate()
+
+
+__all__ = [
+    "StageDrawContext",
+    "StageDrawExecutor",
+    "StageFrameProvider",
+    "StageGpuDraw",
+    "StageGpuFrame",
+    "StageGpuRenderer",
+    "StageMirrorPass",
+    "StageReflectionBinding",
+    "StageSamplerSlot",
+]

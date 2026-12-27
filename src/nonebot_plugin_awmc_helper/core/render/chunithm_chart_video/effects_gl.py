@@ -43,6 +43,9 @@ from PIL import Image
 
 from .gl_sampler import apply_sampler_address_modes
 from .field_camera import FieldCameraFrame
+from .gpu_moderngl import ModernglGpuRuntime
+from .gpu_samplers import SamplerCache, sampler_parameters
+from .gpu_uniforms import resolve_uniforms
 from .effects_decoder import EffectFormatError
 from .effects_program import BLEND_ROWS, UnsupportedEffectProgram
 from .effects_runtime import (
@@ -52,6 +55,14 @@ from .effects_runtime import (
     BillboardPacket,
     PrimitivePacket,
     EffectMaterialState,
+)
+from .gpu_device_state import (
+    DEVICE_UNIFORMS,
+    DeviceState,
+    DeviceStateSet,
+    mirror_device_state,
+    compile_device_state,
+    assert_device_uniforms,
 )
 from .effect_interpolation import EFFECT_COLOR
 
@@ -1550,6 +1561,35 @@ def _effect_sampler_state(sampler: Any) -> tuple[int, int, str, str, float]:
     return address_u, address_v, gl_min, gl_mag, anisotropy
 
 
+def _effect_sampler_record(sampler: Any) -> dict[str, int]:
+    """把 effect pack 的 raw sampler 先还原成 ``publish.ts::samplerState`` 记录。"""
+
+    def filter_index(value: int) -> int:
+        return 1 if value == 1 else 2 if value == 2 else 0
+
+    def address(value: int) -> int:
+        if value == 3:
+            return 4
+        return value + 1 if 0 <= value <= 2 else 3
+
+    min_index = filter_index(int(sampler.min_filter))
+    mag_index = filter_index(int(sampler.mag_filter))
+    mip_index = filter_index(int(sampler.mip_filter))
+    if mag_index == 2:
+        raise UnsupportedEffectProgram(
+            "effect magnification filter 2 重复前一过滤状态，上游拒绝"
+        )
+    return {
+        "addressU": address(int(sampler.wrap_u)),
+        "addressV": address(int(sampler.wrap_v)),
+        "minFilter": (1, 2, 3)[min_index],
+        "magFilter": (1, 2)[mag_index] if mag_index < 2 else 3,
+        "mipFilter": 2 if mip_index in {1, 2} else 1,
+        "maxMipLevel": 0,
+        "maxAnisotropy": int(sampler.aniso_number),
+    }
+
+
 def _primitive_context(
     packet: PrimitivePacket | BillboardPacket,
 ) -> tuple[bytes, tuple[float, ...], tuple[float, ...]]:
@@ -1642,9 +1682,15 @@ class EffectGlRenderer:
         framebuffer: Any | None = None,
         maximum_particles: int = 10_000,
         texture_pngs: Mapping[TextureKey, PngLevel] | None = None,
+        gpu_gl: ModernglGpuRuntime | None = None,
+        device_state: DeviceState | None = None,
+        sampler_cache: SamplerCache | None = None,
     ) -> None:
         self.ctx = ctx
         self._framebuffer = framebuffer
+        self._gpu_gl = gpu_gl
+        self._device_state = device_state
+        self._sampler_cache = sampler_cache
         self.maximum_particles = maximum_particles
         self._closed = False
         self._owned: list[Any] = []
@@ -1652,6 +1698,7 @@ class EffectGlRenderer:
         self._textures: dict[TextureKey, Any] = {}
         self._texture_level_counts: dict[TextureKey, int] = {}
         self._samplers: dict[tuple[Any, ...], Any] = {}
+        self._device_states: dict[EffectMaterialState, DeviceStateSet] = {}
         self._rings = particle_tangent_rings(maximum_particles)
         self._scene_depth: Any | None = None
         self._scene_color: Any | None = None
@@ -1683,6 +1730,7 @@ class EffectGlRenderer:
         self._textures.clear()
         self._texture_level_counts.clear()
         self._samplers.clear()
+        self._device_states.clear()
         self._scene_depth = None
         self._scene_color = None
         self._shadow_sampler = None
@@ -1764,8 +1812,23 @@ class EffectGlRenderer:
         """上一帧 prepare 是否包含 refractive effect。"""
         return self._requires_color_snapshot
 
-    def _sampler(self, binding: Any, level_count: int) -> Any:
+    def _sampler(
+        self,
+        binding: Any,
+        level_count: int,
+        *,
+        owner: str = "Effect texture",
+    ) -> Any:
         sampler = binding.sampler
+        sampler_cache = getattr(self, "_sampler_cache", None)
+        gpu_gl = getattr(self, "_gpu_gl", None)
+        if sampler_cache is not None and gpu_gl is not None:
+            parameters = sampler_parameters(
+                gpu_gl.sampler,
+                _effect_sampler_record(sampler),
+                owner,
+            )
+            return sampler_cache.sampler_for(parameters, owner)
         address_u, address_v, min_name, mag_name, anisotropy = _effect_sampler_state(
             sampler
         )
@@ -2202,6 +2265,61 @@ class EffectGlRenderer:
             )
         return state
 
+    def _device_state_set(
+        self,
+        state: EffectMaterialState,
+        label: str,
+    ) -> DeviceStateSet:
+        known = self._device_states.get(state)
+        if known is not None:
+            return known
+        destination_rgb = state.destination_blend
+        if state.separate_alpha:
+            source_alpha = (
+                state.source_rgb if state.source_alpha is None else state.source_alpha
+            )
+            destination_alpha = (
+                destination_rgb
+                if state.destination_alpha is None
+                else state.destination_alpha
+            )
+            equation_alpha = (
+                state.blend_equation_rgb
+                if state.blend_equation_alpha is None
+                else state.blend_equation_alpha
+            )
+        else:
+            # 与上游 ``renderState.ts::blended`` 相同：非分离混合保留占位值 1，
+            # 实际 alpha 因子由 separate=0 决定。
+            source_alpha = destination_alpha = equation_alpha = 1
+        commands: list[tuple[int, int]] = [
+            (27, int(state.blend)),
+            (206, int(state.separate_alpha)),
+            (171, state.blend_equation_rgb),
+            (19, state.source_rgb),
+            (20, destination_rgb),
+            (209, equation_alpha),
+            (207, source_alpha),
+            (208, destination_alpha),
+            (193, state.blend_color),
+            (15, int(state.alpha_test)),
+            (24, state.alpha_reference),
+            (25, state.alpha_func),
+            (7, int(state.depth_test)),
+            (14, int(state.depth_write)),
+            (23, state.depth_func),
+            (195, state.depth_bias_bits),
+            (175, 0x80000000),
+            (52, 0),
+            (22, state.cull),
+            (174, 0),
+            (168, state.color_mask),
+            (8, 3),
+        ]
+        compiled = compile_device_state(commands, label)
+        self._device_states[state] = compiled
+        return compiled
+
     def _apply_state(
         self,
         additive: bool,
@@ -2216,6 +2334,26 @@ class EffectGlRenderer:
             additive=additive,
             alpha_reference=alpha_reference,
         )
+        device_state = getattr(self, "_device_state", None)
+        gpu_gl = getattr(self, "_gpu_gl", None)
+        if device_state is not None and gpu_gl is not None:
+            compiled = self._device_state_set(
+                state,
+                f"Effect material alpha {alpha_reference}",
+            )
+            locations = resolve_uniforms(
+                gpu_gl.uniform,
+                program,
+                {},
+                DEVICE_UNIFORMS,
+            )
+            assert_device_uniforms(compiled, locations, "Effect material")
+            device_state.apply(
+                mirror_device_state(compiled) if mirror else compiled,
+                program,
+                locations,
+            )
+            return
         if state.depth_test:
             ctx.enable(ctx.DEPTH_TEST)
         else:
@@ -2335,7 +2473,11 @@ class EffectGlRenderer:
             texture = self._texture_for(resource_id, binding.resource_index)
             texture_key = (resource_id, binding.resource_index)
             texture.use(unit)
-            self._sampler(binding, self._texture_level_counts[texture_key]).use(unit)
+            self._sampler(
+                binding,
+                self._texture_level_counts[texture_key],
+                owner=f"Effect texture {resource_id}:{binding.resource_index}",
+            ).use(unit)
             count += 1
         return count
 

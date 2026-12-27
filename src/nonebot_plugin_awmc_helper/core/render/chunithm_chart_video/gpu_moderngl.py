@@ -336,6 +336,10 @@ class ModernglUniformTarget:
         if location is not None:
             location.value = int(value)
 
+    def uniform1fv(self, location: Any | None, value: Any) -> None:
+        if location is not None:
+            location.write(np.asarray(value, dtype="f4").tobytes())
+
     def uniform2fv(self, location: Any | None, value: Any) -> None:
         if location is not None:
             location.write(np.asarray(value, dtype="f4").tobytes())

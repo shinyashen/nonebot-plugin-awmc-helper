@@ -22,6 +22,12 @@ from .pack import Pack, Ktx2Image, PackFormatError, parse_ktx2
 from .scene import read_mesh
 from .errors import ChartVideoEnvironmentError, ChartVideoUnsupportedError
 from .resources import EngineAssets
+from .stage_gpu import (
+    StageGpuDraw,
+    StageGpuFrame,
+    StageGpuRenderer,
+    StageFrameProvider,
+)
 from .draw_queue import SceneDraw, scene_draw, order_draws
 from .effects_gl import (
     EffectGlFrame,
@@ -671,7 +677,7 @@ class _FieldStaticDraw:
 
 @dataclass(frozen=True, slots=True)
 class _EffectSceneDraw(SceneDraw):
-    """携带 effect 快照需求字段的统一队列项。"""
+    """携带 Effect/Stage 快照需求字段的统一队列项。"""
 
     requires_depth_snapshot: bool = False
     requires_color_snapshot: bool = False
@@ -755,6 +761,9 @@ class ChunithmGlRenderer:
         effect_scene: EffectScene | None = None,
         effect_textures: EffectTexturePngSet | None = None,
         lifecycle: LxchuLifecycle | None = None,
+        stage_frame_provider: (
+            StageFrameProvider | Callable[[float], StageGpuFrame | None] | None
+        ) = None,
     ) -> None:
         try:
             import moderngl
@@ -799,6 +808,33 @@ class ChunithmGlRenderer:
             self._vec4_setter = create_vec4_setter(self._gpu_gl.uniform)
             self._applied_uniforms: AppliedUniforms = {}
             self._device_states: dict[tuple[tuple[int, int], ...], DeviceStateSet] = {}
+            if stage_frame_provider is not None and not callable(stage_frame_provider):
+                raise TypeError("stage_frame_provider 必须可调用")
+            self._stage_frame_provider = stage_frame_provider
+            dispose_stage = getattr(stage_frame_provider, "dispose", None)
+            if not callable(dispose_stage):
+                dispose_stage = getattr(stage_frame_provider, "close", None)
+            self._dispose_stage_provider: Callable[[], None] | None = (
+                cast(Callable[[], None], dispose_stage)
+                if callable(dispose_stage)
+                else None
+            )
+            self._stage_gpu: StageGpuRenderer | None = StageGpuRenderer(
+                self._gpu_gl,
+                self._device_state,
+                self._sampler_cache,
+            )
+            bind_stage_context = getattr(stage_frame_provider, "bind_context", None)
+            if callable(bind_stage_context):
+                bind_stage_context(
+                    context=self.ctx,
+                    framebuffer=self.fbo,
+                    gpu_gl=self._gpu_gl,
+                    device_state=self._device_state,
+                    sampler_cache=self._sampler_cache,
+                    width=self.width,
+                    height=self.height,
+                )
             self._programs: dict[str, Any] = {}
             self._textures: dict[str, Any] = {}
             self._samplers: dict[tuple[int, ...], Any] = {}
@@ -885,6 +921,9 @@ class ChunithmGlRenderer:
                 self._effect_gl = EffectGlRenderer(
                     self.ctx,
                     framebuffer=self.fbo,
+                    gpu_gl=self._gpu_gl,
+                    device_state=self._device_state,
+                    sampler_cache=self._sampler_cache,
                 )
                 if effect_textures is not None:
                     upload_effect_texture_pngs(self._effect_gl, effect_textures)
@@ -902,6 +941,17 @@ class ChunithmGlRenderer:
         if self._effect_gl is not None:
             self._effect_gl.close()
             self._effect_gl = None
+        dispose_stage = getattr(self, "_dispose_stage_provider", None)
+        if dispose_stage is not None:
+            try:
+                dispose_stage()
+            except Exception:
+                pass
+            self._dispose_stage_provider = None
+        stage_gpu = getattr(self, "_stage_gpu", None)
+        if stage_gpu is not None:
+            stage_gpu.close()
+            self._stage_gpu = None  # type: ignore[assignment]
         depth_snapshot = getattr(self, "_effect_depth_snapshot", None)
         if depth_snapshot is not None:
             depth_snapshot.dispose()
@@ -2479,6 +2529,52 @@ class ChunithmGlRenderer:
         self._render_approximate_notes()
         return []
 
+    def _stage_draws(self) -> list[SceneDraw]:
+        provider = getattr(self, "_stage_frame_provider", None)
+        if provider is None:
+            return []
+        frame = provider(self._frame_ms / 1000.0)
+        if frame is None:
+            return []
+        stage_gpu = self._stage_gpu
+        if stage_gpu is None:
+            raise RuntimeError("Stage GPU renderer 已关闭")
+        result: list[SceneDraw] = []
+        for stage_draw in stage_gpu.prepare(frame):
+            draw = scene_draw(
+                pass_index=stage_draw.pass_index,
+                key=stage_draw.key,
+                depth=stage_draw.depth,
+                action=lambda stage_draw=stage_draw: self._draw_stage_entry(stage_draw),
+            )
+            result.append(
+                _EffectSceneDraw(
+                    draw.pass_index,
+                    draw.key,
+                    draw.depth,
+                    draw.action,
+                    requires_depth_snapshot=stage_draw.requires_depth_snapshot,
+                    requires_color_snapshot=stage_draw.requires_color_snapshot,
+                )
+            )
+        return result
+
+    def _draw_stage_entry(self, draw: StageGpuDraw) -> None:
+        depth = (
+            self._effect_depth_snapshot.binding
+            if self._effect_depth_snapshot is not None
+            else None
+        )
+        color = (
+            self._effect_color_snapshot.binding
+            if self._effect_color_snapshot is not None
+            else None
+        )
+        stage_gpu = self._stage_gpu
+        if stage_gpu is None:
+            raise RuntimeError("Stage GPU renderer 已关闭")
+        stage_gpu.draw(draw, depth=depth, color=color)
+
     def _effect_draws(self) -> list[SceneDraw]:
         if self._effect_scene is None:
             return []
@@ -2812,6 +2908,7 @@ class ChunithmGlRenderer:
         self._clear_frame()
         entries = [
             *self._field_draws(),
+            *self._stage_draws(),
             *self._note_draws(),
             *self._effect_draws(),
         ]
@@ -2826,15 +2923,10 @@ class ChunithmGlRenderer:
             needs_color = bool(getattr(draw, "requires_color_snapshot", False))
             if needs_depth and draw.pass_index < 16:
                 raise RuntimeError("深度快照只服务 pass 16 及之后")
-            if (
-                self._effect_gl is not None
-                and depth_needed
-                and not depth_snapshot_ready
-                and draw.pass_index >= 16
-            ):
+            if depth_needed and not depth_snapshot_ready and draw.pass_index >= 16:
                 self._capture_effect_depth_snapshot()
                 depth_snapshot_ready = True
-            if self._effect_gl is not None and needs_color and not color_snapshot_ready:
+            if needs_color and not color_snapshot_ready:
                 self._capture_effect_color_snapshot()
                 color_snapshot_ready = True
             draw.draw()

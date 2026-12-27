@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -825,3 +826,301 @@ def test_effect_scene_draw_preserves_snapshot_requirements(monkeypatch):
     assert isinstance(entries[0], _EffectSceneDraw)
     assert entries[0].requires_depth_snapshot
     assert entries[0].requires_color_snapshot
+
+
+def test_stage_gpu_renderer_shares_sampler_lod_bias_mirror_and_color_snapshot():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu import (
+        StageGpuDraw,
+        StageGpuFrame,
+        StageMirrorPass,
+        StageGpuRenderer,
+        StageSamplerSlot,
+        StageReflectionBinding,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_moderngl import (  # noqa: E501
+        ModernglGpuRuntime,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_samplers import (  # noqa: E501
+        create_sampler_cache,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_snapshot import (  # noqa: E501
+        SnapshotBinding,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_device_state import (  # noqa: E501
+        create_device_state,
+        compile_device_state,
+    )
+
+    calls: list[tuple[Any, ...]] = []
+    ctx = _Context()
+    framebuffer = _Framebuffer()
+    runtime = ModernglGpuRuntime(ctx, framebuffer, native_gl=_native(calls))
+    device = create_device_state(runtime.device)
+    cache = create_sampler_cache(runtime.sampler)
+    renderer = StageGpuRenderer(runtime, device, cache)
+    state = compile_device_state(BASE_COMMANDS, "stage-state")
+    program = _Program(
+        [
+            "clipEnabled",
+            "clipPlane",
+            "reflectionEnabled",
+            "uLodBias",
+            "uLodPair",
+            "uBlendLodBias",
+            "uDepthBias",
+            "uAlphaTestEnabled",
+            "uAlphaFunc",
+            "uAlphaRef",
+        ]
+    )
+    contexts: list[Any] = []
+    texture = _TextureHandle()
+    scene_color = _TextureHandle()
+    scene_sampler = _SamplerHandle(20)
+    reflection_texture = _TextureHandle()
+    draw = StageGpuDraw(
+        label="Stage contract",
+        pass_index=16,
+        key=0x100,
+        depth=-10.0,
+        program=program,
+        state=state,
+        executor=contexts.append,
+        textures={0: texture, 1: texture},
+        sampler_slots=(
+            StageSamplerSlot(
+                0,
+                "shared-image",
+                {
+                    "addressU": 1,
+                    "addressV": 1,
+                    "minFilter": 2,
+                    "magFilter": 1,
+                    "mipFilter": 1,
+                    "maxMipLevel": 0,
+                    "maxAnisotropy": 1,
+                    "lodBias": 0.25,
+                },
+            ),
+            StageSamplerSlot(
+                1,
+                "shared-image",
+                {
+                    "addressU": 1,
+                    "addressV": 1,
+                    "minFilter": 2,
+                    "magFilter": 1,
+                    "mipFilter": 1,
+                    "maxMipLevel": 0,
+                    "maxAnisotropy": 1,
+                    "lodBias": 0.25,
+                },
+            ),
+        ),
+        lod_bias_uniforms=(("uLodBias", 0),),
+        lod_bias_pair_uniform=("uLodPair", 0, 1),
+        lod_bias_array_uniform=("uBlendLodBias", (0, 1)),
+        reflection=StageReflectionBinding(reflection_texture, 7),
+        scene_color_unit=4,
+        requires_color_snapshot=True,
+    )
+    color_binding = SnapshotBinding(scene_color, scene_sampler)
+
+    assert renderer.draw(draw, color=color_binding) == 1
+    assert contexts[-1].lod_bias == {0: 0.25, 1: 0.25}
+    assert contexts[-1].color is color_binding
+    assert not contexts[-1].mirror
+    assert program.locations["reflectionEnabled"].value == 1
+    assert program.locations["uLodBias"].value == 0.25
+    assert np.frombuffer(
+        program.locations["uLodPair"].writes[-1],
+        dtype="f4",
+    ).tolist() == [0.25, 0.25]
+    assert np.frombuffer(
+        program.locations["uBlendLodBias"].writes[-1],
+        dtype="f4",
+    ).tolist() == [0.25, 0.25]
+    assert texture.units == [0, 1]
+    assert scene_color.units == [4]
+    assert scene_sampler.units == [4]
+    assert reflection_texture.units == [7]
+    assert ctx.cull_face == "back"
+    assert len(ctx.samplers) == 1
+
+    inherited = replace(
+        draw,
+        sampler_slots=(
+            StageSamplerSlot(
+                0,
+                "shared-image",
+                {
+                    "addressU": 1,
+                    "addressV": 1,
+                    "minFilter": 2,
+                    "mipFilter": 1,
+                    "maxMipLevel": 0,
+                    "maxAnisotropy": 1,
+                    "lodBias": 0.75,
+                },
+            ),
+            StageSamplerSlot(
+                1,
+                "shared-image",
+                {
+                    "addressU": 1,
+                    "addressV": 1,
+                    "minFilter": 2,
+                    "mipFilter": 1,
+                    "maxMipLevel": 0,
+                    "maxAnisotropy": 1,
+                    "lodBias": 0.75,
+                },
+            ),
+        ),
+        requires_color_snapshot=False,
+    )
+    assert renderer.draw(inherited, color=color_binding) == 1
+    assert contexts[-1].lod_bias == {0: 0.75, 1: 0.75}
+    assert program.locations["uLodBias"].value == 0.75
+    assert np.frombuffer(
+        program.locations["uLodPair"].writes[-1],
+        dtype="f4",
+    ).tolist() == [0.75, 0.75]
+    assert len(ctx.samplers) == 1
+
+    prepared = renderer.prepare(
+        StageGpuFrame(
+            draws=(draw,),
+            mirror=StageMirrorPass((0.0, 1.0, 0.0, 0.0), (draw,)),
+        )
+    )
+    assert len(prepared) == 2
+    assert prepared[1].mirror
+    reflection_texture.units.clear()
+    assert renderer.draw(prepared[1], color=color_binding) == 1
+    assert contexts[-1].mirror
+    assert contexts[-1].clip_plane == (0.0, 1.0, 0.0, 0.0)
+    assert ctx.cull_face == "front"
+    assert program.locations["reflectionEnabled"].value == 0
+    assert program.locations["clipEnabled"].value == 1
+    assert np.frombuffer(
+        program.locations["clipPlane"].writes[-1],
+        dtype="f4",
+    ).tolist() == [0.0, 1.0, 0.0, 0.0]
+    assert reflection_texture.units == []
+    renderer.close()
+    cache.dispose()
+
+
+def test_stage_main_queue_uses_shared_snapshots_and_retains_flags():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu import (
+        StageGpuFrame,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
+        ChunithmGlRenderer,
+        _EffectSceneDraw,
+    )
+
+    seen: list[tuple[Any, Any, Any]] = []
+    stage_draw = SimpleNamespace(
+        pass_index=16,
+        key=0x100,
+        depth=-5.0,
+        requires_depth_snapshot=True,
+        requires_color_snapshot=True,
+    )
+
+    class _StageGpu:
+        def prepare(self, _frame: StageGpuFrame):
+            return (stage_draw,)
+
+        def draw(self, value, *, depth, color) -> None:
+            seen.append((value, depth, color))
+
+    renderer = object.__new__(ChunithmGlRenderer)
+    renderer._frame_ms = 2000.0
+    renderer._stage_frame_provider = lambda _seconds: StageGpuFrame(())
+    renderer._stage_gpu = _StageGpu()  # type: ignore[assignment]
+    renderer._effect_depth_snapshot = SimpleNamespace(binding="depth-binding")
+    renderer._effect_color_snapshot = SimpleNamespace(binding="color-binding")
+
+    entries = renderer._stage_draws()
+
+    assert len(entries) == 1
+    assert isinstance(entries[0], _EffectSceneDraw)
+    assert entries[0].requires_depth_snapshot
+    assert entries[0].requires_color_snapshot
+    entries[0].draw()
+    assert seen == [(stage_draw, "depth-binding", "color-binding")]
+
+
+def test_effect_renderer_uses_shared_device_state_and_sampler_cache():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_gl import (
+        EffectGlRenderer,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_moderngl import (  # noqa: E501
+        ModernglGpuRuntime,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_samplers import (  # noqa: E501
+        create_sampler_cache,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_runtime import (  # noqa: E501
+        EffectMaterialState,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_device_state import (  # noqa: E501
+        create_device_state,
+    )
+
+    calls: list[tuple[Any, ...]] = []
+    ctx = _Context()
+    framebuffer = _Framebuffer()
+    runtime = ModernglGpuRuntime(ctx, framebuffer, native_gl=_native(calls))
+    device = create_device_state(runtime.device)
+    cache = create_sampler_cache(runtime.sampler)
+    renderer = EffectGlRenderer(
+        ctx,
+        framebuffer=framebuffer,
+        maximum_particles=1,
+        gpu_gl=runtime,
+        device_state=device,
+        sampler_cache=cache,
+    )
+    program = _Program(
+        [
+            "uDepthBias",
+            "uAlphaTestEnabled",
+            "uAlphaFunc",
+            "uAlphaRef",
+        ]
+    )
+    material = EffectMaterialState(
+        additive=True,
+        alpha_reference=25,
+        cull=2,
+    )
+
+    renderer._apply_state(True, 25, program, material)
+    assert ctx.cull_face == "back"
+    renderer._apply_state(True, 25, program, material, mirror=True)
+    assert ctx.cull_face == "front"
+    assert program.locations["uAlphaTestEnabled"].value == 0
+    assert program.locations["uAlphaRef"].value == pytest.approx(25 / 255)
+
+    binding = SimpleNamespace(
+        sampler=SimpleNamespace(
+            wrap_u=0,
+            wrap_v=0,
+            min_filter=1,
+            mag_filter=1,
+            mip_filter=1,
+            aniso_number=1,
+        )
+    )
+    first = renderer._sampler(binding, 2)
+    second = renderer._sampler(binding, 8)
+    assert first is second
+    assert len(ctx.samplers) == 1
+    renderer.close()
+    assert not first.released
+    cache.dispose()
+    assert first.released
