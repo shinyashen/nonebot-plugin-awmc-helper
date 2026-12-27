@@ -163,6 +163,107 @@ class EffectMove:
 
 
 @dataclass(frozen=True, slots=True)
+class ParallelLight:
+    """上游 ``SimpleParallelLight``：方向与漫反射颜色。"""
+
+    direction: tuple[float, float, float]
+    diffuse: tuple[float, float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class EffectMaterialState:
+    """上游 ``DeviceStateSet`` 的合法 solid-fill/stencil-free 子集。
+
+    默认值等同 ``renderState.ts::blended``；packet 可用该对象完整覆盖 material
+    class 的 blend、depth、cull、color-mask 与 alpha-test 状态。由于 Getter 的
+    ``BLEND_COLOR`` 在合法 factor 表中不会被引用，它只保留常量契约而不提交
+    ``glBlendColor``。
+    """
+
+    additive: bool
+    alpha_reference: int
+    depth_test: bool = True
+    depth_write: bool = False
+    alpha_test: bool = False
+    depth_func: int = 4
+    blend: bool = True
+    source_rgb: int = 5
+    destination_rgb: int | None = None
+    separate_alpha: bool = False
+    source_alpha: int | None = None
+    destination_alpha: int | None = None
+    blend_equation_rgb: int = 1
+    blend_equation_alpha: int | None = None
+    blend_color: int = 4_278_321_666
+    cull: int = 1
+    color_mask: int = 15
+    alpha_func: int = 5
+    depth_bias_bits: int = 0x8000_0000
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.alpha_reference <= 255:
+            raise ValueError("alpha_reference 必须在 0..255")
+        if not 1 <= self.depth_func <= 8 or not 1 <= self.alpha_func <= 8:
+            raise ValueError("depth/alpha comparison function 必须在 1..8")
+        if not 1 <= self.source_rgb <= 11:
+            raise ValueError("source_rgb blend factor 必须在 1..11")
+        destination_rgb = (
+            (2 if self.additive else 6)
+            if self.destination_rgb is None
+            else self.destination_rgb
+        )
+        if not 1 <= destination_rgb <= 11:
+            raise ValueError("destination_rgb blend factor 必须在 1..11")
+        if self.separate_alpha:
+            source_alpha = (
+                self.source_rgb if self.source_alpha is None else self.source_alpha
+            )
+            destination_alpha = (
+                destination_rgb
+                if self.destination_alpha is None
+                else self.destination_alpha
+            )
+            if not 1 <= source_alpha <= 11 or not 1 <= destination_alpha <= 11:
+                raise ValueError("alpha blend factor 必须在 1..11")
+        if not 1 <= self.blend_equation_rgb <= 5:
+            raise ValueError("blend equation 必须在 1..5")
+        equation_alpha = (
+            self.blend_equation_rgb
+            if self.blend_equation_alpha is None
+            else self.blend_equation_alpha
+        )
+        if not 1 <= equation_alpha <= 5:
+            raise ValueError("alpha blend equation 必须在 1..5")
+        if not 1 <= self.cull <= 3:
+            raise ValueError("cull mode 必须在 1..3")
+        if not 0 <= self.color_mask <= 15:
+            raise ValueError("color mask 必须在 0..15")
+        if not 0 <= self.depth_bias_bits <= 0xFFFF_FFFF:
+            raise ValueError("depth bias bits 必须是无符号 32 位")
+        for name in (
+            "depth_test",
+            "depth_write",
+            "alpha_test",
+            "blend",
+            "separate_alpha",
+        ):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{name} 必须是 bool")
+
+    @property
+    def destination_blend(self) -> int:
+        return (
+            (2 if self.additive else 6)
+            if self.destination_rgb is None
+            else self.destination_rgb
+        )
+
+
+# 上游类型名；保留 EffectMaterialState 以兼容上一轮已落地的调用方。
+EffectDeviceState = EffectMaterialState
+
+
+@dataclass(frozen=True, slots=True)
 class EffectCreation:
     instance_id: int
     animation: int
@@ -213,6 +314,14 @@ class PrimitivePacket:
     interpolated_colors: tuple[float, ...] | None = None
     interpolated_normals: tuple[float, ...] | None = None
     interpolated_material_context: bytes | None = None
+    frame: Any | None = None
+    shadow: bool = False
+    scene_mask: int = 1
+    topology: str | None = None
+    point_size: float | None = None
+    normal_lights: tuple[ParallelLight, ...] | None = None
+    state: EffectMaterialState | None = None
+    indices: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,9 +341,47 @@ class ParticlePacket:
     priority: int
     order_key: int
     pass_index: int
+    frame: Any | None = None
+    shadow: bool = False
+    scene_mask: int = 1
+    soft_edge_distance: float | None = None
+    rgb_scale: float = 1.0
+    refraction_mode: int | None = None
+    refraction_parameter: float = 0.0
+    material_fog: bool | None = None
+    state: EffectMaterialState | None = None
+    # 公开 packet 可直接提供上游 aTangent 展开流（每粒子 16 float）；缺省时
+    # 使用 renderer 由 ring_index/start 取出确定性 ring。
+    tangents: tuple[float, ...] | None = None
 
 
-EffectPacket = PrimitivePacket | ParticlePacket
+@dataclass(frozen=True, slots=True)
+class BillboardPacket:
+    """上游 ``EffectBillboardPacket``：实例化视图四边形。"""
+
+    resource_id: int
+    instance_id: int
+    interpolation_key: str
+    node: NodeProgram
+    draw: PrimitiveDraw
+    world_matrix: tuple[float, ...]
+    sort_position: tuple[float, float, float]
+    texture_offsets: tuple[float, ...]
+    bindings: tuple[TextureBinding, ...]
+    instances: tuple[float, ...]
+    layer: int
+    priority: int
+    order_key: int
+    pass_index: int
+    normal_lights: tuple[ParallelLight, ...] | None = None
+    frame: Any | None = None
+    shadow: bool = False
+    scene_mask: int = 1
+    interpolated_material_context: bytes | None = None
+    state: EffectMaterialState | None = None
+
+
+EffectPacket = PrimitivePacket | ParticlePacket | BillboardPacket
 
 
 @dataclass(slots=True)
@@ -869,6 +1016,11 @@ class _ScheduleSimulation:
             priority=priority,
             order_key=order,
             pass_index=_particle_pass(draw.feature_word144, order),
+            soft_edge_distance=draw.soft_edge_distance,
+            rgb_scale=draw.rgb_scale,
+            refraction_mode=draw.refraction_mode,
+            refraction_parameter=draw.refraction_parameter,
+            material_fog=(draw.feature_word144 & 0x4000) == 0,
         )
 
     def _finish(self, instance: _RuntimeInstance) -> None:
@@ -941,12 +1093,16 @@ def _particle_pass(feature144: int, key: int) -> int:
 __all__ = [
     "EFFECT_PLAYER_LAYERS",
     "PLAYER_ORDER",
+    "BillboardPacket",
     "EffectCreation",
+    "EffectDeviceState",
     "EffectInstanceSpec",
+    "EffectMaterialState",
     "EffectMove",
     "EffectPacket",
     "EffectPlayback",
     "EffectRuntime",
+    "ParallelLight",
     "ParticlePacket",
     "PrimitivePacket",
     "effect_player_layer",

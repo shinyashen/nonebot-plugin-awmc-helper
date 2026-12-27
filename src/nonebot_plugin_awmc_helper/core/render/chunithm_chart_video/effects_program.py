@@ -210,6 +210,10 @@ class ParticleDraw:
     layer: int
     priority: int
     order_key: int
+    soft_edge_distance: float | None = None
+    rgb_scale: float = 1.0
+    refraction_mode: int | None = None
+    refraction_parameter: float = 0.0
 
 
 # 上游 effects/eval/tables.ts::BLEND_ROWS。

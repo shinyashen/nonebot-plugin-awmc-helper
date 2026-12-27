@@ -2531,16 +2531,21 @@ class ChunithmGlRenderer:
             *self._effect_draws(),
         ]
         ordered = order_draws(entries)
-        depth_snapshot_ready = False
+        effect_snapshot_ready = False
         for draw in ordered:
+            needs_effect_snapshot = getattr(
+                draw, "requires_depth_snapshot", False
+            ) or getattr(draw, "requires_color_snapshot", False)
+            if needs_effect_snapshot and draw.pass_index < 16:
+                raise RuntimeError("effect snapshot sampling 必须在 pass 16 或之后提交")
             if (
                 self._effect_gl is not None
-                and self._effect_gl.requires_depth_snapshot
-                and not depth_snapshot_ready
+                and needs_effect_snapshot
+                and not effect_snapshot_ready
                 and draw.pass_index >= 16
             ):
-                self._capture_effect_depth_snapshot()
-                depth_snapshot_ready = True
+                self._capture_effect_snapshot()
+                effect_snapshot_ready = True
             draw.draw()
         if self._approximate_effects:
             self._render_effects()
@@ -2563,11 +2568,14 @@ class ChunithmGlRenderer:
             frame = composite_hud_over(frame, hud)
         return np.ascontiguousarray(frame).tobytes()
 
-    def _capture_effect_depth_snapshot(self) -> None:
-        """按上游 FrameHost 规则在首个 pass 16 draw 前冻结场景深度。"""
+    def _capture_effect_snapshot(self) -> None:
+        """在首个 pass 16 snapshot effect 前冻结场景颜色与深度。"""
         self._effect_snapshot_fbo.use()
         self.ctx.copy_framebuffer(self._effect_snapshot_fbo, self.fbo)
         self.fbo.use()
+        if self._effect_gl is not None:
+            self._effect_gl.set_scene_depth(self._effect_depth_snapshot)
+            self._effect_gl.set_scene_color(self._effect_snapshot_color)
 
     def set_hud(self, *, score: int, combo: int) -> None:
         """设置下一帧 HUD 的分数与连击。"""

@@ -20,16 +20,19 @@
 * ``_draw_primitive`` / ``_draw_particle``：``effects/render.ts::preparePrimitive``、
   ``prepareParticle`` 与 ``submit``。
 
-当前只接收上游已经验证过的 effect 材质类、layout 4/5 与普通 particle。未知
-layout、材质、sampler 或需要场景深度/颜色的路径都显式失败，不使用默认状态近似。
+实现上游公开 packet 的 layout 4/5/10、simple/billboard/particle、point/line/
+triangle topology、parallel lights、fog、shadow、soft-edge 与 refraction。只有
+上游 renderState/sampler/packet 合同本身拒绝的损坏或非法输入才显式失败。
 """
 
 from __future__ import annotations
 
 import io
 import math
+import ctypes
 import struct
 import hashlib
+import ctypes.util
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
 from dataclasses import dataclass
 from collections.abc import Mapping, Callable, Iterable, Sequence
@@ -41,8 +44,14 @@ from PIL import Image
 from .gl_sampler import apply_sampler_address_modes
 from .field_camera import FieldCameraFrame
 from .effects_decoder import EffectFormatError
-from .effects_program import UnsupportedEffectProgram
-from .effects_runtime import EffectPacket, ParticlePacket, PrimitivePacket
+from .effects_program import BLEND_ROWS, UnsupportedEffectProgram
+from .effects_runtime import (
+    EffectPacket,
+    ParticlePacket,
+    BillboardPacket,
+    PrimitivePacket,
+    EffectMaterialState,
+)
 from .effect_interpolation import EFFECT_COLOR
 
 if TYPE_CHECKING:
@@ -74,11 +83,106 @@ _PARTICLE_STATES = {
     0x2DE004: (True, 0),
 }
 
+_BLEND_FACTORS = (1, 2, 3, 4, 5, 6, 9, 10, 7, 8, 11, 14)
+
+
+def _depth_effect_state(
+    flags: int,
+    *,
+    alpha_reference: int,
+    reject_inherited: bool,
+) -> EffectMaterialState:
+    """上游 ``depthParticleEffectState`` / ``depthPrimitiveEffectState``。"""
+    blend = flags & 0x3F
+    if (reject_inherited and blend == 0) or blend > 7:
+        raise ValueError(f"effect depth blend mode {blend} 不支持")
+    row = BLEND_ROWS[blend]
+    source = _BLEND_FACTORS[row[4]]
+    destination = _BLEND_FACTORS[row[8]]
+    if not 1 <= source <= 11 or not 1 <= destination <= 11:
+        raise ValueError("effect depth blend factor 超出上游支持集")
+    return EffectMaterialState(
+        additive=blend == 4,
+        alpha_reference=alpha_reference,
+        depth_test=(flags & 0x40000) != 0,
+        depth_write=(flags & 0x20000) != 0,
+        alpha_test=row[16] != 0,
+        blend=row[0] != 0,
+        source_rgb=source,
+        destination_rgb=destination,
+        blend_equation_rgb=row[12] + 1,
+        color_mask=(flags >> 13) & 15,
+    )
+
+
+def depth_particle_effect_state(flags: int) -> EffectMaterialState:
+    """上游 ``effects/renderState.ts::depthParticleEffectState``。"""
+    return _depth_effect_state(
+        flags,
+        alpha_reference=0,
+        reject_inherited=True,
+    )
+
+
+def depth_primitive_effect_state(flags: int) -> EffectMaterialState:
+    """上游 ``effects/renderState.ts::depthPrimitiveEffectState``。"""
+    return _depth_effect_state(
+        flags,
+        alpha_reference=1,
+        reject_inherited=False,
+    )
+
+
 _QUAD_INDICES = np.array([0, 1, 2, 1, 2, 3], dtype="u1")
 _CORNER_ALPHA = np.array([0.0, 85.0 / 255.0, 170.0 / 255.0, 1.0], dtype="f4")
 
 PngLevel: TypeAlias = bytes | Sequence[bytes]
 TextureKey: TypeAlias = tuple[int, int]
+
+
+def _gl_color_mask_function() -> Any | None:
+    """ModernGL 的 Framebuffer.color_mask setter 不提交 glColorMask；按平台直调。"""
+    try:
+        library = ctypes.util.find_library("GL")
+        if library is None and hasattr(ctypes, "WinDLL"):
+            candidate = ctypes.WinDLL("opengl32")
+        elif library:
+            candidate = ctypes.CDLL(library)
+        else:
+            candidate = ctypes.CDLL(
+                "/System/Library/Frameworks/OpenGL.framework/OpenGL"
+            )
+        function = candidate.glColorMask
+    except (OSError, AttributeError):
+        return None
+    function.argtypes = [ctypes.c_uint8] * 4
+    function.restype = None
+    return function
+
+
+_GL_COLOR_MASK = _gl_color_mask_function()
+
+
+def _gl_depth_func_function() -> Any | None:
+    try:
+        library = ctypes.util.find_library("GL")
+        if library is None and hasattr(ctypes, "WinDLL"):
+            candidate = ctypes.WinDLL("opengl32")
+        elif library:
+            candidate = ctypes.CDLL(library)
+        else:
+            candidate = ctypes.CDLL(
+                "/System/Library/Frameworks/OpenGL.framework/OpenGL"
+            )
+        function = candidate.glDepthFunc
+    except (OSError, AttributeError):
+        return None
+    function.argtypes = [ctypes.c_uint32]
+    function.restype = None
+    return function
+
+
+_GL_DEPTH_FUNC = _gl_depth_func_function()
 
 
 class EffectDepthOrder(Protocol):
@@ -104,6 +208,11 @@ class EffectGlFrame:
     viewport: tuple[int, int]
     camera: FieldCameraFrame
     depth: EffectDepthOrder
+    fog: "EffectFog | None" = None
+    shadow: "EffectShadow | None" = None
+    depth_uv_transform: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 0.0)
+    scene_mask: int = 1
+    mirror: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.camera, FieldCameraFrame):
@@ -115,9 +224,56 @@ class EffectGlFrame:
         return self.camera.row_major_view_projection
 
     @property
+    def row_major_projection(self) -> tuple[float, ...]:
+        return self.camera.row_major_projection
+
+    @property
     def eye_position(self) -> tuple[float, float, float]:
         """直接复用同一 play camera 的 eye。"""
         return self.camera.eye
+
+    @property
+    def up_vector(self) -> tuple[float, float, float]:
+        """billboard 粒子使用的相机 up。"""
+        return self.camera.up
+
+
+@dataclass(frozen=True, slots=True)
+class EffectFog:
+    """上游 ``EffectFrame.fog``。"""
+
+    mode: int
+    range: tuple[float, float, float, float]
+    height: tuple[float, float, float, float]
+    color: tuple[float, float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class EffectShadow:
+    """上游 ``EffectShadow``；纹理对象由主渲染器提供。"""
+
+    matrices: tuple[tuple[float, ...], ...]
+    textures: tuple[Any, ...]
+    color: tuple[float, float, float]
+    moments: Any | None = None
+    edge_hide: bool = False
+    softness: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class EffectDrawContext:
+    """单次 ``draw`` 提供的场景快照；缺省时使用主 renderer 已冻结的快照。"""
+
+    depth: "EffectSnapshot | Any | None" = None
+    color: "EffectSnapshot | Any | None" = None
+
+
+@dataclass(frozen=True, slots=True)
+class EffectSnapshot:
+    """上游 ``{texture, sampler}`` 场景快照绑定。"""
+
+    texture: Any
+    sampler: Any | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,32 +306,49 @@ class EffectTexturePngSet:
 
 
 @dataclass(frozen=True, slots=True)
-class _PrimitiveProgramKey:
+class _EffectProgramKey:
     textures: int
     blend0: int
     blend1: int
     separate_uv: bool
-    soft_edge: bool
+    particle: bool = False
+    billboard: bool = False
+    points: bool = False
+    soft_edge: bool = False
+    refraction: bool = False
+    uniform_color: bool = False
+    parallel_lights: int = 0
+    shadow: bool = False
+    fog: bool = False
+
+
+_PrimitiveProgramKey = _EffectProgramKey
+EffectProgramKey = _EffectProgramKey
 
 
 @dataclass(slots=True)
 class EffectGlDraw:
     """已 prepare 的一条 effect draw；可加入场景统一 draw queue。"""
 
-    source: PrimitivePacket | ParticlePacket
+    source: EffectPacket
+    frame: EffectGlFrame
     pass_index: int
     key: int
     depth: float
     _renderer: EffectGlRenderer
     _stamp: int
+    requires_depth_snapshot: bool = False
+    requires_color_snapshot: bool = False
 
-    def draw(self) -> int:
+    def draw(self, context: EffectDrawContext | None = None) -> int:
         if self._stamp != self._renderer._stamp:
             raise RuntimeError("已 prepare 的 effect draw 已失效")
-        if isinstance(self.source, PrimitivePacket):
-            self._renderer._draw_primitive(self.source)
+        if isinstance(self.source, BillboardPacket):
+            self._renderer._draw_billboard(self.source, self.frame, context)
+        elif isinstance(self.source, PrimitivePacket):
+            self._renderer._draw_primitive(self.source, self.frame, context)
         else:
-            self._renderer._draw_particle(self.source)
+            self._renderer._draw_particle(self.source, self.frame, context)
         return 1
 
 
@@ -358,19 +531,29 @@ def particle_tangent_rings(maximum_particles: int) -> tuple[np.ndarray, ...]:
     return tuple(rings)
 
 
-def _primitive_vertices(
+def _primitive_attributes(
     packet: PrimitivePacket,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray | None,
+    np.ndarray | None,
+]:
     draw = packet.draw
-    if draw.layout not in {4, 5}:
+    if draw.layout not in {4, 5, 10}:
         raise UnsupportedEffectProgram(
             f"effect primitive layout {draw.layout} 尚未实现"
         )
-    if draw.vertex_count <= 0 or len(packet.vertices) != draw.vertex_count * 6:
+    stride = 9 if draw.layout == 10 else 6
+    if draw.vertex_count < 0 or len(packet.vertices) != draw.vertex_count * stride:
         raise UnsupportedEffectProgram("effect primitive 顶点流长度不匹配")
     positions = np.empty((draw.vertex_count, 3), dtype="f4")
     colors = np.empty((draw.vertex_count, 4), dtype="f4")
     uvs = np.empty((draw.vertex_count, 2), dtype="f4")
+    normals = (
+        np.empty((draw.vertex_count, 3), dtype="f4") if draw.layout == 10 else None
+    )
     if packet.interpolated_positions is not None:
         if len(packet.interpolated_positions) != draw.vertex_count * 3:
             raise UnsupportedEffectProgram("插值后的 primitive position 长度不匹配")
@@ -385,12 +568,22 @@ def _primitive_vertices(
             packet.interpolated_colors,
             dtype="f4",
         ).reshape(draw.vertex_count, 4)
+    if normals is not None and packet.interpolated_normals is not None:
+        if len(packet.interpolated_normals) != draw.vertex_count * 3:
+            raise UnsupportedEffectProgram("插值后的 primitive normal 长度不匹配")
+        normals = np.asarray(
+            packet.interpolated_normals,
+            dtype="f4",
+        ).reshape(draw.vertex_count, 3)
     for index in range(draw.vertex_count):
-        at = index * 6
+        at = index * stride
+        color_at = at + (6 if draw.layout == 10 else 3)
         if packet.interpolated_positions is None:
             positions[index] = packet.vertices[at : at + 3]
+        if normals is not None and packet.interpolated_normals is None:
+            normals[index] = packet.vertices[at + 3 : at + 6]
         if packet.interpolated_colors is None:
-            packed = packet.vertices[at + 3]
+            packed = packet.vertices[color_at]
             word = (
                 packed
                 if isinstance(packed, int)
@@ -402,7 +595,8 @@ def _primitive_vertices(
                 EFFECT_COLOR[word & 255],
                 EFFECT_COLOR[word >> 24],
             )
-        uvs[index] = packet.vertices[at + 4 : at + 6]
+        uv_at = color_at + 1
+        uvs[index] = packet.vertices[uv_at : uv_at + 2]
     secondary = None
     if draw.layout == 5:
         if len(packet.secondary_uv) != draw.vertex_count * 2:
@@ -411,7 +605,73 @@ def _primitive_vertices(
             draw.vertex_count,
             2,
         )
+    return positions, colors, uvs, secondary, normals
+
+
+def _primitive_vertices(
+    packet: PrimitivePacket,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+    """兼容既有 effect oracle 的四列返回值；layout 10 normal 由 attributes 返回。"""
+    positions, colors, uvs, secondary, _normals = _primitive_attributes(packet)
     return positions, colors, uvs, secondary
+
+
+def _primitive_indices(packet: PrimitivePacket) -> np.ndarray | None:
+    """返回显式索引或 triangle-strip 展开后的 u32 索引。"""
+    if packet.indices is not None:
+        values = tuple(packet.indices)
+        if any(
+            type(value) is not int or not 0 <= value < packet.draw.vertex_count
+            for value in values
+        ):
+            raise ValueError("effect primitive index 必须是顶点范围内的整数")
+        return np.asarray(values, dtype="u4")
+    if not packet.draw.strip:
+        return None
+    indices: list[int] = []
+    for index in range(max(0, packet.draw.vertex_count - 2)):
+        if index % 2:
+            indices.extend((index + 1, index, index + 2))
+        else:
+            indices.extend((index, index + 1, index + 2))
+    return np.asarray(indices, dtype="u4")
+
+
+def _parallel_lights(
+    lights: Sequence[Any] | None,
+    *,
+    owner: str,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """把 0..3 个 parallel light 压成上游 shader 的定长数组。"""
+    values = tuple(lights or ())
+    if len(values) > 3:
+        raise ValueError(f"{owner} accepts at most three parallel lights")
+    directions = np.zeros((3, 3), dtype="f4")
+    diffuse = np.zeros((3, 3), dtype="f4")
+    for index, light in enumerate(values):
+        direction = tuple(float(value) for value in light.direction)
+        color = tuple(float(value) for value in light.diffuse)
+        if len(direction) != 3 or len(color) != 3:
+            raise ValueError(f"{owner} parallel light 必须各有 3 个分量")
+        directions[index] = direction
+        diffuse[index] = color
+    return directions, diffuse, len(values)
+
+
+def _billboard_instances(
+    packet: BillboardPacket,
+) -> tuple[np.ndarray, int, int]:
+    """解析 billboard 的 15/18-float 实例布局，返回二维数组、stride 与 lights 数。"""
+    _directions, _diffuse, lights = _parallel_lights(
+        packet.normal_lights,
+        owner="Effect billboard",
+    )
+    stride = 18 if packet.normal_lights is not None else 15
+    if len(packet.instances) % stride:
+        raise ValueError("Billboard instances disagree with their vertex layout")
+    count = len(packet.instances) // stride
+    instances = np.asarray(packet.instances, dtype="f4").reshape(count, stride)
+    return instances, lights, stride
 
 
 _MULTI_TEX_BLEND = """
@@ -430,46 +690,267 @@ vec4 multiTexBlend(vec4 src, vec4 dest, int mode) {
 }
 """
 
+_SOFT_EDGE = """
+vec4 effectSoftEdge(vec4 color, float targetDepth, float fragmentDistance, vec4 systemParam, vec4 fixedParam0) {
+  float distance = systemParam.w / (targetDepth + systemParam.z);
+  color.a *= clamp((distance - fragmentDistance) / fixedParam0.x, 0.0, 1.0);
+  return color;
+}
+"""
+
+_STAGE_FOG = """
+float stageFogVisibility(int mode, vec4 range, vec4 height, float distance, float worldY, float rate){
+  float value=mode==1?clamp((range.x-distance)*range.y,0.0,1.0):clamp((range.x-distance)*range.y+range.w,range.w,range.z);
+  if(mode==3){
+    float ratio=clamp((worldY-height.x)/(height.y-height.x),0.0,1.0);
+    float heightFactor=ratio*ratio*(3.0-2.0*ratio);
+    float heightDistance=clamp((height.z-distance)*height.w,0.0,1.0);
+    value=clamp(value-(1.0-heightDistance)*heightFactor,0.0,1.0);
+  }
+  return mix(1.0,value,rate);
+}
+"""
+
+_SHADOW_SAMPLE = """
+uniform highp sampler2DArray shadowMomentImage;
+uniform bool shadowMomentMode;
+float shadowSample(sampler2DShadow image, vec4 projected, int layer){
+  vec3 coord=projected.xyz/projected.w;
+  vec2 size=vec2(textureSize(image,0));
+  vec2 uv=(vec2(coord.x,1.0-coord.y)*(size-2.0)+1.0)/size;
+  if(shadowMomentMode)return texture(shadowMomentImage,vec3(uv,float(layer))).r;
+  return texture(image,vec3(uv,coord.z));
+}
+float shadowFilteredSample(sampler2DShadow image, vec4 projected, int mode, int layer){
+  if(mode>=3){
+    vec3 coord=projected.xyz/projected.w;
+    vec2 size=vec2(textureSize(shadowMomentImage,0).xy);
+    vec2 uv=(vec2(coord.x,1.0-coord.y)*(size-2.0)+1.0)/size;
+    vec2 moments=texture(shadowMomentImage,vec3(uv,float(layer))).rg;
+    if(mode==4)return clamp(exp(-projected.z*64.0)*moments.x,0.0,1.0);
+    float depth=projected.z-0.001;
+    float variance=moments.y-moments.x*moments.x;
+    float delta=moments.x-depth;
+    float probability=variance/(variance+delta*delta);
+    return clamp(max(probability,float(depth<moments.x))-0.5,0.0,1.0)*2.0;
+  }
+  if(mode==0)return shadowSample(image,projected,layer);
+  vec2 texel=1.0/(vec2(textureSize(image,0))-2.0);
+  float shadow=0.0;
+  if(mode==1){
+    const vec2 offsets[5]=vec2[5](vec2(0.0),vec2(0.5,0.866),vec2(0.866,-0.5),vec2(-0.5,-0.866),vec2(-0.866,0.5));
+    for(int i=0;i<5;i++)shadow+=shadowSample(image,projected+vec4(offsets[i]*texel*projected.w,0.0,0.0),layer);
+    return shadow/5.0;
+  }
+  for(int y=0;y<4;y++)for(int x=0;x<4;x++)
+    shadow+=shadowSample(image,projected+vec4((vec2(float(x),float(y))-1.5)*texel*projected.w,0.0,0.0),layer);
+  return shadow/16.0;
+}
+"""
+
+_SHADOW_CASCADE = """
+float shadowCascade(sampler2DShadow image, vec4 projected, float nextShadow, bool edgeHide, int mode, int layer){
+  vec2 edge=abs(projected.xy/projected.w*2.0-1.0);
+  float rate=edgeHide?clamp(dot(pow(edge,vec2(4.0)),vec2(1.0)),0.0,1.0):step(1.0,edge.x+edge.y);
+  return mix(shadowFilteredSample(image,projected,mode,layer),nextShadow,rate);
+}
+float shadowCascades(sampler2DShadow image0, sampler2DShadow image1, sampler2DShadow image2,
+  mat4 matrix0, mat4 matrix1, mat4 matrix2, int count, bool edgeHide, int softness, vec3 position){
+  vec4 world=vec4(position,1.0);
+  float shadow=1.0;
+  if(count>2)shadow=shadowFilteredSample(image2,matrix2*world,max(min(softness,2)-2,0),2);
+  if(count>1)shadow=shadowCascade(image1,matrix1*world,shadow,edgeHide,max(min(softness,2)-1,0),1);
+  if(count>0)shadow=shadowCascade(image0,matrix0*world,shadow,edgeHide,softness,0);
+  return shadow;
+}
+"""
+
+_SHADOW_FUNCTIONS = (
+    """
+uniform sampler2DShadow uShadowImage0;
+uniform sampler2DShadow uShadowImage1;
+uniform sampler2DShadow uShadowImage2;
+uniform mat4 uShadowMatrix0;
+uniform mat4 uShadowMatrix1;
+uniform mat4 uShadowMatrix2;
+uniform int uShadowCascadeCount;
+uniform bool uShadowEdgeHide;
+uniform int uShadowSoftness;
+uniform vec3 uShadowColor;
+"""
+    + _SHADOW_SAMPLE
+    + _SHADOW_CASCADE
+    + """
+float effectShadow() {
+  return shadowCascades(uShadowImage0,uShadowImage1,uShadowImage2,
+    uShadowMatrix0,uShadowMatrix1,uShadowMatrix2,uShadowCascadeCount,uShadowEdgeHide,uShadowSoftness,vWorldPosition);
+}
+"""
+)
+
 
 def _primitive_shaders(key: _PrimitiveProgramKey) -> tuple[str, str]:
-    secondary_source = "aTexCoord1" if key.separate_uv else "aTexCoord"
-    secondary_declaration = (
-        "layout(location = 3) in vec2 aTexCoord1;" if key.separate_uv else ""
+    billboard = key.billboard
+    layout_declarations = (
+        "layout(location = 0) in vec3 aPosition;\n"
+        "layout(location = 2) in vec2 aTexCoord;"
+        if not billboard
+        else "layout(location = 0) in vec3 aPosition;"
     )
+    billboard_declarations = (
+        "layout(location = 2) in vec4 aUvRect;\nlayout(location = 3) in vec4 aExtent;"
+        if billboard
+        else ""
+    )
+    uniforms = (
+        "uniform vec4 uEffectColor;"
+        if key.uniform_color
+        else "layout(location = 1) in vec4 aColor;"
+    )
+    secondary_source = (
+        "aTexCoord1" if key.separate_uv else "uv" if billboard else "aTexCoord"
+    )
+    lights_declaration = ""
+    if key.parallel_lights:
+        lights_declaration = f"""layout(location = 4) in vec3 aNormal;
+uniform vec3 uParallelDirection[{key.parallel_lights}];
+uniform vec3 uParallelDiffuse[{key.parallel_lights}];"""
+    fog_vertex = ""
+    if key.fog:
+        fog_vertex = (
+            "uniform vec3 uEyePosition;\n"
+            "uniform int uFogMode;\n"
+            "uniform vec4 uFogRange;\n"
+            "uniform vec4 uFogHeight;\n"
+            "out float vFogVisibility;\n" + _STAGE_FOG
+        )
+    separate_uv = "layout(location = 3) in vec2 aTexCoord1;" if key.separate_uv else ""
+    point_size = "uniform float uPointSize;" if key.points else ""
+    shadow_output_declaration = "out vec3 vWorldPosition;" if key.shadow else ""
+    shadow_output_value = "vWorldPosition = position;" if key.shadow else ""
+    point_size_value = "gl_PointSize = uPointSize;" if key.points else ""
+    fog_output_value = ""
+    if key.fog:
+        fog_output_value = (
+            "vFogVisibility = stageFogVisibility("
+            "uFogMode, uFogRange, uFogHeight, "
+            "length(position - uEyePosition), position.y, 1.0);"
+        )
+    geometry = """const int corners[6] = int[6](0, 1, 2, 2, 1, 3);
+  int corner = corners[gl_VertexID];
+  vec2 offsets[4] = vec2[4](vec2(-aExtent.x, aExtent.w), vec2(-aExtent.y, -aExtent.z),
+    vec2(aExtent.y, aExtent.z), vec2(aExtent.x, -aExtent.w));
+  vec3 localPosition = aPosition + vec3(offsets[corner], 0.0);
+  vec3 position = (uWorld * vec4(localPosition, 1.0)).xyz;
+  vec4 p = uViewProjection * vec4(position, 1.0);
+  vec2 uv = vec2(corner < 2 ? aUvRect.x : aUvRect.z,
+    (corner & 1) == 0 ? aUvRect.y : aUvRect.w);
+  vColor = aColor;
+  vUv = uv + uVertexParam0.zw;"""
+    if not billboard:
+        color_source = "uEffectColor" if key.uniform_color else "aColor"
+        geometry = f"""vec4 p = uViewProjection * uWorld * vec4(aPosition, 1.0);
+  vec3 position = (uWorld * vec4(aPosition, 1.0)).xyz;
+  vColor = {color_source};
+  vUv = aTexCoord + uVertexParam0.zw;"""
+    light_source = ""
+    if key.parallel_lights:
+        corner_normal = (
+            "vec3 cornerNormal = aNormal * vec3("
+            "corner < 2 ? -1.0 : 1.0, "
+            "(corner & 1) == 0 ? 1.0 : -1.0, 1.0);"
+            if billboard
+            else ""
+        )
+        normal_source = "cornerNormal" if billboard else "aNormal"
+        light_source = f"""{corner_normal}
+  vec3 normal = mat3(uWorld) * {normal_source};
+  vec3 diffuse = vec3(0.0);
+  for (int i = 0; i < {key.parallel_lights}; i++) {{
+    float light = dot(normal, uParallelDirection[i]) * 0.5 + 0.5;
+    diffuse += light * light * uParallelDiffuse[i];
+  }}
+  vColor.rgb *= diffuse;"""
     vertex = f"""#version 300 es
 precision highp float;
-layout(location = 0) in vec3 aPosition;
-layout(location = 1) in vec4 aColor;
-layout(location = 2) in vec2 aTexCoord;
-{secondary_declaration}
+{layout_declarations}
+{billboard_declarations}
+{fog_vertex}
+{uniforms}
+{separate_uv}
+{lights_declaration}
 uniform mat4 uWorld;
 uniform mat4 uViewProjection;
-uniform vec4 uScreenParam;
+{point_size}
 uniform vec4 uVertexParam0;
 uniform vec4 uVertexParam1;
+uniform vec4 uScreenParam;
 out vec4 vColor;
 out vec2 vUv;
 out vec2 vUv1;
 out vec2 vUv2;
 out vec4 vScreen;
+{shadow_output_declaration}
 void main() {{
-  vec4 p = uViewProjection * uWorld * vec4(aPosition, 1.0);
-  vColor = aColor;
-  vUv = aTexCoord + uVertexParam0.zw;
+  {geometry}
+  {light_source}
   vUv1 = {secondary_source} + uVertexParam1.xy;
+  {shadow_output_value}
+  {fog_output_value}
   vUv2 = {secondary_source} + uVertexParam1.zw;
   gl_Position = vec4(p.xy, 2.0 * p.z - p.w, p.w);
-  vScreen = vec4(
-    p.xy * vec2(0.5, -0.5) + 0.5 * p.w
-      + 0.25 / uScreenParam.xy * p.w,
-    p.zw
-  );
+  {point_size_value}
+  vScreen = vec4(p.xy * vec2(0.5, -0.5) + 0.5 * p.w + 0.25 / uScreenParam.xy * p.w, p.zw);
 }}
 """
     blend0 = key.blend0 if key.textures > 1 and key.blend0 else 0
     blend1 = key.blend1 if key.textures > 2 and key.blend1 else 0
+    shadow_input = "in vec3 vWorldPosition;" if key.shadow else ""
+    fog_input = "in float vFogVisibility;\nuniform vec3 uFogColor;" if key.fog else ""
+    shadow_functions = _SHADOW_FUNCTIONS if key.shadow else ""
+    texture_sample = (
+        "texture(uTexture0, gl_PointCoord)"
+        if key.textures and key.points
+        else "texture(uTexture0, vUv)"
+        if key.textures
+        else "vec4(1.0)"
+    )
+    second_texture = (
+        f"color = multiTexBlend(texture(uTexture1, vUv1), color, {blend0});"
+        if blend0
+        else ""
+    )
+    third_texture = (
+        f"color = multiTexBlend(texture(uTexture2, vUv2), color, {blend1});"
+        if blend1
+        else ""
+    )
+    soft_edge_code = ""
+    if key.soft_edge:
+        soft_edge_code = """vec2 depthUv = vScreen.xy / vScreen.w;
+  if (uDepthFlipY != 0) depthUv.y = 1.0 - depthUv.y;
+  depthUv = depthUv * uDepthUvTransform.xy + uDepthUvTransform.zw;
+  color = effectSoftEdge(color, texture(uSceneDepth, depthUv).r, vScreen.w, uSystemParam, uFixedParam0);"""
+    shadow_code = (
+        "color.rgb *= mix(uShadowColor, vec3(1.0), effectShadow());"
+        if key.shadow
+        else ""
+    )
+    refraction_code = ""
+    if key.refraction:
+        refraction_code = """vec2 offset=(color.rg-0.5)*color.a*uFixedParam0.x*vScreen.w;
+  if(abs(offset.x)<0.05 || abs(offset.y)<0.05) discard;
+  vec2 colorUv=(vScreen.xy+offset/uScreenParam.xy)/vScreen.w;
+  colorUv.y=1.0-colorUv.y;
+  colorUv=colorUv*uDepthUvTransform.xy+uDepthUvTransform.zw;
+  color.rgb=texture(uSceneColor,colorUv).rgb;
+  color.a=1.0;"""
+    fog_code = (
+        "color.rgb = mix(uFogColor, color.rgb, vFogVisibility);" if key.fog else ""
+    )
     fragment = f"""#version 300 es
 precision highp float;
+precision highp sampler2DShadow;
 in vec4 vColor;
 in vec2 vUv;
 in vec2 vUv1;
@@ -479,36 +960,44 @@ uniform sampler2D uTexture0;
 uniform sampler2D uTexture1;
 uniform sampler2D uTexture2;
 uniform sampler2D uSceneDepth;
+uniform sampler2D uSceneColor;
+uniform vec4 uScreenParam;
 uniform vec4 uSystemParam;
 uniform vec4 uFixedParam0;
 uniform int uDepthFlipY;
 uniform vec4 uDepthUvTransform;
 uniform float uDepthBias;
+uniform int uAlphaTestEnabled;
+uniform int uAlphaFunc;
+uniform float uAlphaRef;
 out vec4 outColor;
+{shadow_input}
+{fog_input}
+{shadow_functions}
 {_MULTI_TEX_BLEND}
-vec4 effectSoftEdge(
-  vec4 color,
-  float targetDepth,
-  float fragmentDistance,
-  vec4 systemParam,
-  vec4 fixedParam0
-) {{
-  float distance = systemParam.w / (targetDepth + systemParam.z);
-  color.a *= clamp(
-    (distance - fragmentDistance) / fixedParam0.x,
-    0.0,
-    1.0
-  );
-  return color;
+{_SOFT_EDGE}
+bool alphaPass(float a) {{
+  if (uAlphaFunc == 1) return false;
+  if (uAlphaFunc == 2) return a < uAlphaRef;
+  if (uAlphaFunc == 3) return a == uAlphaRef;
+  if (uAlphaFunc == 4) return a <= uAlphaRef;
+  if (uAlphaFunc == 5) return a > uAlphaRef;
+  if (uAlphaFunc == 6) return a != uAlphaRef;
+  if (uAlphaFunc == 7) return a >= uAlphaRef;
+  return true;
 }}
 void main() {{
-  vec4 color = {"texture(uTexture0, vUv)" if key.textures else "vec4(1.0)"};
-  {f"color = multiTexBlend(texture(uTexture1, vUv1), color, {blend0});" if blend0 else ""}
-  {f"color = multiTexBlend(texture(uTexture2, vUv2), color, {blend1});" if blend1 else ""}
+  vec4 color = {texture_sample};
+  {second_texture}
+  {third_texture}
   color *= vColor;
+  {soft_edge_code}
   color.rgb *= uFixedParam0.z;
-  {"vec2 depthUv = vScreen.xy / vScreen.w; if (uDepthFlipY != 0) depthUv.y = 1.0 - depthUv.y; depthUv = depthUv * uDepthUvTransform.xy + uDepthUvTransform.zw; color = effectSoftEdge(color, texture(uSceneDepth, depthUv).r, vScreen.w, uSystemParam, uFixedParam0);" if key.soft_edge else ""}
+  {shadow_code}
+  {refraction_code}
+  {fog_code}
   if (any(greaterThan(color, vec4(999.9)))) color = vec4(0.0);
+  if (uAlphaTestEnabled != 0 && !alphaPass(color.a)) discard;
   outColor = color;
   gl_FragDepth = gl_FragCoord.z + uDepthBias;
 }}
@@ -682,11 +1171,33 @@ void particleWorld(out vec3 result, inout ParticleVertex v, mat4 world, vec3 eye
 """
 
 
-_PARTICLE_VERTEX = f"""#version 300 es
+def _particle_shaders(key: _EffectProgramKey) -> tuple[str, str]:
+    """上游 ``effectShaders`` 的 particle 分支，按 effect program key 编译。"""
+    if not key.particle:
+        raise ValueError("particle shader 必须使用 particle program key")
+    fog_vertex = ""
+    if key.fog:
+        fog_vertex = (
+            "uniform int uFogMode;\n"
+            "uniform vec4 uFogRange;\n"
+            "uniform vec4 uFogHeight;\n"
+            "out float vFogVisibility;\n" + _STAGE_FOG
+        )
+    shadow_output_declaration = "out vec3 vWorldPosition;" if key.shadow else ""
+    shadow_output_value = "vWorldPosition = position;" if key.shadow else ""
+    fog_output_value = ""
+    if key.fog:
+        fog_output_value = (
+            "vFogVisibility = stageFogVisibility("
+            "uFogMode, uFogRange, uFogHeight, "
+            "length(position - uEyePosition), position.y, 1.0);"
+        )
+    vertex = f"""#version 300 es
 precision highp float;
 layout(location = 0) in vec4 aTangent;
 layout(location = 1) in vec3 aBirthPosition;
 layout(location = 2) in vec4 aBirthRotation;
+{fog_vertex}
 uniform vec3 uEyePosition;
 uniform vec4 uCornerAlpha;
 uniform vec4 uParticles[{PARTICLE_REGISTER_COUNT}];
@@ -695,11 +1206,13 @@ uniform mat4 uWorld;
 uniform mat4 uViewProjection;
 uniform vec4 uVertexParam0;
 uniform vec4 uVertexParam1;
+uniform vec4 uScreenParam;
 out vec4 vColor;
 out vec2 vUv;
 out vec2 vUv1;
 out vec2 vUv2;
 out vec4 vScreen;
+{shadow_output_declaration}
 void main() {{
   ParticleVertex v = ParticleVertex(
     aBirthPosition,
@@ -722,28 +1235,89 @@ void main() {{
   vUv = v.uv + uVertexParam0.zw;
   vUv1 = v.uv + uVertexParam1.xy;
   vUv2 = v.uv + uVertexParam1.zw;
+  {shadow_output_value}
+  {fog_output_value}
   gl_Position = vec4(p.xy, 2.0 * p.z - p.w, p.w);
-  vScreen = vec4(p.xy * vec2(0.5, -0.5) + 0.5 * p.w, p.zw);
+  vScreen = vec4(p.xy * vec2(0.5, -0.5) + 0.5 * p.w + 0.25 / uScreenParam.xy * p.w, p.zw);
 }}
 """
-
-_PARTICLE_FRAGMENT = """#version 300 es
+    shadow_input = "in vec3 vWorldPosition;" if key.shadow else ""
+    fog_input = "in float vFogVisibility;\nuniform vec3 uFogColor;" if key.fog else ""
+    shadow_functions = _SHADOW_FUNCTIONS if key.shadow else ""
+    soft_edge_code = ""
+    if key.soft_edge:
+        soft_edge_code = """vec2 depthUv = vScreen.xy / vScreen.w;
+  if (uDepthFlipY != 0) depthUv.y = 1.0 - depthUv.y;
+  depthUv = depthUv * uDepthUvTransform.xy + uDepthUvTransform.zw;
+  color = effectSoftEdge(color, texture(uSceneDepth, depthUv).r, vScreen.w, uSystemParam, uFixedParam0);"""
+    shadow_code = (
+        "color.rgb *= mix(uShadowColor, vec3(1.0), effectShadow());"
+        if key.shadow
+        else ""
+    )
+    refraction_code = ""
+    if key.refraction:
+        refraction_code = """vec2 offset=(color.rg-0.5)*color.a*uFixedParam0.x*vScreen.w;
+  if(abs(offset.x)<0.05 || abs(offset.y)<0.05) discard;
+  vec2 colorUv=(vScreen.xy+offset/uScreenParam.xy)/vScreen.w;
+  colorUv.y=1.0-colorUv.y;
+  colorUv=colorUv*uDepthUvTransform.xy+uDepthUvTransform.zw;
+  color.rgb=texture(uSceneColor,colorUv).rgb;
+  color.a=1.0;"""
+    fog_code = (
+        "color.rgb = mix(uFogColor, color.rgb, vFogVisibility);" if key.fog else ""
+    )
+    fragment = f"""#version 300 es
 precision highp float;
+precision highp sampler2DShadow;
 in vec4 vColor;
 in vec2 vUv;
+in vec2 vUv1;
+in vec2 vUv2;
+in vec4 vScreen;
 uniform sampler2D uTexture0;
+uniform sampler2D uTexture1;
+uniform sampler2D uTexture2;
+uniform sampler2D uSceneDepth;
+uniform sampler2D uSceneColor;
+uniform vec4 uScreenParam;
+uniform vec4 uSystemParam;
 uniform vec4 uFixedParam0;
+uniform int uDepthFlipY;
+uniform vec4 uDepthUvTransform;
 uniform float uDepthBias;
+uniform int uAlphaTestEnabled;
+uniform int uAlphaFunc;
+uniform float uAlphaRef;
 out vec4 outColor;
-void main() {
-  vec4 color = texture(uTexture0, vUv);
-  color *= vColor;
+{shadow_input}
+{fog_input}
+{shadow_functions}
+{_SOFT_EDGE}
+bool alphaPass(float a) {{
+  if (uAlphaFunc == 1) return false;
+  if (uAlphaFunc == 2) return a < uAlphaRef;
+  if (uAlphaFunc == 3) return a == uAlphaRef;
+  if (uAlphaFunc == 4) return a <= uAlphaRef;
+  if (uAlphaFunc == 5) return a > uAlphaRef;
+  if (uAlphaFunc == 6) return a != uAlphaRef;
+  if (uAlphaFunc == 7) return a >= uAlphaRef;
+  return true;
+}}
+void main() {{
+  vec4 color = texture(uTexture0, vUv) * vColor;
+  {soft_edge_code}
   color.rgb *= uFixedParam0.z;
+  {shadow_code}
+  {refraction_code}
+  {fog_code}
   if (any(greaterThan(color, vec4(999.9)))) color = vec4(0.0);
+  if (uAlphaTestEnabled != 0 && !alphaPass(color.a)) discard;
   outColor = color;
   gl_FragDepth = gl_FragCoord.z + uDepthBias;
-}
+}}
 """
+    return vertex, fragment
 
 
 def _normalise_png_levels(levels: PngLevel) -> tuple[bytes, ...]:
@@ -915,7 +1489,11 @@ def _order_effect_entries(entries: Sequence[EffectGlDraw]) -> list[EffectGlDraw]
     result: list[EffectGlDraw] = []
     for pass_index in sorted({entry.pass_index for entry in entries}):
         group = [entry for entry in entries if entry.pass_index == pass_index]
-        mode = _PASS_SORT_MODES[pass_index]
+        mode = _PASS_SORT_MODES.get(pass_index)
+        if mode is None:
+            # createEffectRenderer 本身不限制 pass；无场景 pass 表时保持输入顺序。
+            result.extend(group)
+            continue
         if mode == 3:
             group.sort(key=lambda entry: entry.depth)
         elif mode == 5:
@@ -924,6 +1502,126 @@ def _order_effect_entries(entries: Sequence[EffectGlDraw]) -> list[EffectGlDraw]
             group.sort(key=lambda entry: (entry.key, -entry.depth))
         result.extend(group)
     return result
+
+
+def _effect_sampler_state(sampler: Any) -> tuple[int, int, str, str, float]:
+    """复刻 ``publish.ts::samplerState`` 与 ``gpu/samplers.ts`` 的 filter 映射。
+
+    返回 ``(wrapU, wrapV, gl_min_filter, gl_mag_filter, anisotropy)``；上游
+    publish 对 raw filter 0/1/2 的映射不能简化成“仅支持无 mip”。
+    """
+
+    def address(value: int) -> int:
+        if value in {0, 1, 2}:
+            return value + 1
+        if value == 3:
+            raise UnsupportedEffectProgram(
+                "effect sampler address mode 3 映射为无效的 4"
+            )
+        return 3
+
+    def filter_index(value: int) -> int:
+        return 1 if value == 1 else 2 if value == 2 else 0
+
+    address_u = address(int(sampler.wrap_u))
+    address_v = address(int(sampler.wrap_v))
+    min_index = filter_index(int(sampler.min_filter))
+    mag_index = filter_index(int(sampler.mag_filter))
+    if mag_index == 2:
+        raise UnsupportedEffectProgram(
+            "effect magnification filter 2 重复前一过滤状态，上游拒绝"
+        )
+    mip_index = filter_index(int(sampler.mip_filter))
+    # publish.ts FILTER = [1, 2, 3, 0]；mip==2 被显式折算成 index 1。
+    min_state = (1, 2, 3)[min_index]
+    mip_state = 2 if mip_index in {1, 2} else 1
+    linear = min_state in {2, 3}
+    if mip_state == 1:
+        gl_min = "LINEAR_MIPMAP_NEAREST" if linear else "NEAREST_MIPMAP_NEAREST"
+    else:
+        gl_min = "LINEAR_MIPMAP_LINEAR" if linear else "NEAREST_MIPMAP_LINEAR"
+    gl_mag = "LINEAR" if mag_index == 1 else "NEAREST"
+    anisotropy = float(sampler.aniso_number) if min_state == 3 else 1.0
+    if min_state == 3 and (
+        not isinstance(sampler.aniso_number, int) or anisotropy < 1.0
+    ):
+        raise UnsupportedEffectProgram("effect sampler anisotropy 必须为正整数")
+    return address_u, address_v, gl_min, gl_mag, anisotropy
+
+
+def _primitive_context(
+    packet: PrimitivePacket | BillboardPacket,
+) -> tuple[bytes, tuple[float, ...], tuple[float, ...]]:
+    """返回材质 context、uVertexParam0 与 uVertexParam1。"""
+    context = (
+        packet.interpolated_material_context
+        if isinstance(packet, PrimitivePacket)
+        else None
+    )
+    if context is None:
+        context = packet.draw.material.context
+    if len(context) != 112:
+        raise UnsupportedEffectProgram("effect primitive 材质 context 必须为 112 字节")
+    if len(packet.texture_offsets) != 6:
+        raise UnsupportedEffectProgram("effect texture offsets 必须有 6 项")
+    context_floats = struct.unpack("<28f", context)
+    vertex_param0 = (
+        context_floats[7],
+        context_floats[8],
+        packet.texture_offsets[0],
+        packet.texture_offsets[1],
+    )
+    vertex_param1 = tuple(float(value) for value in packet.texture_offsets[2:])
+    return context, vertex_param0, vertex_param1
+
+
+def _primitive_program_key(
+    packet: PrimitivePacket | BillboardPacket,
+    frame: EffectGlFrame,
+    *,
+    uniform_color: bool,
+    parallel_lights: int,
+) -> _EffectProgramKey:
+    context, _vp0, _vp1 = _primitive_context(packet)
+    material = packet.draw.material
+    feature96 = int.from_bytes(context[96:100], "little")
+    return _EffectProgramKey(
+        textures=len(packet.bindings),
+        blend0=(material.material_key[0] >> 26) & 15,
+        blend1=material.material_key[1] & 7,
+        separate_uv=(isinstance(packet, PrimitivePacket) and packet.draw.layout == 5),
+        particle=False,
+        billboard=isinstance(packet, BillboardPacket),
+        points=isinstance(packet, PrimitivePacket) and packet.topology == "points",
+        soft_edge=material.environment_index == 1,
+        refraction=material.environment_index in {2, 3},
+        uniform_color=uniform_color,
+        parallel_lights=parallel_lights,
+        shadow=packet.shadow and (feature96 & 8) != 0,
+        fog=frame.fog is not None and (feature96 & 0x4000) == 0,
+    )
+
+
+def _particle_program_key(
+    packet: ParticlePacket,
+    frame: EffectGlFrame,
+) -> _EffectProgramKey:
+    fog = (
+        packet.material_fog
+        if packet.material_fog is not None
+        else (packet.draw.feature_word144 & 0x4000) == 0
+    )
+    return _EffectProgramKey(
+        textures=1,
+        blend0=0,
+        blend1=0,
+        separate_uv=False,
+        particle=True,
+        soft_edge=packet.soft_edge_distance is not None,
+        refraction=packet.refraction_mode is not None,
+        shadow=packet.shadow,
+        fog=frame.fog is not None and fog,
+    )
 
 
 class EffectGlRenderer:
@@ -952,10 +1650,13 @@ class EffectGlRenderer:
         self._programs: dict[Any, Any] = {}
         self._textures: dict[TextureKey, Any] = {}
         self._texture_level_counts: dict[TextureKey, int] = {}
-        self._samplers: dict[tuple[int, int, int, int, int], Any] = {}
+        self._samplers: dict[tuple[Any, ...], Any] = {}
         self._rings = particle_tangent_rings(maximum_particles)
         self._scene_depth: Any | None = None
+        self._scene_color: Any | None = None
+        self._shadow_sampler: Any | None = None
         self._requires_depth_snapshot = False
+        self._requires_color_snapshot = False
         self._stamp = 0
         for (resource_id, resource_index), levels in (texture_pngs or {}).items():
             self.texture_png(resource_id, resource_index, levels)
@@ -981,6 +1682,9 @@ class EffectGlRenderer:
         self._textures.clear()
         self._texture_level_counts.clear()
         self._samplers.clear()
+        self._scene_depth = None
+        self._scene_color = None
+        self._shadow_sampler = None
 
     def texture_png(
         self,
@@ -1045,68 +1749,55 @@ class EffectGlRenderer:
         """设置 pass 16 前捕获的场景深度纹理。"""
         self._scene_depth = texture
 
+    def set_scene_color(self, texture: Any | None) -> None:
+        """设置 pass 16 前捕获的场景颜色纹理，供 refraction 采样。"""
+        self._scene_color = texture
+
     @property
     def requires_depth_snapshot(self) -> bool:
         """上一帧 prepare 是否包含 soft-edge primitive。"""
         return self._requires_depth_snapshot
 
+    @property
+    def requires_color_snapshot(self) -> bool:
+        """上一帧 prepare 是否包含 refractive effect。"""
+        return self._requires_color_snapshot
+
     def _sampler(self, binding: Any, level_count: int) -> Any:
         sampler = binding.sampler
-        if sampler.mip_filter != 0 or sampler.aniso_number != 1:
-            raise UnsupportedEffectProgram("effect texture mip/anisotropy 尚未实现")
-
-        def address_mode(value: int) -> int:
-            if value == 0:
-                return 1
-            if value == 1:
-                return 2
-            if value == 2:
-                return 3
-            if value == 3:
-                raise UnsupportedEffectProgram(
-                    "effect sampler address mode 3 映射为无效的 4"
-                )
-            if value > 3:
-                # publish.ts 将越界 wrap 钳到索引 2，即 clamp-to-edge。
-                return 3
-            raise UnsupportedEffectProgram(f"effect sampler address mode {value} 无效")
-
-        if sampler.min_filter not in {0, 1} or sampler.mag_filter not in {0, 1}:
-            raise UnsupportedEffectProgram(
-                "effect sampler filter 2 会映射到上游拒绝的 filter"
-            )
-        address_u = address_mode(sampler.wrap_u)
-        address_v = address_mode(sampler.wrap_v)
+        address_u, address_v, min_name, mag_name, anisotropy = _effect_sampler_state(
+            sampler
+        )
         key = (
             address_u,
             address_v,
-            sampler.min_filter,
-            sampler.mag_filter,
+            min_name,
+            mag_name,
+            anisotropy,
             level_count,
         )
         known = self._samplers.get(key)
         if known is not None:
             return known
-        # publish.ts 先经 FILTER 表映射，samplerParameters 随后把默认 mipFilter=0
-        # 映射成 mipFilter=1；因此 raw minFilter 0/1 分别是
-        # NEAREST_MIPMAP_NEAREST / LINEAR_MIPMAP_NEAREST。
         min_filters = {
-            0: self.ctx.NEAREST_MIPMAP_NEAREST,
-            1: self.ctx.LINEAR_MIPMAP_NEAREST,
+            "NEAREST_MIPMAP_NEAREST": self.ctx.NEAREST_MIPMAP_NEAREST,
+            "NEAREST_MIPMAP_LINEAR": self.ctx.NEAREST_MIPMAP_LINEAR,
+            "LINEAR_MIPMAP_NEAREST": self.ctx.LINEAR_MIPMAP_NEAREST,
+            "LINEAR_MIPMAP_LINEAR": self.ctx.LINEAR_MIPMAP_LINEAR,
         }
         mag_filters = {
-            0: self.ctx.NEAREST,
-            1: self.ctx.LINEAR,
+            "NEAREST": self.ctx.NEAREST,
+            "LINEAR": self.ctx.LINEAR,
         }
         created = self.ctx.sampler(
             repeat_x=address_u == 1,
             repeat_y=address_v == 1,
-            filter=(min_filters[key[2]], mag_filters[key[3]]),
-            anisotropy=1.0,
+            filter=(min_filters[min_name], mag_filters[mag_name]),
+            anisotropy=anisotropy,
             min_lod=0.0,
             # 上游 texStorage2D 的最后一层是 levels.length-1；夹住 LOD 可避免
             # build_mipmaps 生成但 manifest 未提供的尾层参与采样。
-            max_lod=float(key[4] - 1),
+            max_lod=float(level_count - 1),
         )
         try:
             apply_sampler_address_modes(
@@ -1129,37 +1820,41 @@ class EffectGlRenderer:
                 f"effect texture {resource_id}:{resource_index} 尚未上传"
             ) from exc
 
-    def _primitive_program(self, key: _PrimitiveProgramKey) -> Any:
+    def _effect_program(self, key: _EffectProgramKey) -> Any:
         known = self._programs.get(key)
         if known is not None:
             return known
-        vertex, fragment = _primitive_shaders(key)
+        vertex, fragment = (
+            _particle_shaders(key) if key.particle else _primitive_shaders(key)
+        )
         program = self.ctx.program(vertex_shader=vertex, fragment_shader=fragment)
         self._owned.append(program)
         self._set_uniform(program, "uTexture0", 0)
         self._set_uniform(program, "uTexture1", 1)
         self._set_uniform(program, "uTexture2", 2)
         self._set_uniform(program, "uSceneDepth", 3)
+        self._set_uniform(program, "uSceneColor", 4)
+        for index, unit in enumerate((11, 12, 14)):
+            self._set_uniform(program, f"uShadowImage{index}", unit)
+        self._set_uniform(program, "shadowMomentImage", 15)
+        if key.particle:
+            self._write_uniform(program, "uCornerAlpha", _CORNER_ALPHA)
         self._programs[key] = program
         return program
 
-    def _particle_program(self) -> Any:
-        known = self._programs.get("particle")
-        if known is not None:
-            return known
-        program = self.ctx.program(
-            vertex_shader=_PARTICLE_VERTEX,
-            fragment_shader=_PARTICLE_FRAGMENT,
-        )
-        self._owned.append(program)
-        self._set_uniform(program, "uTexture0", 0)
-        self._write_uniform(program, "uCornerAlpha", _CORNER_ALPHA)
-        self._programs["particle"] = program
-        return program
+    def _primitive_program(self, key: _PrimitiveProgramKey) -> Any:
+        return self._effect_program(key)
+
+    @staticmethod
+    def _uniform(program: Any, name: str) -> Any | None:
+        uniform = program.get(name, None)
+        if uniform is None and name.endswith("[0]"):
+            uniform = program.get(name[:-3], None)
+        return uniform
 
     @staticmethod
     def _set_uniform(program: Any, name: str, value: object) -> None:
-        uniform = program.get(name, None)
+        uniform = EffectGlRenderer._uniform(program, name)
         if uniform is None:
             return
         if isinstance(value, np.ndarray):
@@ -1169,7 +1864,7 @@ class EffectGlRenderer:
 
     @staticmethod
     def _write_uniform(program: Any, name: str, value: Any) -> None:
-        uniform = program.get(name, None)
+        uniform = EffectGlRenderer._uniform(program, name)
         if uniform is None:
             # GLSL 编译器会删除未参与该 variant 的 uniform；上游同样允许 location
             # 为空。矩阵和主数据 uniform 在下方绘制时另行依赖实际 shader 路径。
@@ -1182,35 +1877,320 @@ class EffectGlRenderer:
             raise ValueError("effect matrix 必须包含 16 项")
         return np.asarray(row_major, dtype="f4").reshape(4, 4).T
 
+    def _get_shadow_sampler(self) -> Any:
+        if self._shadow_sampler is None:
+            sampler = self.ctx.sampler(compare_func="<=")
+            self._owned.append(sampler)
+            self._shadow_sampler = sampler
+        return self._shadow_sampler
+
+    def _write_frame_uniforms(
+        self,
+        program: Any,
+        frame: EffectGlFrame,
+        key: _EffectProgramKey,
+        *,
+        vertex_param0: Sequence[float],
+        vertex_param1: Sequence[float],
+        fixed_param0: Sequence[float],
+        alpha_reference: float,
+        effect_color: Sequence[float] | None = None,
+        point_size: float | None = None,
+        parallel_direction: np.ndarray | None = None,
+        parallel_diffuse: np.ndarray | None = None,
+    ) -> None:
+        """写入单条 draw 的 frame/material uniforms，不缓存跨 packet 的可变状态。"""
+        self._write_uniform(
+            program,
+            "uViewProjection",
+            self._matrix(frame.row_major_view_projection),
+        )
+        self._write_uniform(
+            program,
+            "uScreenParam",
+            np.asarray(
+                (frame.viewport[0] * 0.5, frame.viewport[1] * 0.5, 0.0, 0.0),
+                dtype="f4",
+            ),
+        )
+        if key.particle or key.fog:
+            self._write_uniform(
+                program,
+                "uEyePosition",
+                np.asarray(frame.eye_position, dtype="f4"),
+            )
+        if key.fog:
+            fog = frame.fog
+            if fog is None:
+                raise ValueError("fog program 缺少 frame.fog")
+            self._set_uniform(program, "uFogMode", fog.mode)
+            self._write_uniform(program, "uFogRange", np.asarray(fog.range, dtype="f4"))
+            self._write_uniform(
+                program, "uFogHeight", np.asarray(fog.height, dtype="f4")
+            )
+            self._write_uniform(program, "uFogColor", np.asarray(fog.color, dtype="f4"))
+        if key.soft_edge or key.refraction:
+            projection = frame.row_major_projection
+            self._write_uniform(
+                program,
+                "uSystemParam",
+                np.asarray(
+                    (0.0, 0.0, projection[10], projection[11]),
+                    dtype="f4",
+                ),
+            )
+            self._set_uniform(program, "uDepthFlipY", 1)
+            self._write_uniform(
+                program,
+                "uDepthUvTransform",
+                np.asarray(frame.depth_uv_transform, dtype="f4"),
+            )
+        if key.shadow:
+            shadow = frame.shadow
+            if shadow is None:
+                raise ValueError("shadow-receiving effect needs its frame shadow maps")
+            count = len(shadow.matrices)
+            for index in range(3):
+                self._write_uniform(
+                    program,
+                    f"uShadowMatrix{index}",
+                    self._matrix(shadow.matrices[min(index, count - 1)]),
+                )
+            self._write_uniform(
+                program,
+                "uShadowColor",
+                np.asarray(shadow.color, dtype="f4"),
+            )
+            self._set_uniform(program, "uShadowCascadeCount", count)
+            self._set_uniform(program, "uShadowEdgeHide", bool(shadow.edge_hide))
+            self._set_uniform(
+                program,
+                "uShadowSoftness",
+                int(shadow.softness),
+            )
+            self._set_uniform(program, "shadowMomentMode", shadow.moments is not None)
+        self._write_uniform(
+            program,
+            "uVertexParam0",
+            np.asarray(vertex_param0, dtype="f4"),
+        )
+        self._write_uniform(
+            program,
+            "uVertexParam1",
+            np.asarray(vertex_param1, dtype="f4"),
+        )
+        self._write_uniform(
+            program,
+            "uFixedParam0",
+            np.asarray(fixed_param0, dtype="f4"),
+        )
+        self._set_uniform(program, "uDepthBias", 0.0)
+        self._set_uniform(program, "uAlphaTestEnabled", False)
+        self._set_uniform(program, "uAlphaFunc", 8)
+        self._set_uniform(program, "uAlphaRef", float(alpha_reference))
+        if effect_color is not None:
+            self._write_uniform(
+                program,
+                "uEffectColor",
+                np.asarray(effect_color, dtype="f4"),
+            )
+        if point_size is not None:
+            self._set_uniform(program, "uPointSize", float(point_size))
+        if key.parallel_lights:
+            if parallel_direction is None or parallel_diffuse is None:
+                raise ValueError("parallel-light program 缺少 light 数据")
+            self._write_uniform(
+                program,
+                "uParallelDirection[0]",
+                np.ascontiguousarray(
+                    parallel_direction[: key.parallel_lights],
+                    dtype="f4",
+                ),
+            )
+            self._write_uniform(
+                program,
+                "uParallelDiffuse[0]",
+                np.ascontiguousarray(
+                    parallel_diffuse[: key.parallel_lights],
+                    dtype="f4",
+                ),
+            )
+
+    def _bind_scene_and_shadow(
+        self,
+        key: _EffectProgramKey,
+        frame: EffectGlFrame,
+        context: EffectDrawContext | None,
+    ) -> None:
+        if key.soft_edge:
+            scene_depth = (
+                context.depth
+                if context is not None and context.depth is not None
+                else self._scene_depth
+            )
+            if scene_depth is None:
+                raise UnsupportedEffectProgram(
+                    "soft-edge effect 缺少 pass 16 场景深度快照"
+                )
+            self._bind_scene_snapshot(scene_depth, 3)
+        if key.refraction:
+            scene_color = (
+                context.color
+                if context is not None and context.color is not None
+                else self._scene_color
+            )
+            if scene_color is None:
+                raise UnsupportedEffectProgram(
+                    "refractive effect 缺少 pass 16 场景颜色快照"
+                )
+            self._bind_scene_snapshot(scene_color, 4)
+        if key.shadow:
+            shadow = frame.shadow
+            if shadow is None:
+                raise UnsupportedEffectProgram(
+                    "shadow-receiving effect 缺少 frame shadow"
+                )
+            compare = self._get_shadow_sampler()
+            for index, unit in enumerate((11, 12, 14)):
+                texture = shadow.textures[min(index, len(shadow.textures) - 1)]
+                texture.use(unit)
+                compare.use(unit)
+            if shadow.moments is not None:
+                shadow.moments.use(15)
+
+    @staticmethod
+    def _bind_scene_snapshot(binding: Any, unit: int) -> None:
+        if isinstance(binding, EffectSnapshot):
+            texture = binding.texture
+            sampler = binding.sampler
+        elif hasattr(binding, "texture"):
+            texture = binding.texture
+            sampler = getattr(binding, "sampler", None)
+        else:
+            texture = binding
+            sampler = None
+        texture.use(unit)
+        if sampler is not None:
+            sampler.use(unit)
+
+    def _clear_aux_samplers(self, key: _EffectProgramKey, texture_count: int) -> None:
+        self.ctx.clear_samplers(0, max(1, texture_count))
+        if key.soft_edge:
+            self.ctx.clear_samplers(3, 1)
+        if key.refraction:
+            self.ctx.clear_samplers(4, 1)
+        if key.shadow:
+            for unit in (11, 12, 14, 15):
+                self.ctx.clear_samplers(unit, 1)
+
+    def _validate_bindings(
+        self,
+        packet: EffectPacket,
+        bindings: Sequence[Any],
+    ) -> None:
+        count = len(bindings)
+        if count > MAX_EFFECT_TEXTURES or (
+            isinstance(packet, ParticlePacket) and count != 1
+        ):
+            raise ValueError("An effect draw has an unsupported texture count")
+        for binding in bindings:
+            if not hasattr(binding, "resource_index") or not hasattr(
+                binding, "sampler"
+            ):
+                raise TypeError("effect binding 缺少 resource_index/sampler")
+            _effect_sampler_state(binding.sampler)
+            if (
+                self.ctx is not None
+                and (packet.resource_id, binding.resource_index) not in self._textures
+            ):
+                raise RuntimeError(
+                    f"effect texture {packet.resource_id}:{binding.resource_index} 尚未上传"
+                )
+
     def _validate_frame(self, frame: EffectGlFrame) -> None:
         width, height = frame.viewport
         if width <= 0 or height <= 0:
             raise ValueError("effect viewport 必须为正")
         if len(frame.row_major_view_projection) != 16:
             raise ValueError("effect view-projection 必须包含 16 项")
+        if len(frame.row_major_projection) != 16:
+            raise ValueError("effect projection 必须包含 16 项")
         if len(frame.eye_position) != 3:
             raise ValueError("effect eye position 必须包含 3 项")
+        if len(frame.up_vector) != 3:
+            raise ValueError("effect up 必须包含 3 项")
+        if len(frame.depth_uv_transform) != 4:
+            raise ValueError("effect depth UV transform 必须包含 4 项")
         if not all(
             math.isfinite(float(value)) for value in frame.row_major_view_projection
         ):
             raise ValueError("effect view-projection 必须有限")
+        if not all(math.isfinite(float(value)) for value in frame.row_major_projection):
+            raise ValueError("effect projection 必须有限")
         if not all(math.isfinite(float(value)) for value in frame.eye_position):
             raise ValueError("effect eye position 必须有限")
+        if not all(math.isfinite(float(value)) for value in frame.up_vector):
+            raise ValueError("effect up 必须有限")
+        if not all(math.isfinite(float(value)) for value in frame.depth_uv_transform):
+            raise ValueError("effect depth UV transform 必须有限")
+        if type(frame.scene_mask) is not int or frame.scene_mask < 0:
+            raise ValueError("effect sceneMask 必须是非负整数")
+        if frame.fog is not None:
+            fog = frame.fog
+            if len(fog.range) != 4 or len(fog.height) != 4 or len(fog.color) != 3:
+                raise ValueError("effect fog 参数长度不合法")
+            if not all(
+                math.isfinite(float(value))
+                for value in (*fog.range, *fog.height, *fog.color)
+            ):
+                raise ValueError("effect fog 参数必须有限")
+        if frame.shadow is not None:
+            shadow = frame.shadow
+            if not 1 <= len(shadow.matrices) <= 3:
+                raise ValueError("effect shadow 需要 1..3 个 cascade")
+            if len(shadow.textures) != len(shadow.matrices):
+                raise ValueError("effect shadow maps 与 matrices 数量不一致")
+            if len(shadow.color) != 3:
+                raise ValueError("effect shadow color 必须包含 3 项")
+            if any(len(matrix) != 16 for matrix in shadow.matrices):
+                raise ValueError("effect shadow matrix 必须包含 16 项")
+            if not all(
+                math.isfinite(float(value))
+                for matrix in shadow.matrices
+                for value in matrix
+            ):
+                raise ValueError("effect shadow matrix 必须有限")
+            if not all(math.isfinite(float(value)) for value in shadow.color):
+                raise ValueError("effect shadow color 必须有限")
 
     @staticmethod
-    def _material_state(packet: PrimitivePacket | ParticlePacket) -> tuple[bool, int]:
-        if isinstance(packet, PrimitivePacket):
-            material = packet.draw.material
-            if material.environment_index not in {0, 1}:
+    def _material_state(
+        packet: EffectPacket,
+    ) -> tuple[bool, int]:
+        if isinstance(packet.state, EffectMaterialState):
+            return packet.state.additive, packet.state.alpha_reference
+        if packet.state is not None:
+            raise TypeError("effect packet.state 必须是 EffectMaterialState")
+        if isinstance(packet, (PrimitivePacket, BillboardPacket)):
+            context = (
+                packet.interpolated_material_context
+                if isinstance(packet, PrimitivePacket)
+                else None
+            )
+            if context is None:
+                context = packet.draw.material.context
+            if len(context) != 112:
                 raise UnsupportedEffectProgram(
-                    "effect refraction 需要场景颜色快照，尚未实现"
+                    "effect primitive 材质 context 必须为 112 字节"
                 )
-            key = (material.source_flags, material.feature_word96)
+            source_flags = int.from_bytes(context[0:4], "little")
+            feature96 = int.from_bytes(context[96:100], "little")
+            key = (source_flags, feature96)
             state = _PRIMITIVE_STATES.get(key)
             if state is None:
                 raise UnsupportedEffectProgram(
                     "effect primitive material "
-                    f"{material.source_flags:08x}/{material.feature_word96:08x} "
+                    f"{source_flags:08x}/{feature96:08x} "
                     "不在上游支持集"
                 )
             return state
@@ -1221,24 +2201,125 @@ class EffectGlRenderer:
             )
         return state
 
-    def _apply_state(self, additive: bool) -> None:
+    def _apply_state(
+        self,
+        additive: bool,
+        alpha_reference: int,
+        program: Any,
+        explicit: EffectMaterialState | None = None,
+        *,
+        mirror: bool = False,
+    ) -> None:
         ctx = self.ctx
-        ctx.enable(ctx.BLEND | ctx.DEPTH_TEST)
-        ctx.disable(ctx.CULL_FACE)
-        if self._framebuffer is not None:
-            self._framebuffer.depth_mask = False
-        ctx.depth_func = "<="
-        ctx.color_mask = (True, True, True, True)
-        if additive:
-            ctx.blend_func = (ctx.SRC_ALPHA, ctx.ONE, ctx.ONE, ctx.ONE)
+        state = explicit or EffectMaterialState(
+            additive=additive,
+            alpha_reference=alpha_reference,
+        )
+        if state.depth_test:
+            ctx.enable(ctx.DEPTH_TEST)
         else:
-            ctx.blend_func = (
-                ctx.SRC_ALPHA,
-                ctx.ONE_MINUS_SRC_ALPHA,
-                ctx.ONE,
-                ctx.ONE,
-            )
-        ctx.blend_equation = (ctx.FUNC_ADD, ctx.FUNC_ADD)
+            ctx.disable(ctx.DEPTH_TEST)
+        if state.blend:
+            ctx.enable(ctx.BLEND)
+        else:
+            ctx.disable(ctx.BLEND)
+        cull = 3 if mirror and state.cull != 1 else state.cull
+        if cull == 1:
+            ctx.disable(ctx.CULL_FACE)
+        else:
+            ctx.enable(ctx.CULL_FACE)
+            ctx.front_face = "ccw"
+            ctx.cull_face = "back" if cull == 2 else "front"
+        if self._framebuffer is not None:
+            self._framebuffer.depth_mask = state.depth_write
+            mask = state.color_mask
+        else:
+            mask = state.color_mask
+        self._set_color_mask(mask)
+        comparison = (
+            "never",
+            "<",
+            "==",
+            "<=",
+            ">",
+            "!=",
+            ">=",
+            "always",
+        )[state.depth_func - 1]
+        if _GL_DEPTH_FUNC is not None:
+            _GL_DEPTH_FUNC(0x0200 + state.depth_func - 1)
+        else:
+            ctx.depth_func = comparison
+        factors = [
+            ctx.ZERO,
+            ctx.ONE,
+            ctx.SRC_COLOR,
+            ctx.ONE_MINUS_SRC_COLOR,
+            ctx.SRC_ALPHA,
+            ctx.ONE_MINUS_SRC_ALPHA,
+            ctx.DST_ALPHA,
+            ctx.ONE_MINUS_DST_ALPHA,
+            ctx.DST_COLOR,
+            ctx.ONE_MINUS_DST_COLOR,
+            getattr(ctx, "SRC_ALPHA_SATURATE", 0x0308),
+        ]
+        equations = [
+            ctx.FUNC_ADD,
+            ctx.FUNC_SUBTRACT,
+            ctx.FUNC_REVERSE_SUBTRACT,
+            ctx.MIN,
+            ctx.MAX,
+        ]
+        destination_rgb = state.destination_blend
+        source_alpha = (
+            state.source_rgb
+            if not state.separate_alpha or state.source_alpha is None
+            else state.source_alpha
+        )
+        destination_alpha = (
+            destination_rgb
+            if not state.separate_alpha or state.destination_alpha is None
+            else state.destination_alpha
+        )
+        ctx.blend_func = (
+            factors[state.source_rgb - 1],
+            factors[destination_rgb - 1],
+            factors[source_alpha - 1],
+            factors[destination_alpha - 1],
+        )
+        equation_alpha = (
+            state.blend_equation_rgb
+            if state.blend_equation_alpha is None
+            else state.blend_equation_alpha
+        )
+        ctx.blend_equation = (
+            equations[state.blend_equation_rgb - 1],
+            equations[equation_alpha - 1],
+        )
+        depth_bias = struct.unpack("<f", struct.pack("<I", state.depth_bias_bits))[0]
+        if not math.isfinite(depth_bias):
+            raise ValueError("effect depth bias 必须是有限 binary32")
+        self._set_uniform(program, "uDepthBias", depth_bias)
+        self._set_uniform(program, "uAlphaTestEnabled", int(state.alpha_test))
+        self._set_uniform(program, "uAlphaFunc", state.alpha_func)
+        self._set_uniform(
+            program,
+            "uAlphaRef",
+            state.alpha_reference / 255.0,
+        )
+
+    def _set_color_mask(self, mask: int) -> None:
+        values = (
+            (mask & 1) != 0,
+            (mask & 2) != 0,
+            (mask & 4) != 0,
+            (mask & 8) != 0,
+        )
+        if _GL_COLOR_MASK is not None:
+            _GL_COLOR_MASK(*values)
+        if self._framebuffer is not None:
+            # 保留 ModernGL 状态对象一致；真实提交由上面的 glColorMask 完成。
+            self._framebuffer.color_mask = values
 
     def _bind_textures(
         self,
@@ -1257,51 +2338,69 @@ class EffectGlRenderer:
             count += 1
         return count
 
-    def _draw_primitive(self, packet: PrimitivePacket) -> None:
+    def _draw_primitive(
+        self,
+        packet: PrimitivePacket,
+        frame: EffectGlFrame,
+        context: EffectDrawContext | None = None,
+    ) -> None:
         draw = packet.draw
-        _material = draw.material
         additive, alpha_reference = self._material_state(packet)
-        if len(packet.texture_offsets) != 6:
-            raise UnsupportedEffectProgram("effect texture offsets 必须有 6 项")
-        blend0 = (draw.material.material_key[0] >> 26) & 15
-        blend1 = draw.material.material_key[1] & 7
-        key = _PrimitiveProgramKey(
-            textures=len(packet.bindings),
-            blend0=blend0,
-            blend1=blend1,
-            separate_uv=draw.layout == 5,
-            soft_edge=draw.material.environment_index == 1,
+        if packet.topology not in {None, "lines", "points"}:
+            raise ValueError(f"未知 effect primitive topology {packet.topology!r}")
+        if packet.topology == "points" and not (
+            packet.point_size is not None
+            and math.isfinite(packet.point_size)
+            and packet.point_size > 0
+        ):
+            raise ValueError("Effect points need a positive finite pixel diameter")
+        positions, colors, uvs, secondary, normals = _primitive_attributes(packet)
+        if draw.layout == 10 and (normals is None or packet.normal_lights is None):
+            raise ValueError(
+                "Effect normal primitive streams disagree on their vertex count"
+            )
+        directions, diffuse, light_count = _parallel_lights(
+            packet.normal_lights if draw.layout == 10 else (),
+            owner="Effect primitive",
         )
-        program = self._primitive_program(key)
-        scene_depth = self._scene_depth if key.soft_edge else None
-        positions, colors, uvs, secondary = _primitive_vertices(packet)
+        uniform_color = bool(len(colors) and np.all(colors == colors[0]))
+        key = _primitive_program_key(
+            packet,
+            frame,
+            uniform_color=uniform_color,
+            parallel_lights=light_count,
+        )
+        program = self._effect_program(key)
+        _context, vertex_param0, vertex_param1 = _primitive_context(packet)
+        if draw.vertex_count == 0:
+            return
         buffers: list[Any] = []
         vao = None
         try:
             position_buffer = self.ctx.buffer(np.ascontiguousarray(positions).tobytes())
-            color_buffer = self.ctx.buffer(np.ascontiguousarray(colors).tobytes())
             uv_buffer = self.ctx.buffer(np.ascontiguousarray(uvs).tobytes())
-            buffers.extend((position_buffer, color_buffer, uv_buffer))
+            buffers.extend((position_buffer, uv_buffer))
             content: list[tuple[Any, str, str]] = [
                 (position_buffer, "3f", "aPosition"),
-                (color_buffer, "4f", "aColor"),
                 (uv_buffer, "2f", "aTexCoord"),
             ]
+            if not uniform_color:
+                color_buffer = self.ctx.buffer(np.ascontiguousarray(colors).tobytes())
+                buffers.append(color_buffer)
+                content.append((color_buffer, "4f", "aColor"))
             if secondary is not None:
                 secondary_buffer = self.ctx.buffer(
                     np.ascontiguousarray(secondary).tobytes()
                 )
                 buffers.append(secondary_buffer)
                 content.append((secondary_buffer, "2f", "aTexCoord1"))
+            if light_count:
+                normal_buffer = self.ctx.buffer(np.ascontiguousarray(normals).tobytes())
+                buffers.append(normal_buffer)
+                content.append((normal_buffer, "3f", "aNormal"))
             index_buffer = None
-            if draw.strip:
-                indices: list[int] = []
-                for index in range(max(0, draw.vertex_count - 2)):
-                    if index % 2:
-                        indices.extend((index + 1, index, index + 2))
-                    else:
-                        indices.extend((index, index + 1, index + 2))
-                index_data = np.asarray(indices, dtype="u4")
+            index_data = _primitive_indices(packet)
+            if index_data is not None:
                 index_buffer = self.ctx.buffer(index_data.tobytes())
                 buffers.append(index_buffer)
             vao = self.ctx.vertex_array(
@@ -1315,114 +2414,197 @@ class EffectGlRenderer:
                 "uWorld",
                 self._matrix(packet.world_matrix),
             )
-            self._write_uniform(program, "uViewProjection", self._frame_matrix)
-            self._write_uniform(
+            self._write_frame_uniforms(
                 program,
-                "uScreenParam",
-                np.asarray(
-                    (
-                        self._frame.viewport[0] * 0.5,
-                        self._frame.viewport[1] * 0.5,
-                        0.0,
-                        0.0,
-                    ),
-                    dtype="f4",
-                ),
+                frame,
+                key,
+                vertex_param0=vertex_param0,
+                vertex_param1=vertex_param1,
+                fixed_param0=draw.material.fixed_param0,
+                alpha_reference=alpha_reference / 255.0,
+                effect_color=colors[0] if uniform_color else None,
+                point_size=packet.point_size if key.points else None,
+                parallel_direction=directions,
+                parallel_diffuse=diffuse,
             )
-            if key.soft_edge:
-                if scene_depth is None:
-                    raise UnsupportedEffectProgram(
-                        "soft-edge effect 缺少 pass 16 场景深度快照"
-                    )
-                self._write_uniform(
-                    program,
-                    "uSystemParam",
-                    np.asarray(
-                        (
-                            0.0,
-                            0.0,
-                            self._frame.camera.row_major_projection[10],
-                            self._frame.camera.row_major_projection[11],
-                        ),
-                        dtype="f4",
-                    ),
-                )
-                self._set_uniform(program, "uDepthFlipY", 1)
-                self._write_uniform(
-                    program,
-                    "uDepthUvTransform",
-                    np.asarray((1.0, 1.0, 0.0, 0.0), dtype="f4"),
-                )
-            self._write_uniform(
+            self._bind_textures(program, packet.resource_id, packet.bindings)
+            self._bind_scene_and_shadow(key, frame, context)
+            self._apply_state(
+                additive,
+                alpha_reference,
                 program,
-                "uVertexParam0",
-                np.asarray(
-                    (0.0, 0.0, packet.texture_offsets[0], packet.texture_offsets[1]),
-                    dtype="f4",
-                ),
+                packet.state,
+                mirror=frame.mirror,
             )
-            self._write_uniform(
-                program,
-                "uVertexParam1",
-                np.asarray(packet.texture_offsets[2:], dtype="f4"),
+            mode = (
+                self.ctx.POINTS
+                if key.points
+                else self.ctx.LINES
+                if packet.topology == "lines"
+                else self.ctx.TRIANGLES
             )
-            self._write_uniform(
-                program,
-                "uFixedParam0",
-                np.asarray(draw.material.fixed_param0, dtype="f4"),
-            )
-            self._set_uniform(program, "uDepthBias", 0.0)
-            self._set_uniform(program, "uAlphaTestEnabled", False)
-            self._set_uniform(program, "uAlphaFunc", 8)
-            self._set_uniform(program, "uAlphaRef", alpha_reference / 255.0)
-            self._bind_textures(
-                program,
-                packet.resource_id,
-                packet.bindings,
-            )
-            if scene_depth is not None:
-                scene_depth.use(3)
-            self._apply_state(additive)
             if index_buffer is None:
-                vao.render(self.ctx.TRIANGLES, vertices=draw.vertex_count)
+                vao.render(mode, vertices=draw.vertex_count)
             else:
-                vao.render(self.ctx.TRIANGLES, vertices=index_buffer.size // 4)
+                vao.render(mode, vertices=index_buffer.size // 4)
         finally:
             if vao is not None:
                 vao.release()
             for buffer in buffers:
                 buffer.release()
-            self.ctx.clear_samplers(0, max(1, len(packet.bindings)))
-            if key.soft_edge:
-                self.ctx.clear_samplers(3, 1)
+            self._set_color_mask(15)
+            self._clear_aux_samplers(key, len(packet.bindings))
+
+    def _draw_billboard(
+        self,
+        packet: BillboardPacket,
+        frame: EffectGlFrame,
+        context: EffectDrawContext | None = None,
+    ) -> None:
+        additive, alpha_reference = self._material_state(packet)
+        directions, diffuse, light_count = _parallel_lights(
+            packet.normal_lights,
+            owner="Effect billboard",
+        )
+        instances = np.asarray(packet.instances, dtype="f4")
+        stride = 18 if packet.normal_lights is not None else 15
+        if len(packet.instances) % stride:
+            raise ValueError("Billboard instances disagree with their vertex layout")
+        count = len(instances) // stride
+        instances = instances.reshape(count, stride)
+        key = _primitive_program_key(
+            packet,
+            frame,
+            uniform_color=False,
+            parallel_lights=light_count,
+        )
+        program = self._effect_program(key)
+        _context, vertex_param0, vertex_param1 = _primitive_context(packet)
+        if count == 0:
+            return
+        buffers: list[Any] = []
+        vao = None
+        try:
+            instance_buffer = self.ctx.buffer(np.ascontiguousarray(instances).tobytes())
+            buffers.append(instance_buffer)
+            vao = self.ctx.vertex_array(program, [])
+            byte_stride = stride * 4
+            # 与上游 billboardVao 的 location/offset 完全一致：
+            # position=0、uvRect=11、extent=7、color=3、normal=15（仅 lit）。
+            for location, fmt, offset in (
+                (0, "3f", 0),
+                (1, "4f", 3 * 4),
+                (2, "4f", 11 * 4),
+                (3, "4f", 7 * 4),
+            ):
+                vao.mglo.bind(
+                    location,
+                    "f4",
+                    instance_buffer.mglo,
+                    fmt,
+                    offset,
+                    byte_stride,
+                    1,
+                    False,
+                )
+            if light_count:
+                vao.mglo.bind(
+                    4,
+                    "f4",
+                    instance_buffer.mglo,
+                    "3f",
+                    15 * 4,
+                    byte_stride,
+                    1,
+                    False,
+                )
+            self._write_uniform(
+                program,
+                "uWorld",
+                self._matrix(packet.world_matrix),
+            )
+            self._write_frame_uniforms(
+                program,
+                frame,
+                key,
+                vertex_param0=vertex_param0,
+                vertex_param1=vertex_param1,
+                fixed_param0=packet.draw.material.fixed_param0,
+                alpha_reference=alpha_reference / 255.0,
+                parallel_direction=directions,
+                parallel_diffuse=diffuse,
+            )
+            self._bind_textures(program, packet.resource_id, packet.bindings)
+            self._bind_scene_and_shadow(key, frame, context)
+            self._apply_state(
+                additive,
+                alpha_reference,
+                program,
+                packet.state,
+                mirror=frame.mirror,
+            )
+            vao.render(self.ctx.TRIANGLES, vertices=6, instances=count)
+        finally:
+            if vao is not None:
+                vao.release()
+            for buffer in buffers:
+                buffer.release()
+            self._set_color_mask(15)
+            self._clear_aux_samplers(key, len(packet.bindings))
 
     def _particle_instances(self, packet: ParticlePacket) -> np.ndarray:
         if len(packet.parameters) != PARTICLE_PARAMETER_COUNT:
             raise UnsupportedEffectProgram("particle draw 必须携带 236 个参数")
-        if not 0 <= packet.ring_index < len(self._rings):
-            raise UnsupportedEffectProgram("particle ring index 越界")
-        ring = self._rings[packet.ring_index]
         end = packet.start + packet.count
-        if packet.start < 0 or packet.count <= 0 or end > len(ring):
+        if packet.start < 0 or packet.count < 0:
             raise UnsupportedEffectProgram("particle draw range 越界")
         instances = np.zeros((packet.count, 11), dtype="f4")
-        instances[:, :4] = ring[packet.start : end]
+        if packet.tangents is not None:
+            tangents = np.asarray(packet.tangents, dtype="f4")
+            if tangents.ndim != 1 or len(tangents) % 16 or end * 16 > len(tangents):
+                raise UnsupportedEffectProgram(
+                    "particle tangent stream 长度与粒子范围不匹配"
+                )
+            instances[:, :4] = tangents.reshape(-1, 16)[packet.start : end][:, :4]
+        else:
+            if not 0 <= packet.ring_index < len(self._rings):
+                raise UnsupportedEffectProgram("particle ring index 越界")
+            ring = self._rings[packet.ring_index]
+            if end > len(ring):
+                raise UnsupportedEffectProgram("particle draw range 越界")
+            instances[:, :4] = ring[packet.start : end]
         if packet.births is not None:
-            required = end * 7
-            if len(packet.births) < required:
+            full_required = end * 7
+            slice_required = packet.count * 7
+            births = np.asarray(packet.births, dtype="f4")
+            if (
+                births.ndim == 1
+                and len(births) == slice_required
+                and len(births) < full_required
+            ):
+                instances[:, 4:11] = births.reshape(packet.count, 7)
+            elif len(births) >= full_required:
+                instances[:, 4:11] = births[packet.start * 7 : end * 7].reshape(
+                    packet.count, 7
+                )
+            else:
                 raise UnsupportedEffectProgram("particle birth ring 长度不足")
-            instances[:, 4:11] = np.asarray(
-                packet.births[packet.start * 7 : end * 7],
-                dtype="f4",
-            ).reshape(packet.count, 7)
         return instances
 
-    def _draw_particle(self, packet: ParticlePacket) -> None:
-        additive, _alpha_reference = self._material_state(packet)
+    def _draw_particle(
+        self,
+        packet: ParticlePacket,
+        frame: EffectGlFrame,
+        context: EffectDrawContext | None = None,
+    ) -> None:
+        additive, alpha_reference = self._material_state(packet)
         instances = self._particle_instances(packet)
         if packet.parameters[2] != 0 and packet.births is None:
             raise UnsupportedEffectProgram("固定坐标 particle 需要 birth transform")
-        program = self._particle_program()
+        key = _particle_program_key(packet, frame)
+        program = self._effect_program(key)
+        if packet.count == 0:
+            return
         buffers: list[Any] = []
         vao = None
         try:
@@ -1442,34 +2624,26 @@ class EffectGlRenderer:
             vao.mglo.bind(1, "f4", instance_buffer.mglo, "3f", 16, stride, 1, False)
             vao.mglo.bind(2, "f4", instance_buffer.mglo, "4f", 28, stride, 1, False)
             self._write_uniform(program, "uWorld", self._matrix(packet.world_matrix))
-            self._write_uniform(program, "uViewProjection", self._frame_matrix)
-            self._write_uniform(
-                program,
-                "uEyePosition",
-                np.asarray(self._frame.eye_position, dtype="f4"),
+            soft_edge_distance = (
+                float(packet.soft_edge_distance)
+                if packet.soft_edge_distance is not None
+                else 0.0
             )
-            self._write_uniform(
+            self._write_frame_uniforms(
                 program,
-                "uVertexParam0",
-                np.asarray((0.0, 0.0, 0.0, 0.0), dtype="f4"),
+                frame,
+                key,
+                vertex_param0=(0.0, 0.0, 0.0, 0.0),
+                vertex_param1=(0.0, 0.0, 0.0, 0.0),
+                fixed_param0=(
+                    soft_edge_distance,
+                    float(packet.refraction_parameter),
+                    float(packet.rgb_scale),
+                    0.0,
+                ),
+                alpha_reference=alpha_reference,
             )
-            self._write_uniform(
-                program,
-                "uVertexParam1",
-                np.asarray((0.0, 0.0, 0.0, 0.0), dtype="f4"),
-            )
-            self._write_uniform(
-                program,
-                "uFixedParam0",
-                np.asarray((0.0, 0.0, 1.0, 0.0), dtype="f4"),
-            )
-            self._set_uniform(program, "uDepthBias", 0.0)
-            self._set_uniform(program, "uAlphaTestEnabled", False)
-            self._set_uniform(program, "uAlphaFunc", 8)
-            self._set_uniform(program, "uAlphaRef", 0.0)
-            particle_uniform = program.get("uParticles[0]", None)
-            if particle_uniform is None:
-                particle_uniform = program.get("uParticles", None)
+            particle_uniform = self._uniform(program, "uParticles[0]")
             if particle_uniform is None:
                 raise UnsupportedEffectProgram("particle shader 缺少 uParticles")
             particle_uniform.write(np.asarray(packet.parameters, dtype="f4").tobytes())
@@ -1478,7 +2652,14 @@ class EffectGlRenderer:
                 packet.resource_id,
                 (packet.draw.binding,),
             )
-            self._apply_state(additive)
+            self._bind_scene_and_shadow(key, frame, context)
+            self._apply_state(
+                additive,
+                alpha_reference,
+                program,
+                packet.state,
+                mirror=frame.mirror,
+            )
             vao.render(
                 self.ctx.TRIANGLES,
                 vertices=len(_QUAD_INDICES),
@@ -1489,7 +2670,17 @@ class EffectGlRenderer:
                 vao.release()
             for buffer in buffers:
                 buffer.release()
-            self.ctx.clear_samplers(0, 1)
+            self._set_color_mask(15)
+            self._clear_aux_samplers(key, 1)
+
+    def warm(self, keys: Sequence[_EffectProgramKey]) -> None:
+        """预编译 program variant；与上游公共 renderer 一样幂等复用。"""
+        if self._closed:
+            raise RuntimeError("effect GL renderer 已关闭")
+        for key in keys:
+            if not isinstance(key, _EffectProgramKey):
+                raise TypeError("effect warm key 必须是 _EffectProgramKey")
+            self._effect_program(key)
 
     def prepare(
         self,
@@ -1499,45 +2690,128 @@ class EffectGlRenderer:
         """为一帧 packet 建立 draw 描述；返回值保持 packet 到达顺序。"""
         if self._closed:
             raise RuntimeError("effect GL renderer 已关闭")
+        if not isinstance(frame, EffectGlFrame):
+            raise TypeError("effect frame 必须是 EffectGlFrame")
         self._validate_frame(frame)
         self._stamp += 1
         self._frame = frame
         self._frame_matrix = self._matrix(frame.row_major_view_projection)
         self._requires_depth_snapshot = False
+        self._requires_color_snapshot = False
         entries: list[EffectGlDraw] = []
         for packet in packets:
-            if packet.pass_index not in _PASS_SORT_MODES:
-                raise UnsupportedEffectProgram(
-                    f"effect pass {packet.pass_index} 不在上游 pass 表"
-                )
-            if (
-                not isinstance(packet.order_key, int)
-                or not 0 <= packet.order_key <= 0xFFFF
-            ):
+            if type(packet.pass_index) is not int:
+                raise ValueError("effect pass index 必须是整数")
+            if type(packet.scene_mask) is not int or packet.scene_mask < 0:
+                raise ValueError("effect packet sceneMask 必须是非负整数")
+            if type(packet.order_key) is not int or not 0 <= packet.order_key <= 0xFFFF:
                 raise ValueError("effect order key 必须是 u16")
+            # 上游 mask 始终使用 prepare 的外层 frame；packet.frame 只替换相机与
+            # sort-depth scope，不能让 packet 自己改变外层 sceneMask。
+            if (packet.scene_mask & frame.scene_mask) == 0:
+                continue
+            packet_frame = packet.frame if packet.frame is not None else frame
+            if not isinstance(packet_frame, EffectGlFrame):
+                raise TypeError("packet.frame 必须是 EffectGlFrame")
+            self._validate_frame(packet_frame)
             self._material_state(packet)
-            if isinstance(packet, PrimitivePacket):
-                if packet.draw.material.environment_index == 1:
-                    self._requires_depth_snapshot = True
+            if isinstance(packet, ParticlePacket):
+                self._validate_bindings(packet, (packet.draw.binding,))
+            else:
+                self._validate_bindings(packet, packet.bindings)
+            if isinstance(packet, (PrimitivePacket, BillboardPacket)):
+                if isinstance(packet, PrimitivePacket):
+                    if packet.topology not in {None, "lines", "points"}:
+                        raise ValueError(
+                            f"未知 effect primitive topology {packet.topology!r}"
+                        )
+                    if packet.topology == "points" and not (
+                        packet.point_size is not None
+                        and math.isfinite(packet.point_size)
+                        and packet.point_size > 0
+                    ):
+                        raise ValueError(
+                            "Effect points need a positive finite pixel diameter"
+                        )
+                    _p, _c, _uv, _secondary, normals = _primitive_attributes(packet)
+                    _primitive_indices(packet)
+                    if packet.draw.layout == 10 and (
+                        normals is None or packet.normal_lights is None
+                    ):
+                        raise ValueError(
+                            "Effect normal primitive streams disagree on their vertex count"
+                        )
+                    lights = packet.normal_lights if packet.draw.layout == 10 else ()
+                    _direction, _diffuse, light_count = _parallel_lights(
+                        lights,
+                        owner="Effect primitive",
+                    )
+                    _prefix, _vp0, _vp1 = _primitive_context(packet)
+                    uniform_color = bool(len(_c) and np.all(_c == _c[0]))
+                    key = _primitive_program_key(
+                        packet,
+                        packet_frame,
+                        uniform_color=uniform_color,
+                        parallel_lights=light_count,
+                    )
+                else:
+                    _direction, _diffuse, light_count = _parallel_lights(
+                        packet.normal_lights,
+                        owner="Effect billboard",
+                    )
+                    stride = 18 if packet.normal_lights is not None else 15
+                    if len(packet.instances) % stride:
+                        raise ValueError(
+                            "Billboard instances disagree with their vertex layout"
+                        )
+                    _prefix, _vp0, _vp1 = _primitive_context(packet)
+                    key = _primitive_program_key(
+                        packet,
+                        packet_frame,
+                        uniform_color=False,
+                        parallel_lights=light_count,
+                    )
                 if len(packet.world_matrix) != 16:
                     raise ValueError("effect world matrix 必须包含 16 项")
-                depth = frame.depth.primitive(
+                depth = packet_frame.depth.primitive(
                     packet.sort_position,
                     packet.draw.sort_distance_offset,
                 )
             else:
+                if len(packet.parameters) != PARTICLE_PARAMETER_COUNT:
+                    raise UnsupportedEffectProgram("particle draw 必须携带 236 个参数")
+                self._particle_instances(packet)
+                if packet.parameters[2] != 0 and packet.births is None:
+                    raise UnsupportedEffectProgram(
+                        "固定坐标 particle 需要 birth transform"
+                    )
                 if len(packet.world_matrix) != 16:
                     raise ValueError("effect world matrix 必须包含 16 项")
-                depth = frame.depth.model(packet.world_matrix[:12], 0.0)
+                key = _particle_program_key(packet, packet_frame)
+                depth = packet_frame.depth.model(
+                    packet.world_matrix[:12],
+                    0.0,
+                )
+            if key.shadow and packet_frame.shadow is None:
+                raise ValueError(
+                    "A shadow-receiving effect needs its frame shadow maps"
+                )
             depth = float(depth)
             if not math.isfinite(depth) or float(np.float32(depth)) != depth:
                 raise ValueError("effect draw depth 必须是有限 binary32")
+            if key.soft_edge:
+                self._requires_depth_snapshot = True
+            if key.refraction:
+                self._requires_color_snapshot = True
             entries.append(
                 EffectGlDraw(
                     source=packet,
+                    frame=packet_frame,
                     pass_index=packet.pass_index,
                     key=packet.order_key,
                     depth=depth,
+                    requires_depth_snapshot=key.soft_edge,
+                    requires_color_snapshot=key.refraction,
                     _renderer=self,
                     _stamp=self._stamp,
                 )
@@ -1553,11 +2827,12 @@ class EffectGlRenderer:
         self,
         packets: Sequence[EffectPacket],
         frame: EffectGlFrame,
+        context: EffectDrawContext | None = None,
     ) -> int:
         """独立绘制一帧 effect；主场景可改用 prepare 合并到自己的 draw queue。"""
         entries = self.order(self.prepare(packets, frame))
         for entry in entries:
-            entry.draw()
+            entry.draw(context)
         return len(entries)
 
 
@@ -1565,12 +2840,19 @@ __all__ = [
     "PARTICLE_PARAMETER_COUNT",
     "PARTICLE_REGISTER_COUNT",
     "EffectDepthOrder",
+    "EffectDrawContext",
+    "EffectFog",
     "EffectGlDraw",
     "EffectGlFrame",
     "EffectGlRenderer",
+    "EffectProgramKey",
+    "EffectShadow",
+    "EffectSnapshot",
     "EffectTexturePngAsset",
     "EffectTexturePngSet",
     "EffectTexturePngSlot",
+    "depth_particle_effect_state",
+    "depth_primitive_effect_state",
     "load_effect_texture_pngs",
     "particle_tangent_rings",
     "upload_effect_texture_pngs",
