@@ -656,28 +656,37 @@ def test_depth_particle_and_primitive_blend_rows_match_render_state_table():
         depth_particle_effect_state,
         depth_primitive_effect_state,
     )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_device_state import (  # noqa: E501
+        BLEND_OP,
+        ALPHA_REF,
+        DST_BLEND,
+        ALPHA_TEST,
+        COLOR_MASK,
+        DEPTH_TEST,
+        DEPTH_WRITE,
+        DeviceStateSet,
+    )
 
     particle = depth_particle_effect_state(0x2DE004)
-    assert particle.additive is True
-    assert particle.destination_blend == 2
-    assert particle.depth_test is True
-    assert particle.depth_write is False
-    assert particle.alpha_test is False
-    assert particle.color_mask == 15
+    assert isinstance(particle, DeviceStateSet)
+    assert particle.values[DST_BLEND] == 2
+    assert particle.values[DEPTH_TEST] == 1
+    assert particle.values[DEPTH_WRITE] == 0
+    assert particle.values[ALPHA_TEST] == 0
+    assert particle.values[COLOR_MASK] == 15
 
     primitive = depth_primitive_effect_state(0x2DE003)
-    assert primitive.additive is False
-    assert primitive.destination_blend == 6
-    assert primitive.alpha_reference == 1
+    assert primitive.values[DST_BLEND] == 6
+    assert primitive.values[ALPHA_REF] == 1
 
     # blend=5 用 subtract；flags 控制 depth 与 color mask。
     state = depth_particle_effect_state(0x20000 | 0x40000 | (0x3 << 13) | 5)
-    assert state.blend_equation_rgb == 3
-    assert state.alpha_test is False
-    assert state.depth_write is True
-    assert state.depth_test is True
-    assert state.color_mask == 3
-    assert depth_particle_effect_state(0x2DE001).alpha_test is True
+    assert state.values[BLEND_OP] == 3
+    assert state.values[ALPHA_TEST] == 0
+    assert state.values[DEPTH_WRITE] == 1
+    assert state.values[DEPTH_TEST] == 1
+    assert state.values[COLOR_MASK] == 3
+    assert depth_particle_effect_state(0x2DE001).values[ALPHA_TEST] == 1
 
     with pytest.raises(ValueError, match="blend mode 0"):
         depth_particle_effect_state(0x2DE000)

@@ -47,7 +47,7 @@ from .gpu_moderngl import ModernglGpuRuntime
 from .gpu_samplers import SamplerCache, sampler_parameters
 from .gpu_uniforms import resolve_uniforms
 from .effects_decoder import EffectFormatError
-from .effects_program import BLEND_ROWS, UnsupportedEffectProgram
+from .effects_program import UnsupportedEffectProgram
 from .effects_runtime import (
     EffectPacket,
     ParallelLight,
@@ -57,6 +57,8 @@ from .effects_runtime import (
     EffectMaterialState,
 )
 from .gpu_device_state import (
+    ALPHA_REF,
+    DST_BLEND,
     DEVICE_UNIFORMS,
     DeviceState,
     DeviceStateSet,
@@ -65,6 +67,13 @@ from .gpu_device_state import (
     assert_device_uniforms,
 )
 from .effect_interpolation import EFFECT_COLOR
+from .effects_render_state import (
+    ADDITIVE_DESTINATION,
+    particle_effect_state,
+    primitive_effect_state,
+    depth_particle_effect_state,
+    depth_primitive_effect_state,
+)
 
 if TYPE_CHECKING:
     from .resources import EffectBundleSet
@@ -81,69 +90,6 @@ _PASS_SORT_MODES = {
     16: 6,
     24: 5,
 }
-
-# 上游 effects/renderState.ts::PRIMITIVE_CLASSES。值依次为
-# (material source flags, feature word 96, additive destination, alpha reference)。
-_PRIMITIVE_STATES = {
-    (0x2DE004, 0x4020): (True, 1),
-    (0x2DE004, 0x4420): (True, 1),
-    (0x2DE184, 0x4020): (True, 1),
-    (0x2DE003, 0x4020): (False, 1),
-}
-# 上游 effects/renderState.ts::PARTICLE_CLASSES。
-_PARTICLE_STATES = {
-    0x2DE004: (True, 0),
-}
-
-_BLEND_FACTORS = (1, 2, 3, 4, 5, 6, 9, 10, 7, 8, 11, 14)
-
-
-def _depth_effect_state(
-    flags: int,
-    *,
-    alpha_reference: int,
-    reject_inherited: bool,
-) -> EffectMaterialState:
-    """上游 ``depthParticleEffectState`` / ``depthPrimitiveEffectState``。"""
-    blend = flags & 0x3F
-    if (reject_inherited and blend == 0) or blend > 7:
-        raise ValueError(f"effect depth blend mode {blend} 不支持")
-    row = BLEND_ROWS[blend]
-    source = _BLEND_FACTORS[row[4]]
-    destination = _BLEND_FACTORS[row[8]]
-    if not 1 <= source <= 11 or not 1 <= destination <= 11:
-        raise ValueError("effect depth blend factor 超出上游支持集")
-    return EffectMaterialState(
-        additive=blend == 4,
-        alpha_reference=alpha_reference,
-        depth_test=(flags & 0x40000) != 0,
-        depth_write=(flags & 0x20000) != 0,
-        alpha_test=row[16] != 0,
-        blend=row[0] != 0,
-        source_rgb=source,
-        destination_rgb=destination,
-        blend_equation_rgb=row[12] + 1,
-        color_mask=(flags >> 13) & 15,
-    )
-
-
-def depth_particle_effect_state(flags: int) -> EffectMaterialState:
-    """上游 ``effects/renderState.ts::depthParticleEffectState``。"""
-    return _depth_effect_state(
-        flags,
-        alpha_reference=0,
-        reject_inherited=True,
-    )
-
-
-def depth_primitive_effect_state(flags: int) -> EffectMaterialState:
-    """上游 ``effects/renderState.ts::depthPrimitiveEffectState``。"""
-    return _depth_effect_state(
-        flags,
-        alpha_reference=1,
-        reject_inherited=False,
-    )
-
 
 _QUAD_INDICES = np.array([0, 1, 2, 1, 2, 3], dtype="u1")
 _CORNER_ALPHA = np.array([0.0, 85.0 / 255.0, 170.0 / 255.0, 1.0], dtype="f4")
@@ -2228,11 +2174,15 @@ class EffectGlRenderer:
                 raise ValueError("effect shadow color 必须有限")
 
     @staticmethod
-    def _material_state(
+    def _resolved_material_state(
         packet: EffectPacket,
-    ) -> tuple[bool, int]:
+    ) -> tuple[DeviceStateSet | None, bool, int]:
         if isinstance(packet.state, EffectMaterialState):
-            return packet.state.additive, packet.state.alpha_reference
+            return (
+                None,
+                packet.state.additive,
+                packet.state.alpha_reference,
+            )
         if packet.state is not None:
             raise TypeError("effect packet.state 必须是 EffectMaterialState")
         if isinstance(packet, (PrimitivePacket, BillboardPacket)):
@@ -2249,21 +2199,38 @@ class EffectGlRenderer:
                 )
             source_flags = int.from_bytes(context[0:4], "little")
             feature96 = int.from_bytes(context[96:100], "little")
-            key = (source_flags, feature96)
-            state = _PRIMITIVE_STATES.get(key)
-            if state is None:
+            try:
+                state = primitive_effect_state(source_flags, feature96)
+            except ValueError as exc:
                 raise UnsupportedEffectProgram(
                     "effect primitive material "
                     f"{source_flags:08x}/{feature96:08x} "
                     "不在上游支持集"
-                )
-            return state
-        state = _PARTICLE_STATES.get(packet.draw.source_flags)
-        if state is None:
+                ) from exc
+            return (
+                state,
+                int(state.values[DST_BLEND]) == ADDITIVE_DESTINATION,
+                int(state.values[ALPHA_REF]),
+            )
+        try:
+            state = particle_effect_state(packet.draw.source_flags)
+        except ValueError as exc:
             raise UnsupportedEffectProgram(
                 f"effect particle material {packet.draw.source_flags:08x} 不在上游支持集"
-            )
-        return state
+            ) from exc
+        return (
+            state,
+            int(state.values[DST_BLEND]) == ADDITIVE_DESTINATION,
+            int(state.values[ALPHA_REF]),
+        )
+
+    @staticmethod
+    def _material_state(packet: EffectPacket) -> tuple[bool, int]:
+        """兼容既有材质检查调用，返回 additive 与 alpha reference。"""
+        _state, additive, alpha_reference = EffectGlRenderer._resolved_material_state(
+            packet
+        )
+        return additive, alpha_reference
 
     def _device_state_set(
         self,
@@ -2327,6 +2294,7 @@ class EffectGlRenderer:
         program: Any,
         explicit: EffectMaterialState | None = None,
         *,
+        class_state: DeviceStateSet | None = None,
         mirror: bool = False,
     ) -> None:
         ctx = self.ctx
@@ -2337,9 +2305,13 @@ class EffectGlRenderer:
         device_state = getattr(self, "_device_state", None)
         gpu_gl = getattr(self, "_gpu_gl", None)
         if device_state is not None and gpu_gl is not None:
-            compiled = self._device_state_set(
-                state,
-                f"Effect material alpha {alpha_reference}",
+            compiled = (
+                class_state
+                if explicit is None and class_state is not None
+                else self._device_state_set(
+                    state,
+                    f"Effect material alpha {alpha_reference}",
+                )
             )
             locations = resolve_uniforms(
                 gpu_gl.uniform,
@@ -2488,7 +2460,7 @@ class EffectGlRenderer:
         context: EffectDrawContext | None = None,
     ) -> None:
         draw = packet.draw
-        additive, alpha_reference = self._material_state(packet)
+        class_state, additive, alpha_reference = self._resolved_material_state(packet)
         if packet.topology not in {None, "lines", "points"}:
             raise ValueError(f"未知 effect primitive topology {packet.topology!r}")
         if packet.topology == "points" and not (
@@ -2577,6 +2549,7 @@ class EffectGlRenderer:
                 alpha_reference,
                 program,
                 packet.state,
+                class_state=class_state,
                 mirror=frame.mirror,
             )
             mode = (
@@ -2604,7 +2577,7 @@ class EffectGlRenderer:
         frame: EffectGlFrame,
         context: EffectDrawContext | None = None,
     ) -> None:
-        additive, alpha_reference = self._material_state(packet)
+        class_state, additive, alpha_reference = self._resolved_material_state(packet)
         directions, diffuse, light_count = _parallel_lights(
             packet.normal_lights,
             owner="Effect billboard",
@@ -2684,6 +2657,7 @@ class EffectGlRenderer:
                 alpha_reference,
                 program,
                 packet.state,
+                class_state=class_state,
                 mirror=frame.mirror,
             )
             vao.render(self.ctx.TRIANGLES, vertices=6, instances=count)
@@ -2740,7 +2714,7 @@ class EffectGlRenderer:
         frame: EffectGlFrame,
         context: EffectDrawContext | None = None,
     ) -> None:
-        additive, alpha_reference = self._material_state(packet)
+        class_state, additive, alpha_reference = self._resolved_material_state(packet)
         instances = self._particle_instances(packet)
         if packet.parameters[2] != 0 and packet.births is None:
             raise UnsupportedEffectProgram("固定坐标 particle 需要 birth transform")
@@ -2801,6 +2775,7 @@ class EffectGlRenderer:
                 alpha_reference,
                 program,
                 packet.state,
+                class_state=class_state,
                 mirror=frame.mirror,
             )
             vao.render(

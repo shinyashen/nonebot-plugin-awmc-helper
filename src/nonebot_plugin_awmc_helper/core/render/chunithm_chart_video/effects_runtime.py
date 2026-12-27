@@ -91,6 +91,13 @@ PLAYER_ORDER = (
     63,
 )
 _PLAYER_RANK = {resource_id: rank for rank, resource_id in enumerate(PLAYER_ORDER)}
+
+
+def effect_player_rank(resource_id: int) -> int:
+    """返回 effect scheduler 排序使用的 player rank；未知资源排在最后。"""
+    return _PLAYER_RANK.get(resource_id, 0xFFFF)
+
+
 # 上游 effects/players.ts::LAYERS。resource 的 layerParameter 决定
 # publishedLayers 从哪一层开始向子树继承，不能退化成 node 的静态 layer。
 EFFECT_PLAYER_LAYERS = {
@@ -290,7 +297,7 @@ class EffectInstanceSpec:
         return self.created_step if self.reveal_step is None else self.reveal_step
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class PrimitivePacket:
     resource_id: int
     instance_id: int
@@ -323,8 +330,12 @@ class PrimitivePacket:
     state: EffectMaterialState | None = None
     indices: tuple[int, ...] | None = None
 
+    @property
+    def kind(self) -> str:
+        return "simple"
 
-@dataclass(frozen=True, slots=True)
+
+@dataclass(slots=True)
 class ParticlePacket:
     resource_id: int
     instance_id: int
@@ -352,10 +363,14 @@ class ParticlePacket:
     state: EffectMaterialState | None = None
     # 公开 packet 可直接提供上游 aTangent 展开流（每粒子 16 float）；缺省时
     # 使用 renderer 由 ring_index/start 取出确定性 ring。
-    tangents: tuple[float, ...] | None = None
+    tangents: Any | None = None
+
+    @property
+    def kind(self) -> str:
+        return "particle"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class BillboardPacket:
     """上游 ``EffectBillboardPacket``：实例化视图四边形。"""
 
@@ -379,6 +394,10 @@ class BillboardPacket:
     scene_mask: int = 1
     interpolated_material_context: bytes | None = None
     state: EffectMaterialState | None = None
+
+    @property
+    def kind(self) -> str:
+        return "billboard"
 
 
 EffectPacket = PrimitivePacket | ParticlePacket | BillboardPacket
@@ -1106,4 +1125,5 @@ __all__ = [
     "ParticlePacket",
     "PrimitivePacket",
     "effect_player_layer",
+    "effect_player_rank",
 ]
