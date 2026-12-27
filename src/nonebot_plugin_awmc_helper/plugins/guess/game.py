@@ -63,11 +63,12 @@ class GuessGame:
         self.bot = bot
         self.event = event
         self.answers = {str(song.id), song.title.lower()}
-        # 中二题目别名不走曲对象携带（ChuSongData 无 aliases 字段），由
-        # _start_game 取（native + inherited）后注入；舞萌保持原路径
-        if game == GAME_CHUNITHM:
+        # 中二曲对象不携带 aliases；舞萌曲对象只带本游戏原生别名。开工时
+        # 统一从曲库服务取 native + inherited 后注入，直接构造的旧调用方则
+        # 保留原路径兼容。
+        if aliases is not None:
             self.answers.update(a.lower() for a in aliases or [])
-        else:
+        elif game == GAME_MAIMAI:
             assert isinstance(song, Song)  # 题目类型随对局游戏（D4）
             self.answers.update(a.lower() for a in song.aliases or [])
         self.hints = [] if pic_mode else self._build_hints()
@@ -229,6 +230,9 @@ async def _start_game(session: Session, pic_mode: bool, bot: Bot, event: Event) 
     if game_id == GAME_CHUNITHM:
         assert isinstance(song, ChuSongData)  # 题目类型随对局游戏（D4）
         aliases = await guess_chu.aliases_of(song)
+    else:
+        assert isinstance(song, Song)
+        aliases = await song_service.aliases_of(song.id) or []
     async with _start_lock:
         running = _game_of(group_id)
         if running is not None:

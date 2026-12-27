@@ -3,7 +3,7 @@
 import asyncio
 
 import pytest
-from mocks import sample_songs, requires_assets
+from mocks import sample_songs, requires_assets, seed_divingfish_oauth
 from nonebug import App
 
 BASE_DF = "https://www.diving-fish.com/api/maimaidxprober"
@@ -37,6 +37,12 @@ async def _assert_reply(
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await binding_service.ensure("OneBot V11", str(user_id))
+    if not binding_service.has_usable_credentials(binding):
+        await seed_divingfish_oauth(binding, "tester")
 
     event = fake_group_message_event_v11(message=text, user_id=user_id)
     async with app.test_matcher(matcher) as ctx:
@@ -74,12 +80,12 @@ async def _assert_reply(
 
 @pytest.mark.asyncio
 async def test_b50_unbound_hint(db):
-    """OneBot v11 运行时（platform 兜底 "unknown"）未绑定用户不再提示：
-    user_id 可作 QQ 号装配凭据，b50 走水鱼 QQ 公开查询——
-    「尚未绑定」提示仅非 QQ 平台可达，语义覆盖见 test_core_binding.py。"""
+    """默认 source 仅表示偏好；未完成 OAuth 时不能装配查询凭据。"""
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("OneBot V11", "12345678")
+    assert binding_service.identifier_or_none(binding) is None
+    await seed_divingfish_oauth(binding, "tester")
     assert binding_service.identifier_or_none(binding) is not None
 
 
@@ -129,6 +135,12 @@ async def _send_image_reply(
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import Bot
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await binding_service.ensure("OneBot V11", str(user_id))
+    if not binding_service.has_usable_credentials(binding):
+        await seed_divingfish_oauth(binding, "tester")
 
     event = fake_group_message_event_v11(message=text, user_id=user_id)
     async with app.test_matcher(matcher) as ctx:
@@ -184,6 +196,45 @@ async def test_ginfo_rich_chart_card(app: App, db, songs):
 
     # 与 handler 相同的调用路径 → 相同数据 → 相同渲染（R9 统计卡）
     card = nb_chart.song_chart_info(song, False, False, [], DEFAULT_THEME, None)
+    expected_png = _ginfo_image(card, stats_render.song_global_data(song, diff))
+    expected = Message(
+        [
+            MessageSegment.at(12345678),
+            MessageSegment.image(f"base64://{base64.b64encode(expected_png).decode()}"),
+        ]
+    )
+    await _send_image_reply(
+        app, score_query.ginfo, "ginfo 199", expected, with_session=True
+    )
+
+
+@requires_assets
+@pytest.mark.asyncio
+async def test_ginfo_follows_binding_theme(app: App, db, songs):
+    """公开谱面统计卡也按绑定主题取底图与 logo，不再固定默认主题。"""
+    import base64
+
+    from mocks import seed_service
+    from maimai_py import SongType, LevelIndex
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from nonebot_plugin_awmc_helper.plugins import score_query
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.render import stats as stats_render
+    from nonebot_plugin_awmc_helper.core.render import nb_chart
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.score_query.render import _ginfo_image
+
+    seeded = await seed_service(song_service, [_curve_song()])
+    song = seeded[0]
+    diff = song.get_difficulty(SongType.DX, LevelIndex.MASTER)
+    assert diff is not None
+    assert diff.curve is not None
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await binding_service.set_theme(binding, THEME_PRISM_PLUS)
+
+    card = nb_chart.song_chart_info(song, False, False, [], THEME_PRISM_PLUS, None)
     expected_png = _ginfo_image(card, stats_render.song_global_data(song, diff))
     expected = Message(
         [
@@ -460,6 +511,7 @@ async def test_get_minfo_unplayed_maps_to_none(songs, monkeypatch):
     assert song is not None
 
     binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
     assert binding_service.identifier_or_none(binding) is not None
     assert await score_service.get_minfo(song, binding) is None
     # 未绑定：纯谱面视图（PlayerSong 原样返回，scores 为空）
@@ -491,6 +543,7 @@ async def test_get_minfo_type_scoped_unplayed(songs, monkeypatch):
     song = await song_service.by_id(199)
     assert song is not None
     binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
 
     assert await score_service.get_minfo(song, binding, SongType.DX) is None
     sd_hit = await score_service.get_minfo(song, binding, SongType.STANDARD)
@@ -840,6 +893,48 @@ async def test_minfo_utage_played_draws_banquet_card(app: App, db, songs, monkey
     )
 
 
+@requires_assets
+@pytest.mark.asyncio
+async def test_minfo_dx_star_follows_theme(db, songs, monkeypatch):
+    """单曲成绩卡与宴谱成绩卡的 DX 星图标都按主题取素材。"""
+    import dataclasses
+
+    from maimai_py import SongType, LevelIndex
+
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.render import info as info_render
+
+    calls: list[tuple[int, str]] = []
+
+    def spy(star: int, theme: str = "circle"):
+        calls.append((star, theme))
+        return None
+
+    monkeypatch.setattr(info_render.assets, "dx_star_icon", spy)
+    song = _curve_song()
+    score = dataclasses.replace(
+        _score_extend(
+            199,
+            SongType.DX,
+            LevelIndex.MASTER,
+            dx_score=2900,
+            dx_rating=350,
+        ),
+        dx_star=3,
+    )
+    info_render.song_play_data(song, [score], theme=THEME_PRISM_PLUS)
+    assert (3, THEME_PRISM_PLUS) in calls
+
+    calls.clear()
+    host = await song_service.by_id(199)
+    assert host is not None
+    diff = host.difficulties.utage[0]
+    utage_score = _utage_score_extend(diff.diff_id, buddy=True)
+    info_render.song_play_banquet_data(host, utage_score, diff, theme=THEME_PRISM_PLUS)
+    assert (3, THEME_PRISM_PLUS) in calls
+
+
 def test_banquet_score_forwards_theme(monkeypatch):
     """宴成绩卡把主题传给宴会卡共享绘制体。"""
     from types import SimpleNamespace
@@ -885,6 +980,7 @@ async def test_minfo_utage_card_uses_binding_theme(app: App, db, songs, monkeypa
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
     await binding_service.set_theme(binding, THEME_PRISM_PLUS)
     host = await song_service.by_id(199)
     assert host is not None
@@ -1047,6 +1143,7 @@ async def test_minfo_entry_prefix_pins_card_type(app: App, db, songs, monkeypatc
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
     song = await song_service.by_id(199)
     assert song is not None
     dx_scores = [_score_extend(199, SongType.DX, LevelIndex.MASTER)]
@@ -1095,6 +1192,7 @@ async def test_minfo_digit_id_pins_card_type(
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
     song = await song_service.by_id(199)
     assert song is not None
     expected_type = SongType[type_name]
@@ -1148,99 +1246,54 @@ _B50_PAYLOAD = {
 
 @requires_assets
 @pytest.mark.asyncio
-async def test_b50_at_unbound_target_qq_fallback(app: App, db, songs):
-    """b50 @未绑定目标（OneBot）：at 段不得进用户名参数（CQ 码污染回归）；
-    QQ 平台回退「水鱼按目标 QQ 公开查询」（Hoshino 同款），且不给目标落库建行。"""
-    import json
-    import base64
-
-    import respx
+async def test_b50_at_unbound_target_requires_oauth(app: App, db, songs):
+    """b50 @未绑定目标：不再按 QQ 临时公开查询，引导目标先完成 OAuth。"""
     import nonebot
     from fake import fake_group_message_event_v11
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
 
-    from nonebot_plugin_awmc_helper.core import store
     from nonebot_plugin_awmc_helper.plugins import score_query
-    from nonebot_plugin_awmc_helper.core.score import score_service
-    from nonebot_plugin_awmc_helper.core.utils import player_display_name
-    from nonebot_plugin_awmc_helper.core.render.best50 import best50_bytes
 
-    with respx.mock(assert_all_called=False) as m:
-        route = m.post(f"{BASE_DF}/query/player").respond(json=_B50_PAYLOAD)
-
-        # 与 handler 相同调用路径（临时绑定 → QQ 公开查询）构造期望图
-        from nonebot_plugin_awmc_helper.core.store import UserBinding
-
-        transient = UserBinding(
-            platform="OneBot V11", user_id="99999999", service="divingfish"
+    event = fake_group_message_event_v11(
+        message=Message([MessageSegment.text("b50 "), MessageSegment.at(99999999)]),
+        user_id=12345678,
+    )
+    expected = Message(
+        [
+            MessageSegment.at(12345678),
+            MessageSegment.text(
+                " 对方尚未绑定查分器，无法代查"
+                "（水鱼可使用「b50 <水鱼用户名>」公开代查）"
+            ),
+        ]
+    )
+    async with app.test_matcher(score_query.b50) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
         )
-        player, bests = await asyncio.gather(
-            score_service.get_player(transient), score_service.get_b50(transient)
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
         )
-        expected_png = await best50_bytes(
-            player_display_name(player),
-            bests.rating,
-            bests.rating_b35,
-            bests.rating_b15,
-            bests.scores_b35,
-            bests.scores_b15,
-            player=player,
-            qqid=99999999,
-            service="divingfish",
-        )
-        # 公开查询键 = 目标 QQ（而非 at 段的 CQ 码字符串）
-        for call in route.calls:
-            body = json.loads(call.request.content)
-            assert body.get("qq") == "99999999"
-
-        event = fake_group_message_event_v11(
-            message=Message([MessageSegment.text("b50 "), MessageSegment.at(99999999)]),
-            user_id=12345678,
-        )
-        expected = Message(
-            [
-                MessageSegment.at(12345678),
-                MessageSegment.image(
-                    f"base64://{base64.b64encode(expected_png).decode()}"
-                ),
-            ]
-        )
-        async with app.test_matcher(score_query.b50) as ctx:
-            bot = ctx.create_bot(
-                base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter)
-            )
-            ctx.receive_event(bot, event)
-            ctx.should_call_api(
-                "get_group_info",
-                {"group_id": 87654321},
-                result={
-                    "group_id": 87654321,
-                    "group_name": "g",
-                    "member_count": 1,
-                    "max_member_count": 10,
-                },
-            )
-            ctx.should_call_api(
-                "get_group_member_info",
-                {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
-                result={
-                    "user_id": 12345678,
-                    "role": "member",
-                    "card": "",
-                    "nickname": "t",
-                },
-            )
-            ctx.should_call_send(event, expected, result=None, bot=bot)
-            ctx.should_finished()
-    # 代查不给目标落库建行（resolve_query 只读）
-    assert await store.get_binding("OneBot V11", "99999999") is None
+        ctx.should_call_send(event, expected, result=None, bot=bot)
+        ctx.should_finished()
 
 
 @requires_assets
 @pytest.mark.asyncio
-async def test_b50_at_bound_username_target(app: App, db, songs):
-    """b50 @已绑用户名目标：公开键 = 目标绑定行的水鱼用户名（优先于 QQ）。"""
+async def test_b50_at_bound_username_target(app: App, db, songs, monkeypatch):
+    """b50 @已授权目标：资料公开键优先用户名，成绩走 OAuth Bearer。"""
     import json
     import base64
 
@@ -1250,18 +1303,31 @@ async def test_b50_at_bound_username_target(app: App, db, songs):
     from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
 
+    from nonebot_plugin_awmc_helper.config import plugin_config
     from nonebot_plugin_awmc_helper.plugins import score_query
     from nonebot_plugin_awmc_helper.constants import DEFAULT_THEME
     from nonebot_plugin_awmc_helper.core.score import score_service
     from nonebot_plugin_awmc_helper.core.utils import player_display_name
+    from nonebot_plugin_awmc_helper.core.client import divingfish_provider
     from nonebot_plugin_awmc_helper.core.binding import binding_service
     from nonebot_plugin_awmc_helper.core.render.best50 import best50_bytes
+    from nonebot_plugin_awmc_helper.core.ext.divingfish import RECORDS_URL
 
+    monkeypatch.setattr(plugin_config, "awmc_divingfish_oauth_client_id", "cid")
+    monkeypatch.setattr(plugin_config, "awmc_divingfish_oauth_client_secret", "sec")
+    monkeypatch.setattr(divingfish_provider, "client_id", "cid", raising=False)
+    monkeypatch.setattr(divingfish_provider, "client_secret", "sec", raising=False)
     binding = await binding_service.ensure("OneBot V11", "99999999")
-    await binding_service.bind_divingfish_username(binding, "fishuser")
+    await seed_divingfish_oauth(binding, "fishuser")
 
     with respx.mock(assert_all_called=False) as m:
         route = m.post(f"{BASE_DF}/query/player").respond(json=_B50_PAYLOAD)
+        token_route = m.post("https://auth.diving-fish.com/oauth/token").respond(
+            json={"access_token": "at-b50", "expires_in": 300}
+        )
+        records_route = m.get(RECORDS_URL).respond(
+            json={"records": _B50_PAYLOAD["charts"]["dx"]}
+        )
         player, bests = await asyncio.gather(
             score_service.get_player(binding), score_service.get_b50(binding)
         )
@@ -1277,6 +1343,8 @@ async def test_b50_at_bound_username_target(app: App, db, songs):
             service="divingfish",
             theme=binding.theme or DEFAULT_THEME,
         )
+        assert token_route.called
+        assert records_route.called
         for call in route.calls:
             body = json.loads(call.request.content)
             assert body.get("username") == "fishuser"
@@ -1331,6 +1399,10 @@ async def test_minfo_at_target_uses_target_binding(app: App, db, songs, monkeypa
 
     from nonebot_plugin_awmc_helper.plugins import score_query
     from nonebot_plugin_awmc_helper.core.score import score_service
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    target = await binding_service.ensure("OneBot V11", "99999999")
+    await seed_divingfish_oauth(target, "fishuser")
 
     captured: dict = {}
 
@@ -1730,6 +1802,21 @@ async def test_b40max_card_params(app: App, db, songs, monkeypatch):
     assert captured["trophy_name"] == f"底分: {base_ra} + 段位分: {B40_DAN_SCORE}"
     assert captured["force_trophy_name"] is True
     assert captured["head_rating"] == base_ra + B40_DAN_SCORE
+
+
+@pytest.mark.asyncio
+async def test_max50_card_follows_binding_theme(app: App, db, songs, monkeypatch):
+    """理论最大卡不取成绩，但有绑定时仍按用户主题出图。"""
+    from nonebot_plugin_awmc_helper.constants import THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.score_query import matchers as sq
+
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await binding_service.set_theme(binding, THEME_PRISM_PLUS)
+    captured: dict = {}
+    _patch_max_render(monkeypatch, captured)
+    await _assert_max_image_reply(app, sq.b50max, "b50max")
+    assert captured["theme"] == THEME_PRISM_PLUS
 
 
 @pytest.mark.asyncio

@@ -60,6 +60,7 @@ from ...core.binding import (
     UserBinding,
     SessionQueryBinding,
     at_tolerant,
+    session_keys,
     query_binding,
     binding_service,
     strip_at_segments,
@@ -770,6 +771,7 @@ async def _max_query(session: Session, event: Event | None, *, legacy: bool) -> 
     else:
         name, layout, label, head_rating = "理论最大B50", "b50", None, bests.rating
     self_id = session.self_id
+    theme = (binding.theme if binding is not None else None) or DEFAULT_THEME
     png = await b50_render.best50_bytes(
         name,
         head_rating,
@@ -778,7 +780,7 @@ async def _max_query(session: Session, event: Event | None, *, legacy: bool) -> 
         bests.scores_b35,
         bests.scores_b15,
         qqid=int(self_id) if self_id.isdigit() else None,
-        theme=DEFAULT_THEME,
+        theme=theme,
         trophy_name=label,
         force_trophy_name=label is not None,
         layout=layout,
@@ -1221,8 +1223,14 @@ async def _(
 
 @ginfo.handle()
 @handle_errors("查询失败，请稍后再试", except_with_message=(UserScoreError,))
-async def _(groups: tuple = RegexGroup()):
+async def _(
+    groups: tuple = RegexGroup(),
+    session: Session = UniSession(),
+):
     color, key = groups
+    platform, user_id = session_keys(session)
+    binding = await binding_service.get(platform, user_id)
+    theme = (binding.theme if binding is not None else None) or DEFAULT_THEME
     song, shape = await _resolve_song(key.strip())
     # 默认紫谱（MASTER）；谱面类型：裸数字 id 按 id 形状（SD/DX，363 形
     # 事故同款），带色/名称命中查分惯例 DX 优先
@@ -1238,7 +1246,7 @@ async def _(groups: tuple = RegexGroup()):
     # 与查歌同源富谱面卡（渲染器在 core/render，无跨插件问题）；
     # 卡片主类型跟随所选谱面（选 SD 色谱显示 SD 卡）
     prefer = SongType.STANDARD if diff.type == SongType.STANDARD else None
-    card = nb_chart.song_chart_info(song, False, False, [], DEFAULT_THEME, prefer)
+    card = nb_chart.song_chart_info(song, False, False, [], theme, prefer)
     # 统计信息画入双环统计卡（样本/拟合/均值/σ/DX + 全连与评级分布）
     stats_png = stats_render.song_global_data(song, diff)
     png = _ginfo_image(card, stats_png)

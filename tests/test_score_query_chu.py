@@ -252,7 +252,9 @@ async def test_game_prefix_penetration_routing(app: App, chu_env, monkeypatch):
 
     chu_uid, mai_uid = 57001, 57002
     b = await binding_service.ensure("OneBot V11", str(chu_uid))
-    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.bind_lxns(
+        b, token="jwt-self", refresh_token="rt-self", friend_code=111
+    )
     await binding_service.set_active_game(b, GAME_CHUNITHM)
     await binding_service.ensure("OneBot V11", str(mai_uid))
 
@@ -315,7 +317,9 @@ async def test_chu_b50_self_lxns_and_public_username(app: App, chu_env):
     from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
 
     b = await binding_service.ensure("OneBot V11", "10001")
-    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.bind_lxns(
+        b, token="jwt-self", refresh_token="rt-self", friend_code=111
+    )
     await binding_service.set_active_game(b, GAME_CHUNITHM)
 
     with respx.mock(assert_all_called=True) as m:
@@ -364,11 +368,7 @@ async def test_chu_b50_self_lxns_and_public_username(app: App, chu_env):
 
 @pytest.mark.asyncio
 async def test_chu_b50_at_target_follows_sender_game(app: App, chu_env):
-    """@代查双游戏语义（D11 / §1.15）：
-    - 发起人 A 为中二态，@ 未绑定中二的目标 B（QQ 平台，且 B 在舞萌态）：
-      以 A 的中二为准，回退水鱼按 B 的 QQ 公开查中二，且绝不给 B 建行/建档；
-    - 发起人 A @ 仅有中二落雪好友码的目标 C：走开发者 API 查 C 的中二 b50。
-    """
+    """中二 @代查也只接受目标本人的 OAuth；不再回退 QQ 或好友码。"""
     import nonebot
 
     from nonebot_plugin_awmc_helper.core import store
@@ -380,8 +380,8 @@ async def test_chu_b50_at_target_follows_sender_game(app: App, chu_env):
     a = await binding_service.ensure("OneBot V11", "20001")
     await binding_service.set_active_game(a, GAME_CHUNITHM)
 
-    # 目标 B（20002）：完全未绑定；发起人中二态 @B → 水鱼按 QQ 20002 查中二，B 无落库行
-    with respx.mock(assert_all_called=True) as m:
+    # 目标 B（20002）：完全未绑定；中二态 @B → 引导目标先 OAuth，且不建行
+    with respx.mock(assert_all_called=False) as m:
         r = m.post(
             "https://www.diving-fish.com/api/chunithmprober/query/player"
         ).respond(json=_DF_PAYLOAD)
@@ -393,25 +393,36 @@ async def test_chu_b50_at_target_follows_sender_game(app: App, chu_env):
             ev = fake_group_message_event_v11(user_id=20001, message=msg)
             ctx.receive_event(bot, ev)
             _expect_session_api(ctx, 20001)
-            ctx.should_call_send(ev, _img_reply(20001), result=None, bot=bot)
+            ctx.should_call_send(
+                ev,
+                Message(
+                    [
+                        MessageSegment.at(20001),
+                        MessageSegment.text(
+                            " 对方尚未绑定中二查分器，无法代查"
+                            "（水鱼可使用「b50 <水鱼用户名>」公开代查）"
+                        ),
+                    ]
+                ),
+                result=None,
+                bot=bot,
+            )
             ctx.should_finished()
 
-    assert r.calls.last.request.content == b'{"qq":"20002"}'
-    assert chu_env[-1]["service"] == "divingfish"
-    assert chu_env[-1]["qqid"] == 20002
+    assert not r.called
     assert await store.get_binding("OneBot V11", "20002") is None
     assert await store.get_profile("OneBot V11", "20002", GAME_CHUNITHM) is None
 
-    # 目标 C（20003）：仅有中二落雪好友码（无 token）→ 走开发者 API
+    # 目标 C（20003）：仅好友码而无 OAuth → 同样拦截，不触发开发者 API
     c = await binding_service.ensure("OneBot V11", "20003")
     p_c = await binding_service.profile_of(c, GAME_CHUNITHM)
     await binding_service.bind_chunithm_friend_code(p_c, 1234567890123)
 
-    with respx.mock(assert_all_called=True) as m:
-        m.get("https://maimai.lxns.net/api/v0/chunithm/player/1234567890123").respond(
-            json={"success": True, "code": 200, "data": _LX_PLAYER}
-        )
-        m.get(
+    with respx.mock(assert_all_called=False) as m:
+        player_route = m.get(
+            "https://maimai.lxns.net/api/v0/chunithm/player/1234567890123"
+        ).respond(json={"success": True, "code": 200, "data": _LX_PLAYER})
+        bests_route = m.get(
             "https://maimai.lxns.net/api/v0/chunithm/player/1234567890123/bests"
         ).respond(json={"success": True, "code": 200, "data": _LX_BESTS})
         async with app.test_matcher(score_query.b50) as ctx:
@@ -422,11 +433,24 @@ async def test_chu_b50_at_target_follows_sender_game(app: App, chu_env):
             ev = fake_group_message_event_v11(user_id=20001, message=msg)
             ctx.receive_event(bot, ev)
             _expect_session_api(ctx, 20001)
-            ctx.should_call_send(ev, _img_reply(20001), result=None, bot=bot)
+            ctx.should_call_send(
+                ev,
+                Message(
+                    [
+                        MessageSegment.at(20001),
+                        MessageSegment.text(
+                            " 对方尚未绑定中二查分器，无法代查"
+                            "（水鱼可使用「b50 <水鱼用户名>」公开代查）"
+                        ),
+                    ]
+                ),
+                result=None,
+                bot=bot,
+            )
             ctx.should_finished()
 
-    assert chu_env[-1]["player_name"] == "ChuLxPlayer"
-    assert chu_env[-1]["service"] == "lxns"
+    assert not player_route.called
+    assert not bests_route.called
 
 
 @pytest.mark.asyncio
@@ -558,7 +582,9 @@ async def test_chu_combo50_split_and_flat(app: App, chu_env):
     from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
 
     b = await binding_service.ensure("OneBot V11", "40001")
-    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.bind_lxns(
+        b, token="jwt-self", refresh_token="rt-self", friend_code=111
+    )
     await binding_service.set_active_game(b, GAME_CHUNITHM)
 
     # 1) AJ50：拆分形态
@@ -691,7 +717,9 @@ async def test_chu_minfo_and_we_entry(app: App, chu_env):
     from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
 
     b = await binding_service.ensure("OneBot V11", "50001")
-    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.bind_lxns(
+        b, token="jwt-self", refresh_token="rt-self", friend_code=111
+    )
     await binding_service.set_active_game(b, GAME_CHUNITHM)
 
     # 1) 普通曲：id 3（快照锚，含 WE 戻挂宿主）
@@ -779,7 +807,9 @@ async def test_chu_minfo_title_lookup_and_list(app: App, chu_env):
 
     uid = 54001
     b = await binding_service.ensure("OneBot V11", str(uid))
-    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.bind_lxns(
+        b, token="jwt-self", refresh_token="rt-self", friend_code=111
+    )
     await binding_service.set_active_game(b, GAME_CHUNITHM)
 
     async def _expect(text: str, reply: Message, *, scores: "list | None" = None):
@@ -868,7 +898,9 @@ async def test_chu_minfo_jp_note(app: App, chu_env):
     from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
 
     b = await binding_service.ensure("OneBot V11", "53001")
-    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.bind_lxns(
+        b, token="jwt-self", refresh_token="rt-self", friend_code=111
+    )
     await binding_service.set_active_game(b, GAME_CHUNITHM)
     scores = [{"id": 2490, "level_index": 3, "score": 1007500}]
 
@@ -970,7 +1002,9 @@ async def test_chu_score_list(app: App, chu_env):
     catalog = chu_fixtures.make_chu_catalog()
     uid = 51001
     b = await binding_service.ensure("OneBot V11", str(uid))
-    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.bind_lxns(
+        b, token="jwt-self", refresh_token="rt-self", friend_code=111
+    )
     await binding_service.set_active_game(b, GAME_CHUNITHM)
 
     def _text_reply(user: int, text: str) -> Message:
@@ -1108,7 +1142,9 @@ async def test_chu_score_list(app: App, chu_env):
     # 5) 显式 chu 头自舞萌态穿透（D3）：舞萌态用户不切游戏直接查中二
     other = 51002
     b2 = await binding_service.ensure("OneBot V11", str(other))
-    await binding_service.bind_lxns(b2, token="jwt-self", friend_code=111)
+    await binding_service.bind_lxns(
+        b2, token="jwt-self", refresh_token="rt-self", friend_code=111
+    )
     await _run(
         tables.score_list_cmd,
         "chu 分数列表",
@@ -1170,7 +1206,9 @@ async def test_chu_recommend(app: App, chu_env, monkeypatch):
     from nonebot_plugin_awmc_helper.core.games.protocol import GAME_CHUNITHM
 
     b = await binding_service.ensure("OneBot V11", "52001")
-    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.bind_lxns(
+        b, token="jwt-self", refresh_token="rt-self", friend_code=111
+    )
     await binding_service.set_active_game(b, GAME_CHUNITHM)
 
     # 1) ULTIMA 13.7 @ 1005000（无 rating → 公式回算 15.20）→ 增益 0.65

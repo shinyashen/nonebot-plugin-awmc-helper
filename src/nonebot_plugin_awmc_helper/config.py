@@ -27,7 +27,7 @@ class Config(BaseModel):
     # 水鱼 OAuth 应用（developer-token 已由上游整体移除，相关端点于
     # 2027-01-01 停止服务，见
     # local/reference/divingfish-oauth-sunset.md；机密客户端 + 设备码绑定，
-    # 未配置时水鱼仅公开查询/Import-Token 路径可用）
+    # 未配置时无法完成水鱼绑定）
     awmc_divingfish_oauth_client_id: str | None = None
     awmc_divingfish_oauth_client_secret: str | None = None
     # 落雪开发者 token

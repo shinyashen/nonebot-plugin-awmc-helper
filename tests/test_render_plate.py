@@ -59,6 +59,38 @@ def test_plate_progress_card_smoke():
 
 
 @requires_assets
+def test_plate_progress_card_follows_theme():
+    """牌子进度底图必须按用户主题切换，不能固定 PRiSM。"""
+    import io
+
+    from PIL import Image
+
+    from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE, THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.render.plate_progress import (
+        plate_progress_bytes,
+    )
+
+    slots = [
+        {"level_index": li, "cleared": 1, "total": 2, "items": [(26 + li, li, 13.0)]}
+        for li in (3, 2, 1, 0)
+    ]
+    kwargs = {
+        "service": "DivingFish",
+        "slots": slots,
+        "total_count": 8,
+        "completed_count": 4,
+    }
+    prism = Image.open(
+        io.BytesIO(plate_progress_bytes("舞", "将", theme=THEME_PRISM_PLUS, **kwargs))
+    )
+    circle = Image.open(
+        io.BytesIO(plate_progress_bytes("舞", "将", theme=THEME_CIRCLE, **kwargs))
+    )
+    assert prism.size == circle.size
+    assert prism.getpixel((0, 0)) != circle.getpixel((0, 0))
+
+
+@requires_assets
 def test_plate_grid_circle_theme_adapts_variable_height():
     """CIRCLE 完成表底图按内容行数自适应高度，并与 PRISM 使用不同底图。"""
     from mocks import make_diff, make_song

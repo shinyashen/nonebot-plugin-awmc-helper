@@ -47,13 +47,12 @@ def _oauth_configured(monkeypatch):
 
 
 async def _lxns_binding(user_id: str, token: str):
-    from nonebot_plugin_awmc_helper.core import store
     from nonebot_plugin_awmc_helper.core.binding import binding_service
 
     binding = await binding_service.ensure("OneBot V11", user_id)
-    await binding_service.bind_lxns(binding, token=token, friend_code=123)
-    binding.lxns_refresh_token = "rt-old"
-    await store.save_binding(binding)
+    await binding_service.bind_lxns(
+        binding, token=token, refresh_token="rt-old", friend_code=123
+    )
     return binding
 
 
@@ -188,6 +187,26 @@ async def test_run_preflight_first_attempt_uses_new_token(db, monkeypatch):
 
     assert await sources._run(binding, make_coro) == "ok"
     assert seen == [new_token]
+
+
+@pytest.mark.asyncio
+async def test_run_waterfish_does_not_touch_lxns_credentials(db, monkeypatch):
+    """当前视图为水鱼时，即使账号另存落雪凭据也不触发落雪续期。"""
+    from nonebot_plugin_awmc_helper.core import sources
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+
+    binding = await _lxns_binding("50009", _jwt({"exp": time.time() - 10}))
+    binding.service = "divingfish"
+
+    async def unexpected_preflight(_binding):
+        raise AssertionError("水鱼查询不应触碰落雪凭据")
+
+    monkeypatch.setattr(binding_service, "preflight_lxns", unexpected_preflight)
+
+    async def make_coro():
+        return "ok"
+
+    assert await sources._run(binding, make_coro) == "ok"
 
 
 @pytest.mark.asyncio

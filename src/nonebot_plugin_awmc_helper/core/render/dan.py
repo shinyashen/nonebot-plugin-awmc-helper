@@ -45,6 +45,7 @@ from .tools import (
     threshold_bbox,
 )
 from .assets import assets
+from .nb_chart import fit_version_logo
 
 # ---------------------------------------------------------------- 素材定位
 
@@ -590,7 +591,7 @@ def _draw_reward(im: Image.Image, dan_id: str, logo: Image.Image | None) -> None
     """右下奖励列：版本 logo → 通关奖励（CLEAR BONUS，待换国服）→ 奖励牌
     （随机段位为 1.5 倍奖励票，底对齐绿横幅）。"""
     if logo is not None:
-        logo = fit_box(logo, LOGO_BOX, allow_upscale=True)
+        logo = fit_version_logo(logo, LOGO_BOX, min_h=None, min_w=None)
         im.alpha_composite(logo, (REWARD_CENTER - logo.width // 2, LOGO_TOP))
     bonus = fit_width(dan_asset("UI_DNM_TrackStart_Text_01.png"), BONUS_WIDTH)
     im.alpha_composite(bonus, (REWARD_CENTER - bonus.width // 2, BONUS_TOP))

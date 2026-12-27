@@ -68,8 +68,9 @@ async def _render_result(songs, page: int, binding=None) -> None:
         text = "".join(f"「{display_song_id(s)}」 {s.title}\n" for s in songs)
         await _reply(text.rstrip("\n")).finish(at_sender=True)
     entries = song_render.list_entries(songs)
+    theme = binding.theme if binding is not None and binding.theme else DEFAULT_THEME
     await (
-        UniMessage.image(raw=song_render.song_list_bytes(entries, page))
+        UniMessage.image(raw=song_render.song_list_bytes(entries, page, theme=theme))
         .text(f"第 {page} 页，共 {len(entries)} 项，可用「查歌 <标题> {page + 1}」翻页")
         .finish(at_sender=True)
     )
@@ -99,8 +100,9 @@ async def _render_jp_result(songs, page: int, binding=None) -> None:
         )
         await _reply(text.rstrip("\n") + "\n" + note).finish(at_sender=True)
     entries = song_render.list_entries(songs)
+    theme = binding.theme if binding is not None and binding.theme else DEFAULT_THEME
     await (
-        UniMessage.image(raw=song_render.song_list_bytes(entries, page))
+        UniMessage.image(raw=song_render.song_list_bytes(entries, page, theme=theme))
         .text(f"第 {page} 页，共 {len(entries)} 项\n" + note)
         .finish(at_sender=True)
     )
@@ -122,7 +124,12 @@ async def _render_query_result(
             await _render_jp_result(songs, page, binding)
             return
         if pending_fetch is not None and await _render_pending_result(
-            await pending_fetch()
+            await pending_fetch(),
+            theme=(
+                binding.theme
+                if binding is not None and binding.theme
+                else DEFAULT_THEME
+            ),
         ):
             return
     await _render_result(songs, page, binding)
@@ -131,7 +138,7 @@ async def _render_query_result(
 PENDING_NOTE = "※ 该曲机台 id 尚未收录，为新曲暂存信息（缺项以 - 显示）"
 
 
-async def _pending_card(pending: PendingSong) -> bytes:
+async def _pending_card(pending: PendingSong, *, theme: str = DEFAULT_THEME) -> bytes:
     """pending 临时卡：物化为临时 Song 走共享查歌卡渲染（「0 即 -」约定）。
 
     ID 行覆写为「ID —」（不猜 id）；分类行用 catcode 映射（未知画 -）；
@@ -148,13 +155,16 @@ async def _pending_card(pending: PendingSong) -> bytes:
         is_full=False,
         best_list=[],
         jp=True,
+        theme=theme,
         id_text="ID —",
         genre_text=pending.genre_display or "-",
         cover_path=cover,
     )
 
 
-async def _render_pending_result(pending: "list[PendingSong]") -> bool:
+async def _render_pending_result(
+    pending: "list[PendingSong]", *, theme: str = DEFAULT_THEME
+) -> bool:
     """pending 结果渲染：单首出临时卡，多首文本列表。
 
     返回是否已发送（finish）；空列表返回 False 交回调用方继续兜底。
@@ -162,7 +172,7 @@ async def _render_pending_result(pending: "list[PendingSong]") -> bool:
     if not pending:
         return False
     if len(pending) == 1:
-        png = await _pending_card(pending[0])
+        png = await _pending_card(pending[0], theme=theme)
         await _reply(PENDING_NOTE).image(raw=png).finish(at_sender=True)
     lines = []
     for p in pending:

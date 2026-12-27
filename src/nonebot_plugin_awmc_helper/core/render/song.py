@@ -12,14 +12,15 @@ from maimai_py import Song, SongType, LevelIndex
 from .fonts import FONT_HAN, FONT_MONO, FONT_RODIN, font
 from .tools import (
     WHITE,
-    TEXT_BLUE,
     CELL_COVER_80,
     DIFF_TEXT_COLORS,
     fit_text,
     text_size,
+    fit_height,
     credit_text,
     rounded_mask,
     image_to_bytes,
+    theme_text_color,
     truncate_hoshino,
     generate_frosted_card,
     tricolor_gradient_prism_plus,
@@ -27,10 +28,11 @@ from .tools import (
 from ..utils import paginate
 from .assets import assets
 from .nb_chart import major_type_of, chart_version_of, paste_version_logo
-from .theme_card import draw_credit
+from .theme_card import theme_bg, draw_credit
 from ...constants import (
     GENRE_TO_ZH,
-    THEME_PRISM_PLUS,
+    THEME_CIRCLE,
+    DEFAULT_THEME,
     ds_text,
     version_zh,
     chart_display_id,
@@ -175,7 +177,11 @@ def list_entry_id(song: Song, entry_type: SongType) -> int:
 
 
 def draw_song_list(
-    entries: "list[tuple[Song, SongType]]", page: int = 1, per_page: int = 25
+    entries: "list[tuple[Song, SongType]]",
+    page: int = 1,
+    per_page: int = 25,
+    *,
+    theme: str = DEFAULT_THEME,
 ) -> Image.Image:
     """搜索结果列表图（Hoshino song_list 版式，默认 25 条/页）。
 
@@ -191,30 +197,40 @@ def draw_song_list(
     lines = -(-len(page_data) // 2)  # 两列行数（Hoshino sum(divmod(n,2)) 同值）
     height = 200 + lines * 145 + 200
 
-    # 以下 PRiSM 装饰底为 Hoshino song_list 版式的 1000 宽变体：各素材的缩放
-    # 与摆放同 tools.generate_prism_bg 的 1400 宽版式**刻意不同源**（几何全异），
-    # 勿合并，否则列表页视觉回归
-    im = tricolor_gradient_prism_plus(1000, height)
-    im.alpha_composite(assets.pic("aurora.png").resize((1000, 174)))
-    im.alpha_composite(assets.pic("bg_shines.png").resize((1000, 442)))
-    pattern = assets.pic("pattern.png").resize((1000, 256))
-    for h in range(height // 256 + 1):
-        im.alpha_composite(pattern, (0, (256 + 6) * h))
-    im.alpha_composite(
-        assets.pic("rainbow.png").resize((550, 288)), (225, height - 435)
-    )
-    im.alpha_composite(
-        assets.pic("rainbow_bottom.png").resize((786, 164)), (107, height - 260)
-    )
+    if theme == THEME_CIRCLE:
+        im = theme_bg(theme, height, width=1000)
+    else:
+        # PRiSM 装饰底为 Hoshino song_list 版式的 1000 宽变体：各素材的
+        # 缩放与摆放同 1400 宽版式**刻意不同源**，勿合并。
+        im = tricolor_gradient_prism_plus(1000, height)
+        im.alpha_composite(assets.pic("aurora.png").resize((1000, 174)))
+        im.alpha_composite(assets.pic("bg_shines.png").resize((1000, 442)))
+        pattern = assets.pic("pattern.png").resize((1000, 256))
+        for h in range(height // 256 + 1):
+            im.alpha_composite(pattern, (0, (256 + 6) * h))
+        im.alpha_composite(
+            assets.pic("rainbow.png").resize((550, 288)), (225, height - 435)
+        )
+        im.alpha_composite(
+            assets.pic("rainbow_bottom.png").resize((786, 164)), (107, height - 260)
+        )
 
     im = generate_frosted_card(im, (50, 150, 950, 150 + lines * 145 + 100), alpha=0.2)
-    im.alpha_composite(
-        assets.pic("chara_left.png", THEME_PRISM_PLUS).resize((156, 187)), (800, 0)
-    )
-    im.alpha_composite(assets.pic("moon.png").resize((120, 120)), (60, 20))
-    if (logo := assets.pic_optional("maimai でらっくす PRiSM PLUS.png")) is not None:
+    chara = assets.pic("chara_left.png", theme)
+    if theme == THEME_CIRCLE:
+        chara = fit_height(chara, 187)
+        im.alpha_composite(chara, (956 - chara.width, 0))
+    else:
+        im.alpha_composite(chara.resize((156, 187)), (800, 0))
+    if theme == THEME_CIRCLE:
+        logo = assets.pic_optional("logo.png", theme)
+    else:
+        im.alpha_composite(assets.pic("moon.png").resize((120, 120)), (60, 20))
+        logo = assets.pic_optional("maimai でらっくす PRiSM PLUS.png")
+    if logo is not None:
         im.alpha_composite(logo.resize((210, 101)), (15, 20))
     draw = ImageDraw.Draw(im)
+    text_color = theme_text_color(theme)
 
     x_gap, y_gap, start_x, start_y = 450, 145, 70, 200
     for num, (song, entry_type) in enumerate(page_data):
@@ -242,7 +258,7 @@ def draw_song_list(
             (x + 50, y + 105),
             str(list_entry_id(song, entry_type)),
             font=font(15, FONT_RODIN),
-            fill=TEXT_BLUE,
+            fill=text_color,
             anchor="mm",
         )
         title = truncate_hoshino(song.title, 20)
@@ -250,7 +266,7 @@ def draw_song_list(
             (x + 100, y + 25),
             title,
             font=font(20, FONT_RODIN),
-            fill=TEXT_BLUE,
+            fill=text_color,
             anchor="lm",
         )
         artist = truncate_hoshino(song.artist, 26)
@@ -258,21 +274,21 @@ def draw_song_list(
             (x + 100, y + 50),
             artist,
             font=font(12, FONT_RODIN),
-            fill=TEXT_BLUE,
+            fill=text_color,
             anchor="lm",
         )
         draw.text(
             (x + 100, y + 80),
             f"BPM: {song.bpm}",
             font=font(15, FONT_RODIN),
-            fill=TEXT_BLUE,
+            fill=text_color,
             anchor="lm",
         )
         draw.text(
             (x + 230, y + 80),
             GENRE_TO_ZH.get(song.genre, song.genre.value),
             font=font(12, FONT_HAN),
-            fill=TEXT_BLUE,
+            fill=text_color,
             anchor="lm",
         )
         # 条目类型定侧：只画该类型组的定数
@@ -291,7 +307,7 @@ def draw_song_list(
         (500, 70),
         "曲目列表",
         font=font(55, FONT_RODIN),
-        fill=TEXT_BLUE,
+        fill=text_color,
         anchor="mm",
         stroke_width=3,
         stroke_fill=WHITE,
@@ -300,13 +316,13 @@ def draw_song_list(
         (500, height - 100),
         f"Page {page}/{total}",
         font=font(35, FONT_RODIN),
-        fill=TEXT_BLUE,
+        fill=text_color,
         anchor="mm",
         stroke_width=3,
         stroke_fill=WHITE,
     )
     draw_credit(
-        draw, 500, height - 30, credit_text(), color=TEXT_BLUE, size=18, stroke=3
+        draw, 500, height - 30, credit_text(), color=text_color, size=18, stroke=3
     )
     return im
 
@@ -316,6 +332,10 @@ def song_card_bytes(song: Song) -> bytes:
 
 
 def song_list_bytes(
-    entries: "list[tuple[Song, SongType]]", page: int = 1, per_page: int = 25
+    entries: "list[tuple[Song, SongType]]",
+    page: int = 1,
+    per_page: int = 25,
+    *,
+    theme: str = DEFAULT_THEME,
 ) -> bytes:
-    return image_to_bytes(draw_song_list(entries, page, per_page))
+    return image_to_bytes(draw_song_list(entries, page, per_page, theme=theme))

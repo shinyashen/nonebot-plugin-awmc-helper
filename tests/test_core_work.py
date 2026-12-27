@@ -160,6 +160,11 @@ async def test_aliases_of_inherit_with_strip_and_exclude(db):
     mai_native, mai_inherited = await work.aliases_of(GAME_MAI, 39)
     assert mai_native == ["[宴]larva", "ラルヴァdx", "毛毛虫"]
     assert mai_inherited == []
+    # 中二原生别名同样反向继承到舞萌，并沿用同一套去后缀规则。
+    await store.save_chu_aliases("lxns", {525: ["幼虫dx"]})
+    mai_native, mai_inherited = await work.aliases_of(GAME_MAI, 39)
+    assert mai_native == ["[宴]larva", "ラルヴァdx", "毛毛虫"]
+    assert mai_inherited == ["幼虫"]
 
 
 @pytest.mark.asyncio

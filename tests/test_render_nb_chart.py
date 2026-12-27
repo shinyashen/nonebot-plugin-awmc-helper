@@ -211,6 +211,15 @@ def test_fit_clamps_to_box():
     assert abs(out.width / out.height - 700 / 500) < 0.05
 
 
+def test_fit_without_floors_fills_box_after_trim():
+    """无视觉下限模式：裁透明留白后直接等比适配槽位（段位奖励栏）。"""
+    from nonebot_plugin_awmc_helper.core.render.nb_chart import fit_version_logo
+
+    out = fit_version_logo(_make_logo(948, 708), (166, 96), min_h=None, min_w=None)
+    assert out.size == (129, 96)
+    assert abs(out.width / out.height - 948 / 708) < 0.02
+
+
 def test_fit_small_source_upscaled():
     """小尺寸源图（国服旧世代 332×160 级别）：等比放大到下限而非原样贴上。"""
     from nonebot_plugin_awmc_helper.core.render.nb_chart import fit_version_logo

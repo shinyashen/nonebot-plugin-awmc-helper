@@ -285,7 +285,9 @@ async def test_chu_what_rise_cmd(app: App, chu_env, monkeypatch):
 
     await _chu_user("41006")
     b = await binding_service.ensure("OneBot V11", "41006")
-    await binding_service.bind_lxns(b, token="jwt-self", friend_code=111)
+    await binding_service.bind_lxns(
+        b, token="jwt-self", refresh_token="rt-self", friend_code=111
+    )
     await binding_service.set_active_game(b, GAME_CHUNITHM)
 
     src = source_for(GAME_CHUNITHM, SERVICE_LXNS)

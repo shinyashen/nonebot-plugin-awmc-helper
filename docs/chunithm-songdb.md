@@ -257,8 +257,8 @@ song_id 空间跨游戏重叠；旧库一次性迁移脚本不入库，部署机
   game=chunithm）；游戏级开关与「切换游戏」、帮助双视角入口（§9）。
 - **C2（✅ 2026-12-04）**：`user_game_profile` 每游戏档案拆表（站点凭据两游戏
   通用留 `user_binding`，舞萌侧读路径镜像 + 双写）、落雪/水鱼双查分源
-  （`ChuLxnsSource` 个人 API + 好友码开发者 API + `Capability.TREND`；
-  `ChuDivingFishSource` 公开 `query/player` + `player/records` Bearer/Import-Token）、
+  （`ChuLxnsSource` OAuth 个人 API + `Capability.TREND`；
+  `ChuDivingFishSource` OAuth `query/player` + Bearer `player/records`）、
   绑定按数据源不分游戏（原「绑定中二落雪」指令已撤销；「绑定落雪」完成后
   自动同步中二侧）、`数据源`/`主题`/`我的绑定`
   按游戏隔离、复用 `core/binding.py` 的 `@代查` 双游戏、b50（B30+N20）薄荷成绩卡

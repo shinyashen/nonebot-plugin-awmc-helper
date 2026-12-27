@@ -52,7 +52,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from nonebot_plugin_localstore import get_data_dir
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..constants import DX_ID_OFFSET, DEFAULT_THEME, SERVICE_DIVINGFISH
+from ..constants import (
+    SERVICE_NET,
+    DX_ID_OFFSET,
+    SERVICE_LXNS,
+    DEFAULT_THEME,
+    SERVICE_DIVINGFISH,
+)
 
 # Python 3.12 起 sqlite3 内置 datetime adapter 标为弃用；显式注册同格式适配器，
 # 消除每次写时间列时的 DeprecationWarning，并保持既有
@@ -62,7 +68,7 @@ sqlite3.register_adapter(datetime, lambda value: value.isoformat(" "))
 # 游戏注册键：单一事实源在 core.games.protocol（多游戏共享协议，D2），
 # 本模块 re-export 供枢纽层与本地别名的 game 列消费（core.work 同样从
 # 本模块 re-export，既有导入面不变）
-from .games.protocol import GAME_MAIMAI, GAME_CHUNITHM  # noqa: F401  # re-export
+from .games.protocol import GAME_MAIMAI, GAME_CHUNITHM
 
 # ---------------------------------------------------------------------------
 # 表定义
@@ -90,6 +96,7 @@ class UserBinding(TableBase, table=True):
     user_id: str = Field(primary_key=True)
     service: str = Field(default=SERVICE_DIVINGFISH)  # divingfish / lxns / net
     divingfish_username: str | None = Field(default=None)
+    # 旧版人工凭据列仅保留迁移兼容，运行路径不再读取或写入。
     divingfish_import_token: str | None = Field(default=None)
     # 水鱼 OAuth 设备码绑定：映射本体在授权服务器侧（ref 摘要换票），
     # 本地只存「已完成 consent」标志与水鱼用户 ID（诊断/展示用）
@@ -662,6 +669,7 @@ async def init_db() -> None:
     """
     await init_plugin_db(get_engine(), SQLModel.metadata)
     await _migrate_columns()
+    await _normalize_service_preferences()
     await _migrate_default_theme_to_circle()
 
 
@@ -814,6 +822,133 @@ async def _migrate_columns() -> None:
 
 
 _DEFAULT_THEME_MIGRATION_KEY = "migrate_default_theme_circle_v1"
+
+
+async def _normalize_service_preferences() -> None:
+    """清掉数据库迁移后可能残留的悬空数据源选择。
+
+    两个国服源已统一为 OAuth：旧 Import-Token、落雪人工 Token、好友码或
+    公开用户名均不再算可用绑定。这里把使用这些旧凭据的选择清成空串，不
+    自动改选另一个数据源——用户需重新 OAuth 绑定或发送「数据源」选择，
+    避免跨源静默换一份成绩。舞萌档案是绑定行的镜像，同步为空；中二档案
+    同样要求对应站点 OAuth 凭据链。
+
+    幂等执行：有效选择保持原值，空串不会再次命中条件；以后凭据被迁移或
+    人工清理后也能自动回收悬空状态。
+    """
+    async with get_engine().begin() as conn:
+        bindings = await conn.execute(
+            text(
+                """
+                UPDATE user_binding
+                SET service = ''
+                WHERE service IS NULL
+                   OR service NOT IN (:divingfish, :lxns, :net)
+                   OR (
+                       service = :lxns
+                       AND (
+                           COALESCE(lxns_token, '') = ''
+                           OR COALESCE(lxns_refresh_token, '') = ''
+                       )
+                   )
+                   OR (
+                       service = :net
+                       AND (
+                           COALESCE(net_sega_id, '') = ''
+                           OR COALESCE(net_password, '') = ''
+                       )
+                   )
+                   OR (
+                       service = :divingfish
+                       AND divingfish_oauth = 0
+                   )
+                """
+            ),
+            {
+                "divingfish": SERVICE_DIVINGFISH,
+                "lxns": SERVICE_LXNS,
+                "net": SERVICE_NET,
+            },
+        )
+        # 舞萌档案无条件跟随绑定行，清除历史双写漂移。
+        await conn.execute(
+            text(
+                """
+                UPDATE user_game_profile
+                SET service = COALESCE(
+                    (
+                        SELECT b.service
+                        FROM user_binding AS b
+                        WHERE b.platform = user_game_profile.platform
+                          AND b.user_id = user_game_profile.user_id
+                    ),
+                    ''
+                )
+                WHERE game = :maimai
+                """
+            ),
+            {"maimai": GAME_MAIMAI},
+        )
+        profiles = await conn.execute(
+            text(
+                """
+                UPDATE user_game_profile
+                SET service = ''
+                WHERE game = :chunithm
+                  AND (
+                      service IS NULL
+                      OR service NOT IN (:divingfish, :lxns)
+                      OR (
+                          service = :lxns
+                          AND (
+                              COALESCE(
+                                  (
+                                      SELECT b.lxns_token
+                                      FROM user_binding AS b
+                                      WHERE b.platform = user_game_profile.platform
+                                        AND b.user_id = user_game_profile.user_id
+                                  ),
+                                  ''
+                              ) = ''
+                              OR COALESCE(
+                                  (
+                                      SELECT b.lxns_refresh_token
+                                      FROM user_binding AS b
+                                      WHERE b.platform = user_game_profile.platform
+                                        AND b.user_id = user_game_profile.user_id
+                                  ),
+                                  ''
+                              ) = ''
+                          )
+                      )
+                      OR (
+                          service = :divingfish
+                          AND COALESCE(
+                              (
+                                  SELECT b.divingfish_oauth
+                                  FROM user_binding AS b
+                                  WHERE b.platform = user_game_profile.platform
+                                    AND b.user_id = user_game_profile.user_id
+                              ),
+                              0
+                          ) = 0
+                      )
+                  )
+                """
+            ),
+            {
+                "chunithm": GAME_CHUNITHM,
+                "divingfish": SERVICE_DIVINGFISH,
+                "lxns": SERVICE_LXNS,
+            },
+        )
+    cleared_bindings = int(bindings.rowcount or 0)
+    cleared_profiles = int(profiles.rowcount or 0)
+    if cleared_bindings or cleared_profiles:
+        logger.warning(
+            f"store：清除了悬空数据源选择（绑定 {cleared_bindings} 条、"
+            f"档案 {cleared_profiles} 条），相关用户需重新绑定或显式选择数据源"
+        )
 
 
 async def _migrate_default_theme_to_circle() -> None:

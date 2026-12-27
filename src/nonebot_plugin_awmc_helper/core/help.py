@@ -140,11 +140,8 @@ def _builtin_guide_score() -> Guide:
         ),
         steps=[
             GuideStep(
-                text=(
-                    "绑定水鱼（OAuth 授权——导分/写成绩的唯一途径；"
-                    "Import-Token 仅补全量成绩读取）："
-                ),
-                commands=("绑定水鱼", "绑定水鱼token"),
+                text=("绑定水鱼（OAuth 授权——查分与成绩写入统一使用）："),
+                commands=("绑定水鱼",),
             ),
             GuideStep(
                 text="绑定落雪（可选，推荐两个都绑以互通数据）：",

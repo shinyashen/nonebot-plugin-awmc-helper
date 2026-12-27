@@ -117,7 +117,7 @@ NoneBot2 的「舞萌DX」(maimaiDX) 街机音游辅助插件：查歌、别名�
 | `awmc_static_path` | ✔ | 无 | 素材包 static 目录绝对路径 |
 | `awmc_disabled_plugins` | 否 | `[]` | 停用的子插件目录名列表，如 `["arcade","guess"]` |
 | `awmc_default_provider` | 否 | `divingfish` | 默认查分器 `divingfish` / `lxns` |
-| `awmc_divingfish_oauth_client_id` / `awmc_divingfish_oauth_client_secret` | 否 | 无 | 水鱼 OAuth 应用（`绑定水鱼` 必需；未配置时水鱼仅公开查询/Import-Token 路径可用） |
+| `awmc_divingfish_oauth_client_id` / `awmc_divingfish_oauth_client_secret` | 否 | 无 | 水鱼 OAuth 应用（`绑定水鱼` 必需；未配置时无法完成水鱼绑定） |
 | `awmc_lxns_developer_token` | 否 | 无 | 落雪开发者 token |
 | `awmc_lxns_client_id` / `awmc_lxns_client_secret` / `awmc_lxns_redirect_uri` | 否 | 无 | 落雪 OAuth 应用（`绑定落雪` 必需） |
 | `awmc_yuzu_proxy` | 否 | `false` | 柚子 API 走 `.cn` 中转域 |
@@ -161,7 +161,7 @@ NoneBot2 的「舞萌DX」(maimaiDX) 街机音游辅助插件：查歌、别名�
 
 - 运行时数据（绑定、群开关、本地别名、机厅、数据快照）统一存放在
   localstore 数据目录下的 `awmc.db`（SQLite）；
-- 用户的查分器凭据（水鱼 OAuth/Import-Token、落雪个人 token、日服 SEGA 密码）
+- 用户的查分器凭据（水鱼/落雪 OAuth token 链、日服 SEGA 密码）
   同样只落盘于该数据库，请妥善保管服务器与数据目录的访问权限；
 - 曲库数据每次刷新成功后快照入库，断网时自动降级为上次快照。
 

@@ -96,9 +96,8 @@ await binding_service.set_theme(binding, theme) -> None
 await binding_service.resolve_query(platform, sender_id, at_target)
 #   代查目标绑定解析：无 at 自动建行；有 at 只读，QQ 平台未绑定回退水鱼公开查询
 await binding_service.refresh_lxns(binding) -> str   # "refreshed"/"dead"/"skip"
-await binding_service.bind_divingfish_username / bind_divingfish_token
-await binding_service.bind_divingfish_oauth(...)     # OAuth 凭据落库
-await binding_service.bind_lxns(...)
+await binding_service.bind_divingfish_oauth(...)     # 水鱼 OAuth 凭据落库
+await binding_service.bind_lxns(...)                 # 落雪 OAuth token 链落库
 await binding_service.bind_net(platform, user_id, sega_id, password)  # 日服 NET
 
 pending_bindings.start(platform, user_id, kind, ttl=1200)
@@ -124,7 +123,7 @@ await score_service.notify_fetch_if_needed(binding)           # NET 慢查询前
 # 数据源注册表（能力域由各 Source 声明，适用性标注自动派生）
 class Capability(str, Enum)   # B50/MINFO/SCORES_ALL/PLATES/PLAYER/MY_RANKING
 SOURCES: dict[str, SourceBase]
-source_of(service) -> SourceBase
+source_of(service) -> SourceBase      # 未知键抛 UserScoreError，不回落水鱼
 command_hints(service) -> str     # 指令支持清单（帮助「数据源」详情用）
 support_note(cap) -> str | None   # 能力不支持时的用户提示（无则 None）
 UserScoreError                    # message 为用户可读文案（sources 定义）
@@ -301,7 +300,7 @@ chu_song_service.aliases_of(song_id) -> tuple[native, inherited]
 ```python
 # core.sources（数据源注册表，键 = (game, service) 二维）
 SOURCES: dict[tuple[str, str], SourceBase]
-source_of(service) -> SourceBase             # 舞萌面兼容层（D13 签名不变）
+source_of(service) -> SourceBase             # 舞萌面兼容层；未知键抛 UserScoreError（D13 签名不变）
 source_for(game, service) -> SourceBase | None   # 二维查表；该游戏无此源返回 None
 Capability(str, Enum)                        # B50/MINFO/SCORES_ALL/PLATES/PLAYER
                                              # /MY_RANKING/TREND（TREND 仅落雪中二）
@@ -324,10 +323,12 @@ resolve_query_binding_game(session, event, game, *, unbound_hint=None)
 SessionGameQueryBinding(game, unbound_hint=None)   # handler DI 依赖工厂形态
 ```
 
-站点级凭据（落雪 OAuth token 链、水鱼 OAuth/Import-Token/用户名）一次授权
+站点级凭据（落雪 OAuth token 链、水鱼 OAuth）一次授权
 舞萌/中二通用，存 `user_binding`；每游戏独立的 `service`/`theme`/落雪好友码/
 NET 凭据存 `user_game_profile`，舞萌侧读路径镜像到 `UserBinding` 内存字段
 （存量消费面零变化）。「绑定落雪」完成后自动同步中二侧好友码与数据源。
+两个国服源的用户凭据均只接受 OAuth；用户名与好友码只作为授权后学到的
+公开查询/展示标识，不再单独构成查询凭据。
 
 
 ## games（中二条件组合查询与查分族扩展，C3）

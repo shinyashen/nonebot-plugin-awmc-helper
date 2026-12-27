@@ -443,6 +443,80 @@ async def test_local_alias_hot_reload_normalized(songs):
 
 
 @pytest.mark.asyncio
+async def test_inherited_alias_index_and_adapter(songs):
+    """舞萌 CN 索引与游戏适配器都消费 ``music_work`` 的中二原生别名。"""
+    from nonebot_plugin_awmc_helper.core import work, store
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.core.games.registry import adapter_of
+
+    async with store.session() as session:
+        session.add(
+            store.SongRow(
+                id=8,
+                title="True Love Song",
+                artist="Kai/クラシック「G線上のアリア」",
+            )
+        )
+        session.add(
+            store.ChuSongRow(
+                id=2601,
+                title="True Love Song",
+                artist="Kai/クラシック「G線上のアリア」",
+            )
+        )
+        await session.commit()
+    await store.save_chu_aliases("lxns", {2601: ["中二共享"]})
+    await work.rebuild_music_work()
+
+    groups = await song_service.alias_groups_of(8)
+    assert groups is not None
+    assert "糖糖" in groups[0]
+    assert groups[1] == ["中二共享"]
+    assert [song.id for song in await song_service.by_alias("中二共享")] == [8]
+
+    adapter = adapter_of("maimai")
+    assert adapter is not None
+    native, inherited = await adapter.aliases_of(8)
+    assert "糖糖" in native
+    assert inherited == ["中二共享"]
+
+
+@pytest.mark.asyncio
+async def test_jp_alias_cold_cache_preserves_query_keyword(songs, monkeypatch):
+    """日服别名冷缓存构建不得用循环变量覆盖本次查询参数。"""
+    from mocks import make_diff, make_song
+
+    from nonebot_plugin_awmc_helper.core import work
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    jp_songs = {
+        2044: make_song(2044, "うたかたのせかいで", diffs=[make_diff()]),
+        2068: make_song(2068, "Happy Halloween", diffs=[make_diff()]),
+    }
+
+    async def fake_jp_map():
+        return jp_songs
+
+    async def fake_merged_lib():
+        return {}
+
+    async def fake_groups(game, song_ids, *, native_override=None):
+        return {
+            2044: ([], ["泡沫世界"]),
+            2068: (["三折叠"], []),
+        }
+
+    monkeypatch.setattr(song_service, "_jp_songs_map", fake_jp_map)
+    monkeypatch.setattr(song_service, "_merged_lib", fake_merged_lib)
+    monkeypatch.setattr(work, "alias_groups_many", fake_groups)
+    song_service._jp_alias_cache = None
+
+    got, strip_info = await song_service.jp_by_alias_detail("泡沫世界")
+    assert [song.id for song in got] == [2044]
+    assert strip_info is None
+
+
+@pytest.mark.asyncio
 async def test_jp_title_fallback(songs, tmp_path):
     """国服标题未命中 → 日服视图标题子串匹配（Q32）。"""
     from nonebot_plugin_awmc_helper.core import store

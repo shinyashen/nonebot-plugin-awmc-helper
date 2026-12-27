@@ -288,6 +288,7 @@ async def plate_progress_overview(
         )
     slots = slots[::-1]
     service = service_display(binding)
+    theme = binding.theme or DEFAULT_THEME
     png = plate_progress_bytes(
         version,
         kind,
@@ -295,6 +296,7 @@ async def plate_progress_overview(
         slots=slots,
         total_count=len(info),
         completed_count=completed_count,
+        theme=theme,
     )
     if version == PLATE_LATEST_CHAR:
         # 「未」非官方牌名：进度总览同完成表，发图前告知具体版本名
@@ -382,6 +384,8 @@ async def combo_progress_card(
 
     service = service_display(binding)
 
+    theme = binding.theme or DEFAULT_THEME
+
     def played_rows(count: int) -> int:
         return max(_PROGRESS_MIN_ROWS, -(-count // _PROGRESS_PLAYED_PER_ROW))
 
@@ -410,7 +414,7 @@ async def combo_progress_card(
             * _PROGRESS_NOTPLAYED_ROW_HEIGHT
             + _PROGRESS_SECTION_HEAD
         )
-        card = DrawScore(150 + c_y + u_y + n_y, service=service)
+        card = DrawScore(150 + c_y + u_y + n_y, service=service, theme=theme)
         # 条件形态文案：level=规范化条件串（评级档大写）、plan 后缀置空
         # （避免「14+sss+SSSP」连串）、页脚达标线=条件 label（SSS+ 而非
         # 枚举名 SSSP）
@@ -430,7 +434,7 @@ async def combo_progress_card(
         total_pages, real = score_list_page(len(data), page)
         display = data[(real - 1) * SCORE_LIST_PER_PAGE : real * SCORE_LIST_PER_PAGE]
         y_size = played_rows(len(display)) * _PROGRESS_PLAYED_ROW_HEIGHT
-        card = DrawScore(240 + y_size + 120, service=service)
+        card = DrawScore(240 + y_size + 120, service=service, theme=theme)
         png = card.draw_category(
             "completed" if category == "已完成" else "unfinished",
             data,
@@ -442,7 +446,7 @@ async def combo_progress_card(
             max(_PROGRESS_MIN_ROWS, -(-len(notplayed) // _PROGRESS_NOTPLAYED_PER_ROW))
             * _PROGRESS_NOTPLAYED_ROW_HEIGHT
         )
-        card = DrawScore(max(240 + y_size + 120, 600), service=service)
+        card = DrawScore(max(240 + y_size + 120, 600), service=service, theme=theme)
         png = card.draw_category("notplayed", notplayed)
     await UniMessage.image(raw=png).finish(at_sender=True)
 
@@ -460,7 +464,8 @@ async def combo_score_list_card(binding, conds, cond_text: str, page: int) -> No
     # NB 高度公式已下沉 core（pc 列表等第三方扩展共用）
     plc = score_list_height(len(matched), real, end_page)
     service = service_display(binding)
-    card = DrawScore(SCORE_LIST_HEAD_HEIGHT + plc, service=service)
+    theme = binding.theme or DEFAULT_THEME
+    card = DrawScore(SCORE_LIST_HEAD_HEIGHT + plc, service=service, theme=theme)
     png = card.draw_score_list(cond_text, matched, real, end_page)
     await UniMessage.image(raw=png).finish(at_sender=True)
 
@@ -496,12 +501,13 @@ async def cond_table_reply(
     # 日服视图禁用国服预渲染文件底图（网格=国服全量谱面，与日服曲集不一致
     # → 盖章错位/曲集缺漏）：单等级表按 entries 现算（不落盘，条件版同口径）
     use_file = score_service.view_of(binding.service) != "jp"
+    theme = binding.theme or DEFAULT_THEME
 
     if suffix == "定数表":
         # 单等级条件走文件底图 + Level. 前缀（收编等价；页码无页概念，忽略）
         if len(parsed) == 1 and parsed[0].ctype is CondType.LEVEL:
             png = await table_template.rating_table_text_bytes(
-                parsed[0].value, entries, use_file=use_file
+                parsed[0].value, entries, use_file=use_file, theme=theme
             )
             await UniMessage.image(raw=png).finish(at_sender=True)
         # 跨等级条件分页（40 行/页）：显式页码只渲对应页（越界提示范围），
@@ -514,12 +520,12 @@ async def cond_table_reply(
             )
         if explicit:
             png = await table_template.rating_table_cond_text_page_bytes(
-                pages[page - 1], header, idx=page - 1, total=total
+                pages[page - 1], header, idx=page - 1, total=total, theme=theme
             )
             await UniMessage.image(raw=png).finish(at_sender=True)
         pngs = [
             await table_template.rating_table_cond_text_page_bytes(
-                pg, header, idx=i, total=total
+                pg, header, idx=i, total=total, theme=theme
             )
             for i, pg in enumerate(pages)
         ]
@@ -533,7 +539,6 @@ async def cond_table_reply(
     # 大图管线；其余条件现算底图。checker 驱动盖章三态背景（QoL）
     checker, plan_word, _ = plan_of(parsed)
     plan = plan_word if plan_word in ("fc", "fcp", "ap", "fs", "fdx", "fsp") else None
-    theme = binding.theme or DEFAULT_THEME
     scores = await score_service.get_scores_all(binding, notify_slow=slow_notice())
     level_conds = [c for c in parsed if c.ctype is CondType.LEVEL]
     # 恰一个等级条件且无其他谱面条件 → 等价旧「<等级>完成表」，走文件底图
@@ -566,7 +571,7 @@ async def cond_table_reply(
     # 底图为定数节文件底图，仅跨等级条件（single_level=None）为标级大类
     if single_level is not None:
         im = await table_template.rating_table_base_image(
-            entries, single_level, use_file=use_file
+            entries, single_level, use_file=use_file, theme=theme
         )
         png = draw_rating_table_cond(
             im,
@@ -600,7 +605,7 @@ async def cond_table_reply(
         page_groups = pages[idx]
         page_entries = [pair for charts in page_groups.values() for pair in charts]
         im = await table_template.rating_table_base_image(
-            page_entries, None, use_file=use_file
+            page_entries, None, use_file=use_file, theme=theme
         )
         pngs.append(
             draw_rating_table_cond(

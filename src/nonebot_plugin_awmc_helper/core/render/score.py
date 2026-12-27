@@ -1,6 +1,6 @@
 """推分 / 等级进度 / 分数列表行卡体系（NB core/image/score.py 的移植）。
 
-视觉基座：PRiSM PLUS 三色渐变底 + aurora/星光/彩虹/底纹装饰层，难度行卡用
+视觉基座随绑定主题切换（PRiSM 渐变 / CIRCLE 主题底图），难度行卡用
 ``b50_score_*.png``（成绩）与 ``rise_score_*.png``（推分）素材，坐标对齐 NB 版。
 底图尺寸由调用方按数据量计算后传入（NB handler 同款约定）。
 """
@@ -14,21 +14,21 @@ from maimai_py.models import SongDifficulty
 from .fonts import FONT_HAN, FONT_NUM, FONT_RODIN, font
 from .tools import (
     WHITE,
-    TEXT_BLUE,
     CELL_COVER_80,
     ID_TEXT_COLORS,
     DIFF_TEXT_COLORS,
     credit_text,
     image_to_bytes,
+    theme_text_color,
     truncate_hoshino,
-    generate_prism_bg,
 )
 from .assets import assets
 from .best50 import draw_score_row
 from .nb_chart import major_type_of
+from .theme_card import theme_bg
 from ...constants import (
+    DEFAULT_THEME,
     LEVEL_INDEX_EN,
-    THEME_PRISM_PLUS,
     ds_text,
     root_song_id,
     chart_display_id,
@@ -39,10 +39,6 @@ from .table_layout import (
     SCORE_ROW_START_X,
     SCORE_ROW_COL_STEP,
 )
-
-# 难度文字色 / 谱面 id 色（NB AssetsImage 同源，tools 单源）
-_DEFAULT_TEXT_COLOR = TEXT_BLUE
-
 
 SCORE_LIST_PER_PAGE = 80
 """分数列表每页行数（tables 条件列表与第三方扩展共用）。"""
@@ -82,13 +78,17 @@ def score_list_height(total: int, page: int, end_page: int) -> int:
 class DrawScore:
     """行卡画布：构造时生成装饰底图，draw_* 系列输出成品 bytes。"""
 
-    def __init__(self, height: int, *, service: str | None = None) -> None:
-        # 行卡画布固定 prism_plus 版式（generate_prism_bg 渐变与装饰层均
-        # prism_plus 专属，无 circle 变体）——非「默认主题」语义，勿改常量
-        theme = THEME_PRISM_PLUS
-        im = generate_prism_bg(height)
+    def __init__(
+        self,
+        height: int,
+        *,
+        service: str | None = None,
+        theme: str = DEFAULT_THEME,
+    ) -> None:
+        im = theme_bg(theme, height, width=1400)
         self._im = im
         self._theme = theme
+        self._text_color = theme_text_color(theme)
         self._title_bg = assets.pic("title.png", theme)
         self._title_lengthen_bg = assets.pic("title_lengthen.png", theme)
         # NB 版式：装饰层先贴，标题底图与文字随后（构造时只备料）
@@ -219,7 +219,7 @@ class DrawScore:
             (450, 68),
             "旧版本谱面推荐",
             font=font(18, FONT_HAN),
-            fill=_DEFAULT_TEXT_COLOR,
+            fill=self._text_color,
             anchor="mm",
         )
         self._while_rise_pic(old, 200)
@@ -228,7 +228,7 @@ class DrawScore:
             (950, 68),
             "新版本谱面推荐",
             font=font(18, FONT_HAN),
-            fill=_DEFAULT_TEXT_COLOR,
+            fill=self._text_color,
             anchor="mm",
         )
         self._while_rise_pic(new, 700)
@@ -238,14 +238,14 @@ class DrawScore:
             (700, height - 84),
             "「谱面推荐不使用任何算法，仅供参考」",
             font=font(25, FONT_HAN),
-            fill=_DEFAULT_TEXT_COLOR,
+            fill=self._text_color,
             anchor="mm",
         )
         dr.text(
             (700, height - 36),
             self._design_text(),
             font=font(18, FONT_HAN),
-            fill=_DEFAULT_TEXT_COLOR,
+            fill=self._text_color,
             anchor="mm",
             stroke_width=2,
             stroke_fill=WHITE,
@@ -315,7 +315,7 @@ class DrawScore:
             (700, y),
             text,
             font=font(size, FONT_HAN),
-            fill=_DEFAULT_TEXT_COLOR,
+            fill=self._text_color,
             anchor="mm",
         )
         if hint:
@@ -323,7 +323,7 @@ class DrawScore:
                 (1300, y),
                 hint,
                 font=font(20, FONT_HAN),
-                fill=_DEFAULT_TEXT_COLOR,
+                fill=self._text_color,
                 anchor="rm",
                 stroke_width=2,
                 stroke_fill=WHITE,
@@ -340,14 +340,14 @@ class DrawScore:
             (700, text_y),
             text,
             font=font(size, FONT_HAN),
-            fill=_DEFAULT_TEXT_COLOR,
+            fill=self._text_color,
             anchor="mm",
         )
         dr.text(
             (700, self._im.size[1] - 30),
             self._design_text(),
             font=font(25, FONT_HAN),
-            fill=_DEFAULT_TEXT_COLOR,
+            fill=self._text_color,
             anchor="mm",
             stroke_width=2,
             stroke_fill=WHITE,
@@ -472,7 +472,7 @@ class DrawScore:
                 (700, base_y + 67),
                 f"No.{no_start}- No.{no_end}",
                 font=font(28, FONT_RODIN),
-                fill=_DEFAULT_TEXT_COLOR,
+                fill=self._text_color,
                 anchor="mm",
             )
             self.whiledraw(result, base_y + 140, sub_of=sub_of)
@@ -495,14 +495,14 @@ class DrawScore:
             (700, height - 110),
             footer_text,
             font=font(25, FONT_HAN),
-            fill=_DEFAULT_TEXT_COLOR,
+            fill=self._text_color,
             anchor="mm",
         )
         dr.text(
             (700, height - 35),
             self._design_text(),
             font=font(25, FONT_HAN),
-            fill=_DEFAULT_TEXT_COLOR,
+            fill=self._text_color,
             anchor="mm",
             stroke_width=2,
             stroke_fill=WHITE,

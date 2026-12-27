@@ -108,7 +108,9 @@ async def lookup(
             f"直接搜索「{_stripped}」即可。"
         )
     if not rows:
-        rows = await chu_song_service.search_title(name)
+        rows = await chu_song_service.search_title(name, "cn")
+    if not rows:
+        rows = await chu_song_service.search_title(name, "jp")
     if not rows:
         await UniMessage.text(NOT_FOUND_ALIAS).finish(at_sender=True)
     if len(rows) == 1:

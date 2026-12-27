@@ -229,6 +229,11 @@ SERVICE_LXNS = "lxns"
 SERVICE_NET = "net"  # 日服 maimai でらっくす NET（官方站直连，凭据 = SEGA ID + 密码）
 SERVICE_2FRATE = "2frate"  # 2fRATE 排行榜（dxscore-tools 社区 rating，只读署名用）
 
+# user_id 可作 QQ 号的平台：qq 为 Hoshino 迁移数据的历史键；OneBot v11 是
+# uninfo 单平台适配器（Session.platform 恒为 None，适配器标识即平台语义）。
+# 绑定清理与运行时装配共用，避免两处平台集合漂移。
+QQ_PLATFORMS = frozenset({"qq", "OneBot V11"})
+
 # 国服形式年份 → DX 代基码（随心配 S-2 口径：PLUS 尾码不分年，对齐 KarenBot
 # nowVersion 与 karenbot-combo-notes §9 S-2）。combo「回到过去」与 dan 段位名
 # 版本前缀共用的单一事实源（原为 combo 私有表）。国服一年一更合并日服两版：

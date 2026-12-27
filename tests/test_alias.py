@@ -130,6 +130,36 @@ async def test_alias_by_id(app: App, songs):
 
 
 @pytest.mark.asyncio
+async def test_alias_by_title(app: App, songs):
+    """曲名与别名使用同一定位链，可直接查询该曲别名。"""
+    from nonebot_plugin_awmc_helper.plugins import alias
+
+    await _assert_reply(
+        app,
+        alias.alias_song,
+        "チルノのパーフェクトさんすう教室有什么别名",
+        "该曲目有以下别名：\nID：199、10199、100199\n"
+        "琪露诺的完美算术教室\n数学课堂\n⑨\n算数教室\n琪露诺\nbaka\n算术教室",
+        with_session=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_alias_by_dx_display_id(app: App, songs):
+    """DX 展示 id 先解析回根曲，再展示该曲全部可用 id 与别名。"""
+    from nonebot_plugin_awmc_helper.plugins import alias
+
+    await _assert_reply(
+        app,
+        alias.alias_song,
+        "id 10199有什么别名",
+        "该曲目有以下别名：\nID：199、10199、100199\n"
+        "琪露诺的完美算术教室\n数学课堂\n⑨\n算数教室\n琪露诺\nbaka\n算术教室",
+        with_session=True,
+    )
+
+
+@pytest.mark.asyncio
 async def test_alias_dx_only_song_ids(app: App, songs):
     """只有 DX 谱的曲：仅展示 DX id（根 id+10000），不纳入标准位根 id。
 
@@ -392,6 +422,78 @@ async def test_alias_jp_fallback_by_id(app: App, songs, monkeypatch):
         alias.alias_song,
         "1396有什么别名",
         "该曲目有以下别名：\nID：11396（日服限定）\n奈伊\n小男娘\n领土战争",
+        with_session=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_alias_inherits_from_chunithm(app: App, songs):
+    """舞萌按继承别名即可命中，并与原生别名分组展示。"""
+    from nonebot_plugin_awmc_helper.core import work, store
+    from nonebot_plugin_awmc_helper.plugins import alias
+
+    async with store.session() as session:
+        session.add(
+            store.SongRow(
+                id=8,
+                title="True Love Song",
+                artist="Kai/クラシック「G線上のアリア」",
+            )
+        )
+        session.add(
+            store.ChuSongRow(
+                id=2601,
+                title="True Love Song",
+                artist="Kai/クラシック「G線上のアリア」",
+            )
+        )
+        await session.commit()
+    await store.save_chu_aliases("lxns", {2601: ["中二共享"]})
+    await work.rebuild_music_work()
+
+    await _assert_reply(
+        app,
+        alias.alias_song,
+        "中二共享有什么别名",
+        "该曲目有以下别名：\nID：8\n"
+        "◆ 本游戏别名：\n"
+        "- 会员制餐厅\n- 真的爱情歌\n- 糖糖\n- 小管弦乐\n- 真爱歌\n- 真爱\n- 真情歌\n"
+        "◆ 跨游戏共用（继承自同曲挂接）：\n- 中二共享",
+        with_session=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_alias_jp_inherits_from_chunithm(app: App, songs, monkeypatch):
+    """日服限定舞萌曲的 JP 合并索引同样继承中二别名。"""
+    from mocks import make_diff, make_song
+    from maimai_py import SongType
+
+    from nonebot_plugin_awmc_helper.core import work, store
+    from nonebot_plugin_awmc_helper.plugins import alias
+
+    territory = make_song(
+        1396,
+        "テリトリーバトル",
+        artist="MASAKI",
+        diffs=[make_diff(type=SongType.DX)],
+    )
+    _seed_jp_view(monkeypatch, {1396: territory})
+    async with store.session() as session:
+        session.add(store.SongRow(id=1396, title="テリトリーバトル", artist="MASAKI"))
+        session.add(
+            store.ChuSongRow(id=2602, title="テリトリーバトル", artist="MASAKI")
+        )
+        await session.commit()
+    await store.save_chu_aliases("lxns", {2602: ["跨游戏日服"]})
+    await work.rebuild_music_work()
+
+    await _assert_reply(
+        app,
+        alias.alias_song,
+        "跨游戏日服有什么别名",
+        "该曲目有以下别名：\nID：11396（日服限定）\n"
+        "◆ 跨游戏共用（继承自同曲挂接）：\n- 跨游戏日服",
         with_session=True,
     )
 
@@ -812,6 +914,63 @@ async def test_chu_alias_lookup_native(app: App, chu_env):
         )
         ctx.should_call_send(event, expected, result=None, bot=bot)
         ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_chu_alias_lookup_by_title(app: App, chu_env):
+    """中二侧同样允许直接按曲名查别名，而不是只接受别名或 id。"""
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    from nonebot_plugin_awmc_helper.plugins import alias
+
+    expected = Message(
+        [
+            MessageSegment.at(12345678),
+            MessageSegment.text(
+                " 该曲目有以下别名：\nID：3\n◆ 本游戏别名：\n- bbkkbkk\n- bk"
+            ),
+        ]
+    )
+    event = fake_group_message_event_v11(message="B.B.K.K.B.K.K.有什么别名")
+    async with app.test_matcher(alias.alias_song) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
+        )
+        ctx.should_call_send(event, expected, result=None, bot=bot)
+        ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_chu_alias_lookup_by_jp_title(app: App, chu_env):
+    """标题兜底与查歌一致：CN 标题未命中后继续查 JP 视图。"""
+    from nonebot_plugin_awmc_helper.plugins import alias
+
+    # SOMA TONE（3024）只存在于 JP 视图且无别名；输出“该曲目没有别名”而非
+    # “未找到此歌曲”，证明标题定位已走 JP fallback。
+    await _assert_reply(
+        app,
+        alias.alias_song,
+        "SOMA TONE有什么别名",
+        "该曲目没有别名",
+        with_session=True,
+    )
 
 
 @pytest.mark.asyncio

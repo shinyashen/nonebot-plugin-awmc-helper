@@ -332,6 +332,46 @@ async def test_guess_chu_pool(chu_songs, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_guess_maimai_accepts_inherited_alias(songs):
+    """舞萌猜歌答案纳入 ``music_work`` 继承的中二别名。"""
+    from nonebot_plugin_awmc_helper.core import work, store
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.plugins.guess import game as guess_game
+
+    async with store.session() as session:
+        session.add(
+            store.SongRow(
+                id=8,
+                title="True Love Song",
+                artist="Kai/クラシック「G線上のアリア」",
+            )
+        )
+        session.add(
+            store.ChuSongRow(
+                id=2601,
+                title="True Love Song",
+                artist="Kai/クラシック「G線上のアリア」",
+            )
+        )
+        await session.commit()
+    await store.save_chu_aliases("lxns", {2601: ["中二共享"]})
+    await work.rebuild_music_work()
+
+    song = await song_service.by_id(8)
+    assert song is not None
+    aliases = await song_service.aliases_of(8)
+    game = guess_game.GuessGame(
+        song,
+        pic_mode=False,
+        group_id="g",
+        bot=None,
+        event=None,
+        aliases=aliases,
+    )
+    assert game.match("中二共享")
+
+
+@pytest.mark.asyncio
 async def test_guess_starter_game_lock(songs, chu_songs, monkeypatch):
     """D4 锁开局者游戏（双游戏混切回归）：
     - 中二态用户开局 → 该局锁中二、开局文案标明「中二节奏」；

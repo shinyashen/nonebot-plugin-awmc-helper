@@ -165,3 +165,15 @@ def test_draw_plan_and_category_smoke():
     card = DrawScore(nh)
     png = card.draw_category("notplayed", notplayed)
     assert Image.open(io.BytesIO(png)).size == (1400, nh)
+
+
+@requires_assets
+def test_draw_score_follows_theme():
+    """条件进度/分数列表行卡底图与文字色跟随主题。"""
+    from nonebot_plugin_awmc_helper.constants import THEME_CIRCLE, THEME_PRISM_PLUS
+    from nonebot_plugin_awmc_helper.core.render.score import DrawScore
+
+    prism = DrawScore(960, theme=THEME_PRISM_PLUS)
+    circle = DrawScore(960, theme=THEME_CIRCLE)
+    assert prism._im.getpixel((0, 0)) != circle._im.getpixel((0, 0))
+    assert prism._text_color != circle._text_color

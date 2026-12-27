@@ -82,21 +82,16 @@ async def query_chunithm_player(
 
 async def fetch_chunithm_records(
     *,
-    access_token: str | None = None,
-    import_token: str | None = None,
+    access_token: str,
 ) -> dict:
-    """水鱼中二 ``GET /player/records``（全量成绩：OAuth Bearer 或 Import-Token）。
+    """水鱼中二 ``GET /player/records``（只走 OAuth Bearer）。
 
-    Bearer 需 ``chunithm.records.read`` scope；Import-Token 与舞萌账号级通用
-    （multigame-architecture §1.14）。返回 ``{username, nickname, rating,
-    records: {best: [...], r10: [...]}}``。
+    Bearer 需 ``chunithm.records.read`` scope。返回 ``{username, nickname,
+    rating, records: {best: [...], r10: [...]}}``。
     """
-    if access_token:
-        headers = {"Authorization": f"Bearer {access_token}"}
-    elif import_token:
-        headers = {"Import-Token": import_token}
-    else:
-        raise ValueError("fetch_chunithm_records 需要 access_token 或 import_token")
+    if not access_token:
+        raise ValueError("fetch_chunithm_records 需要 access_token")
+    headers = {"Authorization": f"Bearer {access_token}"}
     resp = await ext_request(
         "GET",
         CHUNITHM_RECORDS_URL,
@@ -151,9 +146,9 @@ async def query_player_public(
 ) -> dict:
     """公开 ``query/player`` 直连（maimai-py 公开玩家查询的单跳轻封装）。
 
-    消费方：「绑定水鱼用户名」绑定即验证（2026-11-06，杜绝误绑无效用户名）
-    ——只判账号存在性，不需要 MaimaiClient 的缓存与 provider 体系。200 返回
-    含 ``username``/``rating`` 的原始 dict；400 抛
+    供不启动 MaimaiClient 的第三方扩展做公开玩家查询/轻量校验；绑定流程
+    已不收用户名，不再消费本函数。200 返回含 ``username``/``rating`` 的
+    原始 dict；400 抛
     :class:`DivingFishUserNotFoundError`（查无此人，含 QQ 未绑水鱼、账号未同意
     用户协议）；403（隐私关闭「禁止第三方查询」）与其余非 200 抛一般
     :class:`ExtError`；网络异常经 :func:`ext_request` 包装。
@@ -253,21 +248,6 @@ def extract_confirmation_code(text: str) -> str | None:
     if _BODY_PATTERN.fullmatch(body):
         return f"{body[:4]}-{body[4:8]}-{body[8:]}"
     return None
-
-
-_IMPORT_TOKEN_PATTERN = re.compile(r"^[0-9a-fA-F]{64,}$")
-
-
-def looks_like_import_token(text: str) -> bool:
-    """参数是否形似 Import-Token（64+ 位连续十六进制）。
-
-    「绑定水鱼 <参数>」曾把参数当用户名落库，误投 token 后 b50 按用户名
-    公开查询必败（生产实测 2026-09-28，用户名 = token → 水鱼 400 user not
-    exists）；绑定层据此在用户名/确认码入口软引导（token → 「绑定水鱼token」，
-    用户名 → 「绑定水鱼用户名」），拒绝输入不落库。真实水鱼用户名为 64+
-    位纯十六进制串的情形可忽略不计。
-    """
-    return bool(_IMPORT_TOKEN_PATTERN.fullmatch((text or "").strip()))
 
 
 def binding_label(qq: str) -> str:

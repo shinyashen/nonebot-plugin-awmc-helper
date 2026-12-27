@@ -210,7 +210,10 @@ def test_singleton_builtin_guide_and_live_registry():
 
     assert "查分上手" in help_registry.guides
     assert help_registry.lookup_command("b50") is not None
-    assert help_registry.lookup_command("绑定水鱼token") is not None
+    assert help_registry.lookup_command("绑定水鱼") is not None
+    assert help_registry.lookup_command("绑定水鱼token") is None
+    guide_text = str(help_registry.guides["查分上手"])
+    assert "Import-Token" not in guide_text
 
 
 def test_builtin_categories_cover_blocks():
