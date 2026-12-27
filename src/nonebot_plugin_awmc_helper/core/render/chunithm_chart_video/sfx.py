@@ -64,6 +64,8 @@ class SfxEvent:
     time_ms: float
     wav: bytes
     gain: float = 1.0
+    samples: np.ndarray | None = None
+    samples_gain: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +145,30 @@ def _decode_flac_s16le(data: bytes, ffmpeg: str) -> bytes:
     return result.stdout
 
 
+def _decode_flac_f32le(data: bytes, ffmpeg: str) -> bytes:
+    """保留 FLAC 原始动态范围解码为 binary32 声道数据。"""
+    result = subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "flac",
+            "-i",
+            "pipe:0",
+            "-f",
+            "f32le",
+            "-acodec",
+            "pcm_f32le",
+            "pipe:1",
+        ],
+        input=data,
+        capture_output=True,
+        check=True,
+    )
+    return result.stdout
+
+
 def _resample_s16le(
     pcm: bytes,
     *,
@@ -187,6 +213,50 @@ def _resample_s16le(
     return resampled
 
 
+def _resample_f32le(
+    pcm: bytes,
+    *,
+    rate: int,
+    channels: int,
+    ffmpeg: str,
+) -> bytes:
+    """把 binary32 样本从源采样率重采样到 48 kHz。"""
+    if not pcm or rate == MIX_RATE:
+        return pcm
+    result = subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "f32le",
+            "-ar",
+            str(rate),
+            "-ac",
+            str(channels),
+            "-i",
+            "pipe:0",
+            "-f",
+            "f32le",
+            "-acodec",
+            "pcm_f32le",
+            "-ar",
+            str(MIX_RATE),
+            "-ac",
+            str(channels),
+            "pipe:1",
+        ],
+        input=pcm,
+        capture_output=True,
+        check=True,
+    )
+    resampled = result.stdout
+    frame_bytes = channels * 4
+    if not resampled or len(resampled) % frame_bytes:
+        raise ValueError("SFX 重采样结果不是完整的 binary32 帧")
+    return resampled
+
+
 def _speakers_downmix_s16le(pcm: bytes, channels: int) -> tuple[bytes, float]:
     """按 Web Audio ``channelInterpretation=speakers`` 下混为立体声 PCM16。
 
@@ -227,6 +297,29 @@ def _speakers_downmix_s16le(pcm: bytes, channels: int) -> tuple[bytes, float]:
     return np.ascontiguousarray(pcm16).tobytes(), gain
 
 
+def _speakers_downmix_f32le(pcm: bytes, channels: int) -> np.ndarray:
+    """按 Web Audio speaker/discrete 规则下混为 binary32 立体声。"""
+    frame_bytes = channels * 4
+    if len(pcm) % frame_bytes:
+        raise ValueError("SFX binary32 数据不是完整帧")
+    samples = np.frombuffer(pcm, dtype="<f4").reshape(-1, channels)
+    if channels == 1:
+        return np.ascontiguousarray(np.repeat(samples, 2, axis=1), dtype="f4")
+    if channels == 2:
+        return np.ascontiguousarray(samples, dtype="f4")
+    if channels not in {4, 6}:
+        return np.ascontiguousarray(samples[:, :2], dtype="f4")
+    if channels == 4:
+        left = samples[:, 0] * np.float32(0.5) + samples[:, 2] * np.float32(0.5)
+        right = samples[:, 1] * np.float32(0.5) + samples[:, 3] * np.float32(0.5)
+    else:
+        left = samples[:, 0] + samples[:, 2] * _SQRT_HALF
+        left = left + samples[:, 4] * _SQRT_HALF
+        right = samples[:, 1] + samples[:, 2] * _SQRT_HALF
+        right = right + samples[:, 5] * _SQRT_HALF
+    return np.ascontiguousarray(np.stack((left, right), axis=1), dtype="f4")
+
+
 class SfxLibrary:
     """按需解码 ``chunithm-sfx.bin`` 中的 FLAC 样本。"""
 
@@ -241,6 +334,7 @@ class SfxLibrary:
             raise ValueError("SFX voices 缺少 cues")
         self.cues: Mapping[str, Mapping[str, object]] = cues
         self._wav: dict[str, bytes] = {}
+        self._samples: dict[str, np.ndarray] = {}
         self._sample_gain: dict[str, float] = {}
         self._sample_meta: dict[str, Mapping[str, object]] = {}
         self._combo_state: dict[int, tuple[int, int]] = {}
@@ -326,6 +420,107 @@ class SfxLibrary:
         encoded = output.getvalue()
         self._wav[sample_name] = encoded
         return encoded
+
+    def sample_samples(self, sample_name: str) -> np.ndarray:
+        """返回保留 WebAudio binary32 动态范围的 48 kHz 立体声采样。"""
+        samples_cache = getattr(self, "_samples", None)
+        if samples_cache is None:
+            samples_cache = {}
+            self._samples = samples_cache
+        known = samples_cache.get(sample_name)
+        if known is not None:
+            return known
+        legacy_wav = getattr(self, "_wav", {}).get(sample_name)
+        if legacy_wav is not None and not hasattr(self, "pack"):
+            with wave.open(io.BytesIO(legacy_wav), "rb") as source:
+                if source.getsampwidth() != 2:
+                    raise ValueError("缓存 SFX WAV 必须是 PCM16")
+                channels = source.getnchannels()
+                raw_legacy = (
+                    np.frombuffer(
+                        source.readframes(source.getnframes()),
+                        dtype="<i2",
+                    ).astype("f4")
+                    / _PCM_SCALE
+                )
+                raw_legacy = raw_legacy.reshape(-1, channels)
+                if channels == 1:
+                    legacy = np.repeat(raw_legacy, 2, axis=1)
+                elif channels == 2:
+                    legacy = raw_legacy
+                else:
+                    raise ValueError("缓存 SFX WAV 必须是单声道或立体声")
+            samples_cache[sample_name] = legacy
+            return legacy
+        entry = self.pack.entries.get(sample_name)
+        if entry is None or entry.kind != "sample":
+            raise ValueError(f"SFX 样本不存在：{sample_name}")
+        meta = entry.meta
+        frames = meta.get("frames")
+        channels = meta.get("channels")
+        rate = meta.get("sampleRate")
+        if (
+            type(frames) is not int
+            or type(channels) is not int
+            or type(rate) is not int
+            or frames < 0
+            or channels <= 0
+            or rate <= 0
+        ):
+            raise ValueError(f"SFX 样本元数据不完整：{sample_name}")
+        raw = self.pack.read(sample_name)
+        decoded_rate = rate
+        if meta.get("codec") == "flac":
+            streaminfo = _flac_streaminfo(raw)
+            if streaminfo is not None:
+                source_rate, source_channels, source_frames = streaminfo
+                if (
+                    source_rate != rate
+                    or source_channels != channels
+                    or (source_frames > 0 and source_frames != frames)
+                ):
+                    raise ValueError(
+                        f"SFX FLAC 元数据与 STREAMINFO 不一致：{sample_name}"
+                    )
+                decoded_rate = source_rate
+            decoded = _decode_flac_f32le(raw, self.ffmpeg)
+        elif meta.get("codec") is None:
+            expected = frames * channels * 2
+            if len(raw) != expected:
+                raise ValueError(
+                    f"SFX 样本 PCM 长度与元数据不一致：{sample_name}"
+                    f"（{len(raw)} != {expected}）"
+                )
+            decoded = (
+                np.frombuffer(raw, dtype="<i2").astype("<f4") / _PCM_SCALE
+            ).tobytes()
+        else:
+            raise ValueError(f"不支持的 SFX codec：{meta.get('codec')}")
+        expected_f32 = frames * channels * 4
+        if len(decoded) != expected_f32:
+            raise ValueError(
+                f"SFX 解码样本长度与元数据不一致：{sample_name}"
+                f"（{len(decoded)} != {expected_f32}）"
+            )
+        decoded = _resample_f32le(
+            decoded,
+            rate=decoded_rate,
+            channels=channels,
+            ffmpeg=self.ffmpeg,
+        )
+        normalized_meta = dict(meta)
+        if decoded_rate != MIX_RATE:
+            scale = MIX_RATE / decoded_rate
+            for key in ("loopStart", "loopEnd"):
+                value = normalized_meta.get(key)
+                if type(value) is int:
+                    normalized_meta[key] = round(value * scale)
+        if not hasattr(self, "_sample_meta"):
+            self._sample_meta = {}
+        self._sample_meta[sample_name] = normalized_meta
+        result = _speakers_downmix_f32le(decoded, channels)
+        samples_cache[sample_name] = result
+        return result
 
     def cue_clips(
         self,
@@ -531,6 +726,28 @@ class SfxLibrary:
             release_amount=track.release_amount,
         )
 
+    def stopped_voice_samples(
+        self,
+        track: SfxVoiceTrack,
+        samples: np.ndarray,
+        *,
+        play_ms: float,
+    ) -> np.ndarray:
+        """在 binary32 域裁切、循环并应用 release，不提前量化。"""
+        normalized_meta = getattr(self, "_sample_meta", {}).get(track.sample, {})
+        loop_start = normalized_meta.get("loopStart", 0)
+        loop_end = normalized_meta.get("loopEnd", 0)
+        return _slice_looped_samples(
+            samples,
+            rate=MIX_RATE,
+            play_ms=max(0.0, play_ms),
+            release_ms=max(5.0, track.release_ms),
+            loop_start=loop_start if type(loop_start) is int else 0,
+            loop_end=loop_end if type(loop_end) is int else 0,
+            release_curve=track.release_curve,
+            release_amount=track.release_amount,
+        )
+
 
 def math_round_120(seconds: float) -> int:
     """页面 combo 音选择使用 120 Hz 量化后的微秒。"""
@@ -648,6 +865,52 @@ def _slice_looped_wav(
     return _wav_bytes(params, samples)
 
 
+def _slice_looped_samples(
+    samples: np.ndarray,
+    *,
+    rate: int,
+    play_ms: float,
+    release_ms: float,
+    loop_start: int,
+    loop_end: int,
+    release_curve: int,
+    release_amount: float,
+) -> np.ndarray:
+    """binary32 版本循环裁切；release 后仍保留浮点，不提前削顶或量化。"""
+    rate = int(rate)
+    play_frames = max(0, round(play_ms / 1000.0 * rate))
+    release_frames = max(0, round(release_ms / 1000.0 * rate))
+    total = play_frames + release_frames
+    if total <= 0:
+        return np.zeros((0, 2), dtype="f4")
+    loop_end = min(loop_end, samples.shape[0])
+    loop_start = min(loop_start, loop_end)
+    if loop_end > loop_start and total > samples.shape[0]:
+        prefix = samples[:loop_end]
+        loop = samples[loop_start:loop_end]
+        missing = max(0, total - prefix.shape[0])
+        repeats = (missing + loop.shape[0] - 1) // loop.shape[0]
+        base = np.concatenate((prefix, np.tile(loop, (repeats, 1))))[:total]
+    else:
+        base = samples[: min(total, samples.shape[0])]
+    if release_frames > 0 and base.shape[0] > play_frames:
+        tail = base[play_frames:].astype("f4")
+        control = np.arange(tail.shape[0], dtype="f4") / np.float32(
+            max(1, release_frames)
+        )
+        gain = _interpolated_release_gain(
+            release_curve,
+            release_amount,
+            control,
+        )
+        tail *= gain[:, None]
+        return np.concatenate(
+            (base[:play_frames].astype("f4"), tail),
+            axis=0,
+        ).astype("f4")
+    return np.ascontiguousarray(base, dtype="f4")
+
+
 def _wav_bytes(params: Any, samples: np.ndarray) -> bytes:
     """把已裁切的 PCM 序列写回原参数 WAV。"""
     output = io.BytesIO()
@@ -737,14 +1000,22 @@ def autoplay_sfx(
         for voice in voices:
             start_ms = row.step * 1000.0 / 120 + voice.delay_ms
             data = library.sample_wav(voice.sample)
+            samples = library.sample_samples(voice.sample)
             with wave.open(io.BytesIO(data), "rb") as source:
                 if source.getnframes() <= 1:
                     continue
+            if samples.shape[0] <= 1:
+                continue
             if stop_ms is not None:
                 if stop_ms <= start_ms:
                     continue
                 if stop_ms + max(5.0, voice.release_ms) <= start_ms:
                     continue
+                samples = library.stopped_voice_samples(
+                    voice,
+                    samples,
+                    play_ms=stop_ms - start_ms,
+                )
                 data = library.stopped_voice_wav(
                     voice,
                     data,
@@ -755,6 +1026,8 @@ def autoplay_sfx(
                     start_ms,
                     data,
                     row.gain * library.sample_gain(voice.sample),
+                    samples,
+                    row.gain,
                 )
             )
     return tuple(events)

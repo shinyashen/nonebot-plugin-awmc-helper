@@ -2,6 +2,7 @@
 
 import io
 import wave
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -93,6 +94,88 @@ def test_mix_clips_overflow_without_scaling_quiet_regions():
     data = data.reshape(frames, 2)
     assert data[0, 0] == 32767  # 0.08 + 4.0 仅该段削顶
     assert data[-1, 0] == pytest.approx(0.08 * 32767, abs=10)  # 后段不被整体缩放
+
+
+def test_mix_audio_samples_defers_clipping_until_final_output():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.audio import (
+        mix_audio_samples,
+    )
+
+    clip = np.full((480, 2), 1.5, dtype="f4")
+    mixed = mix_audio_samples(
+        None,
+        ((0.0, clip, 1.0), (0.0, clip, 1.0)),
+        duration_ms=10.0,
+        sfx_gain=0.2,
+    )
+    with wave.open(io.BytesIO(mixed), "rb") as source:
+        decoded = np.frombuffer(
+            source.readframes(source.getnframes()),
+            dtype="<i2",
+        ).reshape(-1, 2)
+    assert decoded[0, 0] == pytest.approx(round(0.6 * 32767), abs=1)
+
+
+def test_decode_audio_to_samples_preserves_binary32(monkeypatch):
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import audio
+
+    expected = np.array([[0.25, -0.75]], dtype="<f4")
+    captured: list[list[str]] = []
+
+    def _run(command, **_kwargs):
+        captured.append(command)
+        return SimpleNamespace(stdout=expected.tobytes())
+
+    monkeypatch.setattr(audio.subprocess, "run", _run)
+    decoded = audio.decode_audio_to_samples(Path("music.input"), ffmpeg="ffmpeg")
+    np.testing.assert_array_equal(decoded, expected)
+    assert "f32le" in captured[0]
+    assert "pcm_f32le" in captured[0]
+
+
+def test_prepare_mixed_audio_samples_consumes_float_voices(monkeypatch):
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import service
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxEvent,
+    )
+
+    monkeypatch.setattr(
+        service,
+        "SfxLibrary",
+        lambda *_args, **_kwargs: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        service,
+        "autoplay_sfx",
+        lambda *_args, **_kwargs: (
+            SfxEvent(
+                0.0,
+                b"",
+                1.0,
+                np.full((480, 2), 2.0, dtype="f4"),
+                1.0,
+            ),
+        ),
+    )
+    mixed = service.prepare_mixed_audio_samples(
+        SimpleNamespace(),
+        SimpleNamespace(),
+        SimpleNamespace(sfx=None),
+        None,
+        duration_ms=10.0,
+        ffmpeg=None,
+        options=service.ChartVideoOptions(sfx_gain=0.1),
+    )
+    with wave.open(io.BytesIO(mixed), "rb") as source:
+        decoded = np.frombuffer(
+            source.readframes(source.getnframes()),
+            dtype="<i2",
+        ).reshape(-1, 2)
+    assert decoded[0, 0] == pytest.approx(round(0.2 * 32767), abs=1)
 
 
 def test_wav_duration_matches_page_transport_duration():
@@ -513,6 +596,80 @@ def test_sfx_sample_applies_webaudio_speaker_channel_mixing(
             dtype="<i2",
         )
     assert tuple(int(value) for value in stereo) == expected
+
+
+def test_sfx_float_samples_keep_unclipped_51_peak():
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+    )
+
+    raw = np.asarray(
+        [32767, 32767, 32767, 0, 32767, 32767],
+        dtype="<i2",
+    ).tobytes()
+    entry = SimpleNamespace(
+        kind="sample",
+        meta={"frames": 1, "channels": 6, "sampleRate": 48_000},
+    )
+    library = object.__new__(SfxLibrary)
+    library.pack = SimpleNamespace(
+        entries={"voice": entry},
+        read=lambda _name: raw,
+    )
+    library.ffmpeg = "ffmpeg"
+    library._wav = {}
+    library._sample_meta = {}
+    library._combo_state = {}
+
+    library.sample_wav("voice")
+    samples = library.sample_samples("voice")
+    expected = (32767 / 32768) * (1 + 2 * np.sqrt(0.5))
+    assert samples.shape == (1, 2)
+    np.testing.assert_allclose(samples, expected, rtol=1e-6)
+    assert float(samples.max()) > 2.3
+    assert library.sample_gain("voice") == pytest.approx(expected, rel=1e-6)
+
+
+def test_sfx_float_flac_keeps_dynamic_range_above_pcm16(monkeypatch):
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import sfx
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+    )
+
+    entry = SimpleNamespace(
+        kind="sample",
+        meta={
+            "frames": 1,
+            "channels": 2,
+            "sampleRate": 48_000,
+            "codec": "flac",
+        },
+    )
+    library = object.__new__(SfxLibrary)
+    library.pack = SimpleNamespace(
+        entries={"voice": entry},
+        read=lambda _name: _flac_header(48_000, 2, 1, bits=24),
+    )
+    library.ffmpeg = "ffmpeg"
+    library._wav = {}
+    library._sample_meta = {}
+    library._combo_state = {}
+    monkeypatch.setattr(
+        sfx.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            stdout=np.array([1.25, -0.5], dtype="<f4").tobytes()
+        ),
+    )
+    samples = library.sample_samples("voice")
+    np.testing.assert_array_equal(
+        samples,
+        [[1.25, -0.5]],
+    )
 
 
 def test_sfx_51_downmix_defers_peak_loss_until_destination_gain():

@@ -15,13 +15,17 @@ from pathlib import Path
 from dataclasses import replace, dataclass
 from collections.abc import Callable
 
+import numpy as np
+
 from .hud import HudChartInfo
 from .sfx import SfxLibrary, autoplay_sfx
 from .audio import (
+    MIX_RATE,
     DEFAULT_SFX_GAIN,
     DEFAULT_MUSIC_GAIN,
     mix_audio_bytes,
-    decode_audio_to_wav,
+    mix_audio_samples,
+    decode_audio_to_samples,
 )
 from .errors import ChartVideoEnvironmentError, ChartVideoUnsupportedError
 from .encoder import encode_rawvideo
@@ -310,6 +314,50 @@ def prepare_mixed_audio(
     )
 
 
+def prepare_mixed_audio_samples(
+    score: LxchuScore,
+    lifecycle: LxchuLifecycle,
+    assets: EngineAssets,
+    music_samples: np.ndarray | None,
+    *,
+    duration_ms: float,
+    ffmpeg: str | None,
+    options: ChartVideoOptions,
+) -> bytes:
+    """在 binary32 域混音，音效 voice 只在最终 WAV 编码时量化。"""
+    library = SfxLibrary(assets.sfx, ffmpeg=ffmpeg or "ffmpeg")
+    events = autoplay_sfx(score, lifecycle, library)
+    clips: list[tuple[float, np.ndarray, float]] = []
+    for event in events:
+        if event.samples is not None:
+            clips.append(
+                (
+                    event.time_ms,
+                    event.samples,
+                    event.samples_gain,
+                )
+            )
+            continue
+        import io
+        import wave
+
+        with wave.open(io.BytesIO(event.wav), "rb") as source:
+            if source.getnchannels() != 2 or source.getsampwidth() != 2:
+                raise ValueError("SFX 事件 WAV 必须是 PCM16 立体声")
+            samples = np.frombuffer(
+                source.readframes(source.getnframes()),
+                dtype="<i2",
+            ).astype("f4").reshape(-1, 2) / np.float32(32768.0)
+        clips.append((event.time_ms, samples, event.gain))
+    return mix_audio_samples(
+        music_samples,
+        tuple(clips),
+        duration_ms=duration_ms,
+        music_gain=options.music_gain if music_samples is not None else 0.0,
+        sfx_gain=options.sfx_gain,
+    )
+
+
 def render_chunithm_chart_video(
     *,
     music_id: int,
@@ -428,18 +476,16 @@ def render_chunithm_chart_video(
 
     with tempfile.TemporaryDirectory(prefix="awmc-chu-video-") as raw_workspace:
         workspace = Path(raw_workspace)
-        music_wav: bytes | None = None
+        music_samples: np.ndarray | None = None
         music_duration_ms: float | None = None
         if chart_assets.audio is not None:
             music_input = workspace / "music.input"
             music_input.write_bytes(chart_assets.audio)
-            music_path = decode_audio_to_wav(
+            music_samples = decode_audio_to_samples(
                 music_input,
-                workspace / "music.wav",
                 ffmpeg=ffmpeg,
             )
-            music_wav = music_path.read_bytes()
-            music_duration_ms = _wav_duration_ms(music_wav)
+            music_duration_ms = music_samples.shape[0] / MIX_RATE * 1000.0
         # 页面 transport 的 chart 0 就是音乐 0；AudioBuffer 两侧 padding 是内部
         # seek 余量，不进入最终视频时间轴。无音乐是显式产品降级，另留 1s tail。
         duration_ms = _base_video_duration_ms(music_duration_ms, chart_end_ms)
@@ -447,11 +493,11 @@ def render_chunithm_chart_video(
             duration_ms = min(duration_ms, options.limit_seconds * 1000.0)
         total_frames, duration_ms = _aligned_video_timing(duration_ms, options.fps)
         check_cancel()
-        mixed = prepare_mixed_audio(
+        mixed = prepare_mixed_audio_samples(
             score,
             lifecycle,
             assets,
-            music_wav,
+            music_samples,
             duration_ms=duration_ms,
             ffmpeg=ffmpeg,
             options=options,
@@ -549,5 +595,6 @@ __all__ = [
     "ChartVideoResult",
     "current_source_revision",
     "prepare_mixed_audio",
+    "prepare_mixed_audio_samples",
     "render_chunithm_chart_video",
 ]

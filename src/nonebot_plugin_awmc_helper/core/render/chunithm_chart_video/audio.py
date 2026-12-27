@@ -58,6 +58,40 @@ def decode_audio_to_wav(
     return destination
 
 
+def decode_audio_to_samples(
+    source: Path,
+    *,
+    ffmpeg: str | None = None,
+    rate: int = MIX_RATE,
+) -> np.ndarray:
+    """用 ffmpeg 解码为 WebAudio 同类的 binary32 立体声采样。"""
+    binary = ffmpeg or "ffmpeg"
+    result = subprocess.run(
+        [
+            binary,
+            "-v",
+            "error",
+            "-i",
+            str(source),
+            "-vn",
+            "-ac",
+            "2",
+            "-ar",
+            str(rate),
+            "-f",
+            "f32le",
+            "-acodec",
+            "pcm_f32le",
+            "pipe:1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    if not result.stdout or len(result.stdout) % 8:
+        raise ValueError("解码结果不是完整的 binary32 立体声帧")
+    return np.frombuffer(result.stdout, dtype="<f4").reshape(-1, 2).copy()
+
+
 def _read_wav(path: Path, rate: int) -> np.ndarray:
     with wave.open(str(path), "rb") as source:
         channels = source.getnchannels()
@@ -171,6 +205,39 @@ def mix_audio_bytes(
     return _encode_wav(mix)
 
 
+def mix_audio_samples(
+    music: np.ndarray | None,
+    clips: tuple[tuple[float, np.ndarray, float], ...],
+    *,
+    duration_ms: float,
+    rate: int = MIX_RATE,
+    music_gain: float = DEFAULT_MUSIC_GAIN,
+    sfx_gain: float = DEFAULT_SFX_GAIN,
+) -> bytes:
+    """在 binary32 域混音，只在最终编码输出时量化一次。"""
+    if not math.isfinite(duration_ms) or duration_ms <= 0:
+        raise ValueError("duration_ms 必须为正有限值")
+    length = max(1, round(duration_ms / 1000 * rate))
+    mix = np.zeros((length, 2), dtype="f4")
+    if music is not None:
+        if music.ndim != 2 or music.shape[1] != 2:
+            raise ValueError("音乐采样必须是立体声数组")
+        count = min(music.shape[0], length)
+        mix[:count] += music[:count].astype("f4") * np.float32(music_gain)
+    for time_ms, samples, gain in sorted(clips, key=lambda item: item[0]):
+        if samples.ndim != 2 or samples.shape[1] != 2:
+            raise ValueError("音效采样必须是立体声数组")
+        start = round(time_ms / 1000 * rate)
+        if start < 0 or start >= mix.shape[0]:
+            continue
+        count = min(samples.shape[0], mix.shape[0] - start)
+        if count > 0:
+            mix[start : start + count] += samples[:count].astype("f4") * np.float32(
+                gain * sfx_gain
+            )
+    return _encode_wav(mix)
+
+
 def _read_wav_bytes(data: bytes, rate: int) -> np.ndarray:
     with wave.open(io.BytesIO(data), "rb") as source:
         channels = source.getnchannels()
@@ -215,7 +282,9 @@ __all__ = [
     "DEFAULT_SFX_GAIN",
     "MIX_RATE",
     "AudioClip",
+    "decode_audio_to_samples",
     "decode_audio_to_wav",
     "mix_audio",
     "mix_audio_bytes",
+    "mix_audio_samples",
 ]
