@@ -113,7 +113,7 @@ def compute_placement(
 
     width = placement_width(record)
     return Placement(
-        x=lane_position(record.lane, float(np.float32(width))),
+        x=lane_position(record.lane, width),
         y=0.0,
         sx=placement_scale(width, units),
         sy=1.0,

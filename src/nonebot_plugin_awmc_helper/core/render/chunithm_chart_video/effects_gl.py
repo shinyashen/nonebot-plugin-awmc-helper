@@ -47,6 +47,7 @@ from .effects_decoder import EffectFormatError
 from .effects_program import BLEND_ROWS, UnsupportedEffectProgram
 from .effects_runtime import (
     EffectPacket,
+    ParallelLight,
     ParticlePacket,
     BillboardPacket,
     PrimitivePacket,
@@ -638,7 +639,7 @@ def _primitive_indices(packet: PrimitivePacket) -> np.ndarray | None:
 
 
 def _parallel_lights(
-    lights: Sequence[Any] | None,
+    lights: Sequence[ParallelLight] | None,
     *,
     owner: str,
 ) -> tuple[np.ndarray, np.ndarray, int]:

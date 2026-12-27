@@ -197,16 +197,16 @@ def assemble_events(
                 "part": value.part,
             }
         )
-    states: dict[int, int] = {}
+    model_states: dict[int, int] = {}
     for _step, _phase, order, _index, value in _ordered(
         runs,
         lambda run: run.models,
     ):
         record = record_of[order]
         key = record * 0x10000 + value.part
-        if states.get(key) == value.shown:
+        if model_states.get(key) == value.shown:
             continue
-        states[key] = value.shown
+        model_states[key] = value.shown
         events.append(
             {
                 "kind": "airmodel",
@@ -220,7 +220,7 @@ def assemble_events(
         selected = [
             run for run in runs if run.band is not None and run.band.kind == kind
         ]
-        states: dict[int, int] = {}
+        band_states: dict[int, int] = {}
 
         class _Mark:
             def __init__(
@@ -263,12 +263,14 @@ def assemble_events(
         ordered_marks.sort(key=lambda item: item[:4])
         for _step, _phase, order, _index, value in ordered_marks:
             record = record_of[order]
-            if value.ended and (record not in states or states[record] == BAND_ENDED):
+            if value.ended and (
+                record not in band_states or band_states[record] == BAND_ENDED
+            ):
                 continue
-            previous = states.get(record)
+            previous = band_states.get(record)
             if kind == "band" and previous is None:
                 previous = 0
-            states[record] = value.state
+            band_states[record] = value.state
             if previous == value.state:
                 continue
             event = {

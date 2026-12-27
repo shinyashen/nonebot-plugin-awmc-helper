@@ -96,25 +96,13 @@ def write_position_matrix(
         _f(0),
     ]
     matrix[3] = _f(
-        _f(
-            _f(_f(matrix[0] * x) + _f(matrix[1] * y))
-            + _f(matrix[2] * z)
-        )
-        + matrix[3]
+        _f(_f(_f(matrix[0] * x) + _f(matrix[1] * y)) + _f(matrix[2] * z)) + matrix[3]
     )
     matrix[7] = _f(
-        _f(
-            _f(_f(matrix[4] * x) + _f(matrix[5] * y))
-            + _f(matrix[6] * z)
-        )
-        + matrix[7]
+        _f(_f(_f(matrix[4] * x) + _f(matrix[5] * y)) + _f(matrix[6] * z)) + matrix[7]
     )
     matrix[11] = _f(
-        _f(
-            _f(_f(matrix[8] * x) + _f(matrix[9] * y))
-            + _f(matrix[10] * z)
-        )
-        + matrix[11]
+        _f(_f(_f(matrix[8] * x) + _f(matrix[9] * y)) + _f(matrix[10] * z)) + matrix[11]
     )
     for column, scale in ((0, sx), (1, sy), (2, sz)):
         for row in (0, 4, 8):
@@ -131,15 +119,9 @@ def write_slide_head_matrix(
     sy: float,
     sz: float,
 ) -> None:
-    m3 = _f(
-        _f(_f(_f(x * 1) + _f(0 * 0)) + _f(z * 0)) + _f(0)
-    )
-    m7 = _f(
-        _f(_f(_f(x * 0) + _f(1 * 0)) + _f(z * 0)) + _f(0)
-    )
-    m11 = _f(
-        _f(_f(_f(x * 0) + _f(0 * 0)) + _f(z * 1)) + _f(0)
-    )
+    m3 = _f(_f(_f(_f(x * 1) + _f(0 * 0)) + _f(z * 0)) + _f(0))
+    m7 = _f(_f(_f(_f(x * 0) + _f(1 * 0)) + _f(z * 0)) + _f(0))
+    m11 = _f(_f(_f(_f(x * 0) + _f(0 * 0)) + _f(z * 1)) + _f(0))
     output[offset : offset + 12] = np.asarray(
         (
             _f(sx * 1),
@@ -212,9 +194,7 @@ def tap_model_for(
 ) -> int:
     if variant == 0:
         return _model_table("tap")[width_index(raw_width)]
-    return _model_table("tapAlt1" if alternate else "tapAlt0")[
-        width_index(raw_width)
-    ]
+    return _model_table("tapAlt1" if alternate else "tapAlt0")[width_index(raw_width)]
 
 
 __all__ = [

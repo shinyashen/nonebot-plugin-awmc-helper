@@ -22,9 +22,7 @@ def test_note_write_matrix_preserves_rounding_y_and_signed_zeros():
     write_matrix(output, 0, -38, 7, -100, 2, 1, 1.3)
     assert output[3] == np.float32(np.float32(0 * 0) + -38 + np.float32(-100 * 0))
     assert output[7] == np.float32(np.float32(-38 * 0) + 7 + np.float32(-100 * 0))
-    assert output[11] == np.float32(
-        np.float32(-38 * 0) + np.float32(7 * 0) - 100
-    )
+    assert output[11] == np.float32(np.float32(-38 * 0) + np.float32(7 * 0) - 100)
 
     with_y = np.zeros(12, dtype="f4")
     without_y = np.zeros(12, dtype="f4")
@@ -110,13 +108,16 @@ def test_note_width_and_model_selection():
     assert model_for("tap", 16) == 66
     assert model_for("mine", 1) == 145
     assert model_for("flick", 1) == 129
-    assert len(
-        {
-            model_for("tap", 4),
-            model_for("mine", 4),
-            model_for("flick", 4),
-        }
-    ) == 3
+    assert (
+        len(
+            {
+                model_for("tap", 4),
+                model_for("mine", 4),
+                model_for("flick", 4),
+            }
+        )
+        == 3
+    )
     assert tap_model_for(4, 0, False) == model_for("tap", 4)
     assert tap_model_for(4, 1, False) == model_for("tapAlt0", 4)
     assert tap_model_for(4, 1, True) == model_for("tapAlt1", 4)
