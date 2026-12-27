@@ -673,7 +673,7 @@ hold 0..384 0-3
         lifecycle,
         sort_depth_camera=_sort_depth(),
     )
-    result = runtime.evaluate(1.8)
+    result = runtime.evaluate(1.7)
 
     note = lifecycle.score.notes[1]
     assert note.kind.value == "hold"
@@ -686,13 +686,13 @@ hold 0..384 0-3
     body_depth = note_depth(
         lifecycle.score.timeline,
         body_end_ms,
-        1800.0,
+        1700.0,
         key=body_key,
     )
     chain_depth = note_depth(
         lifecycle.score.timeline,
         chain_end_ms,
-        1800.0,
+        1700.0,
         key=chain_key,
     )
     assert body_key == 7
@@ -701,5 +701,8 @@ hold 0..384 0-3
     assert {vertex.z for vertex in hold_band.vertices} == {-65.0, body_depth}
     statics = runtime._hold_statics[1]
     assert statics.zero_depth == -65.0
-    assert runtime.evaluate(1.8) == result
+    assert runtime.evaluate(1.7) == result
     assert runtime._hold_statics[1] is statics
+    assert not any(
+        band.profile == "note/band/hold" for band in runtime.evaluate(1.8).bands
+    )

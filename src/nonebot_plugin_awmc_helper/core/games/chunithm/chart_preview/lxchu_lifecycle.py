@@ -40,6 +40,7 @@ from .lxchu_note_visibility import (
 )
 
 STEPS_PER_SECOND = 120
+STEP_SECONDS = 1.0 / STEPS_PER_SECOND
 ACTIVE_AFTER = 2
 DEFAULT_SPEED_ROW = 28
 DEFAULT_SPEED = 6.4
@@ -1468,7 +1469,7 @@ class LxchuLifecycle:
                 if shown == previous:
                     continue
                 events.append(
-                    LxchuAirModelEvent(ms_for_step(step) / 1000.0, note, part, shown)
+                    LxchuAirModelEvent(step * STEP_SECONDS, note, part, shown)
                 )
                 previous = shown
         events.sort(key=lambda item: (item.time_seconds, item.note, item.part))
@@ -1479,7 +1480,7 @@ class LxchuLifecycle:
         rows: _BakeRows,
     ) -> tuple[LxchuAirBandEvent, ...]:
         return tuple(
-            LxchuAirBandEvent(ms_for_step(step) / 1000.0, note, mode)
+            LxchuAirBandEvent(step * STEP_SECONDS, note, mode)
             for step, note, mode in self._dedupe_states(
                 rows.air_bands,
                 initial=BAND_ENDED,
@@ -1491,7 +1492,7 @@ class LxchuLifecycle:
         rows: _BakeRows,
     ) -> tuple[LxchuBandEvent, ...]:
         return tuple(
-            LxchuBandEvent(ms_for_step(step) / 1000.0, note, state)
+            LxchuBandEvent(step * STEP_SECONDS, note, state)
             for step, note, state in self._dedupe_states(
                 rows.bands,
                 initial=0,
@@ -1503,7 +1504,7 @@ class LxchuLifecycle:
         rows: _BakeRows,
     ) -> tuple[LxchuSlideEvent, ...]:
         return tuple(
-            LxchuSlideEvent(ms_for_step(step) / 1000.0, note, mode)
+            LxchuSlideEvent(step * STEP_SECONDS, note, mode)
             for step, note, mode in self._dedupe_states(
                 rows.slides,
                 initial=None,

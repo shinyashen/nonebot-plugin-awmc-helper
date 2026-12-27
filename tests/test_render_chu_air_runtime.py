@@ -207,6 +207,43 @@ tap 384 0-3
     assert result.instances[0].sort_joint == result.instances[0].world
 
 
+def test_plain_air_uses_live_part_cutoff_visibility():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuPlayTimeline,
+        create_play_states,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
+        read_pack,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.air_runtime import (  # noqa: E501
+        PLAIN_AIR_PART,
+        AirRuntime,
+    )
+
+    chart = """
+&format=lxchu/1
+&title=TEST
+&artist=TEST
+&lv_3=1
+&chart_3=
+bpm 0 120
+tap 384 0-3
+  air up
+""".lstrip()
+    score = _observed(_parse(chart), parts=(PLAIN_AIR_PART,))
+    pack = read_pack(_pack_with([_model_entry(158)]))
+    states = create_play_states(LxchuPlayTimeline(score))
+    states.set_playing(True)
+    states.model(0, PLAIN_AIR_PART, 0, 1)
+    runtime = AirRuntime(pack, score, live=states.live)
+
+    assert len(runtime.evaluate(1.9).instances) == 1
+    states.judged(0, True, 240)
+    assert len(runtime.evaluate(1.9).instances) == 1
+    states.judged(0, True, 228)
+    assert runtime.evaluate(1.9).instances == ()
+
+
 def test_air_hold_reads_each_observed_part_and_tint_variant():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
         read_pack,

@@ -18,6 +18,7 @@ import struct
 from bisect import bisect_right
 from typing import Any, cast
 from dataclasses import dataclass
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -57,6 +58,15 @@ from ...games.chunithm.chart_preview.lxchu_events import (
 from ...games.chunithm.chart_preview.lxchu_lifecycle import (
     LxchuLifecycle,
     LxchuVisibleNote,
+)
+from ...games.chunithm.chart_preview.lxchu_note_states import (
+    BAND_ENDED,
+    BandStates,
+    ModelStates,
+    LxchuNoteLayerLive,
+    RecordedBandStates,
+    RecordedModelStates,
+    band_columns_of,
 )
 
 FRAMES_PER_MS = np.float32(0.05999999865889549)
@@ -195,6 +205,21 @@ class NoteRuntimeError(RuntimeError):
     """资源或对象状态无法按参考语义构造 draw packet。"""
 
 
+class _SlideBandSink:
+    """把 played/replayed SLIDE 事件写回 NoteRuntime 的记录索引。"""
+
+    kind = "slide"
+
+    def __init__(self, events: dict[int, list[tuple[float, int]]]) -> None:
+        self._events = events
+
+    def append(self, record: int, time_seconds: float, state: int) -> None:
+        self._events.setdefault(record, []).append((time_seconds, state))
+
+    def clear(self) -> None:
+        self._events.clear()
+
+
 @dataclass(frozen=True, slots=True)
 class ModelPlan:
     id: int
@@ -256,47 +281,18 @@ def slide_joint_part(index: int) -> int:
     return SLIDE_JOINT_PART_BASE + index
 
 
-class ObservedGroundStates:
+class ObservedGroundStates(RecordedModelStates):
     """``airmodel`` 中 ground 部件显隐状态的只读索引。"""
 
     def __init__(
         self,
         record_count: int,
-        events: tuple[LxchuAirModelEvent, ...] = (),
+        events: Sequence[LxchuAirModelEvent] = (),
     ) -> None:
-        parts: dict[tuple[int, int], list[tuple[float, bool]]] = {}
-        previous = -math.inf
-        for index, event in enumerate(events):
-            if not math.isfinite(event.time_seconds):
-                raise NoteRuntimeError(f"airmodel 事件 {index} 时间不是有限数")
-            if event.time_seconds < previous:
-                raise NoteRuntimeError(f"airmodel 事件 {index} 非时间有序")
-            previous = event.time_seconds
-            if not 0 <= event.note < record_count:
-                raise NoteRuntimeError(f"airmodel 事件 {index} note 越界")
-            if not 0 <= event.part <= 0xFFFF:
-                raise NoteRuntimeError(f"airmodel 事件 {index} part 越界")
-            parts.setdefault((event.note, event.part), []).append(
-                (event.time_seconds, event.shown)
-            )
-        self._parts = {
-            key: (
-                tuple(value[0] for value in values),
-                tuple(value[1] for value in values),
-            )
-            for key, values in parts.items()
-        }
-
-    def has(self, record: int, part: int) -> bool:
-        return (record, part) in self._parts
-
-    def shown_at(self, record: int, part: int, step: int) -> bool:
-        values = self._parts.get((record, part))
-        if values is None:
-            return False
-        times, shown = values
-        index = bisect_right(times, step / 120.0) - 1
-        return index >= 0 and shown[index]
+        try:
+            super().__init__(record_count, events)
+        except ValueError as exc:
+            raise NoteRuntimeError(str(exc)) from exc
 
 
 def _f32(value: float | np.floating[Any]) -> np.float32:
@@ -652,7 +648,9 @@ class NoteRuntime:
         lifecycle: LxchuLifecycle | None = None,
         *,
         sort_depth_camera: SortDepthCamera | None = None,
-        ground_states: ObservedGroundStates | None = None,
+        ground_states: ObservedGroundStates | ModelStates | None = None,
+        band_states: BandStates | None = None,
+        live: LxchuNoteLayerLive | None = None,
     ):
         self.pack = pack
         self.lifecycle = lifecycle or LxchuLifecycle(score)
@@ -667,17 +665,34 @@ class NoteRuntime:
             speed=self.lifecycle.settings.speed,
         )
         self.sort_depth_camera = sort_depth_camera
-        self.ground_states = ground_states or ObservedGroundStates(
-            len(self.score.notes),
-            self.score.air_model_events,
-        )
+        if live is not None:
+            self.ground_states = (
+                ground_states if ground_states is not None else live.model_states
+            )
+            self.band_states = (
+                band_states if band_states is not None else live.band_states
+            )
+        else:
+            self.ground_states = ground_states or ObservedGroundStates(
+                len(self.score.notes),
+                self.score.air_model_events,
+            )
+            self.band_states = band_states or RecordedBandStates(
+                band_columns_of(self.score),
+                len(self.score.notes),
+            )
         self._hold_statics: dict[int, HoldBandStatics] = {}
         slide_events: dict[int, list[tuple[float, int]]] = {}
-        for event in self.score.slide_events:
-            slide_events.setdefault(event.note, []).append(
-                (event.time_seconds, event.mode)
-            )
         self._slide_events = slide_events
+        self._slide_sink: _SlideBandSink | None = None
+        if live is not None:
+            self._slide_sink = _SlideBandSink(slide_events)
+            live.bands.add(self._slide_sink)
+        else:
+            for event in self.score.slide_events:
+                slide_events.setdefault(event.note, []).append(
+                    (event.time_seconds, event.mode)
+                )
 
     def _sort_depth(self) -> SortDepthCamera:
         if self.sort_depth_camera is None:
@@ -872,6 +887,11 @@ class NoteRuntime:
     ) -> list[BandDraw]:
         note = state.note
         if note.kind is LxchuObjectKind.HOLD:
+            if not self.band_states.has(state.index):
+                return []
+            mode = self.band_states.state_at(state.index, step)
+            if mode == BAND_ENDED:
+                return []
             start = self.score.timeline.ms_at_tick(note.start_tick)
             body_end_tick = (
                 note.body_end_tick if note.body_end_tick is not None else note.end_tick
@@ -911,7 +931,7 @@ class NoteRuntime:
                     key=tail_key,
                     speed=speed,
                 ),
-                mode=state.band_state,
+                mode=mode,
                 phase=timeline_frames_at(self.score.timeline, now_ms),
                 profile=HOLD_PROFILE,
                 head_frames_delta=float(_f32(head_frames - now_frames)),

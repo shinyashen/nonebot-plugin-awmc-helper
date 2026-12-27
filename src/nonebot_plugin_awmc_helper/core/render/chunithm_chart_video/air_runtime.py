@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import math
 import struct
-from bisect import bisect_right
 from typing import Literal, cast
 from dataclasses import replace, dataclass
 from collections.abc import Sequence
@@ -57,6 +56,12 @@ from ...games.chunithm.chart_preview.lxchu_events import (
 from ...games.chunithm.chart_preview.lxchu_lifecycle import (
     LxchuLifecycle,
     air_hold_element_ticks,
+)
+from ...games.chunithm.chart_preview.lxchu_note_states import (
+    ModelStates,
+    LxchuNoteLayerLive,
+    RecordedModelStates,
+    LxchuJudgeVisibility,
 )
 
 HEIGHT_BASE = np.float32(1.0)
@@ -1021,7 +1026,7 @@ def ladder_band_layers(
     )
 
 
-class ObservedModelStates:
+class ObservedModelStates(RecordedModelStates):
     """``airmodel``/``airband`` 的 step 查询，语义对应上游 ``modelStates.ts``。"""
 
     def __init__(
@@ -1030,80 +1035,10 @@ class ObservedModelStates:
         model_events: Sequence[LxchuAirModelEvent] = (),
         band_events: Sequence[LxchuAirBandEvent] = (),
     ) -> None:
-        parts: dict[tuple[int, int], list[tuple[float, bool]]] = {}
-        records: set[int] = set()
-        previous = -math.inf
-        for index, event in enumerate(model_events):
-            if not math.isfinite(event.time_seconds):
-                raise AirRuntimeError(f"airmodel 事件 {index} 时间不是有限数")
-            if event.time_seconds < previous:
-                raise AirRuntimeError(f"airmodel 事件 {index} 非时间有序")
-            previous = event.time_seconds
-            if not 0 <= event.note < record_count:
-                raise AirRuntimeError(f"airmodel 事件 {index} note 越界")
-            if not 0 <= event.part <= 0xFFFF:
-                raise AirRuntimeError(f"airmodel 事件 {index} part 越界")
-            parts.setdefault((event.note, event.part), []).append(
-                (event.time_seconds, event.shown)
-            )
-            if not self._is_ground_part(event.part):
-                records.add(event.note)
-
-        bands: dict[int, list[tuple[float, int]]] = {}
-        previous = -math.inf
-        for index, event in enumerate(band_events):
-            if not math.isfinite(event.time_seconds):
-                raise AirRuntimeError(f"airband 事件 {index} 时间不是有限数")
-            if event.time_seconds < previous:
-                raise AirRuntimeError(f"airband 事件 {index} 非时间有序")
-            previous = event.time_seconds
-            if not 0 <= event.note < record_count:
-                raise AirRuntimeError(f"airband 事件 {index} note 越界")
-            if not 0 <= event.mode <= BAND_ENDED:
-                raise AirRuntimeError(f"airband 事件 {index} mode 越界")
-            bands.setdefault(event.note, []).append((event.time_seconds, event.mode))
-        self._parts = {
-            key: (
-                tuple(value[0] for value in values),
-                tuple(value[1] for value in values),
-            )
-            for key, values in parts.items()
-        }
-        self._records = records
-        self._bands = {
-            record: (
-                tuple(value[0] for value in values),
-                tuple(value[1] for value in values),
-            )
-            for record, values in bands.items()
-        }
-
-    @staticmethod
-    def _is_ground_part(part: int) -> bool:
-        return part == 0xFFF8 or part == 0xFFF7 or 0xE000 <= part < 0xF000
-
-    def has(self, record: int, part: int | None = None) -> bool:
-        if part is None:
-            return record in self._records
-        return (record, part) in self._parts
-
-    def shown_at(self, record: int, part: int, step: int) -> bool:
-        values = self._parts.get((record, part))
-        if values is None:
-            return False
-        now = step / 120.0
-        times, shown = values
-        index = bisect_right(times, now) - 1
-        return index >= 0 and shown[index]
-
-    def mode_at(self, record: int, step: int) -> int:
-        values = self._bands.get(record)
-        if values is None:
-            return BAND_ENDED
-        now = step / 120.0
-        times, modes = values
-        index = bisect_right(times, now) - 1
-        return modes[index] if index >= 0 else BAND_ENDED
+        try:
+            super().__init__(record_count, model_events, band_events)
+        except ValueError as exc:
+            raise AirRuntimeError(str(exc)) from exc
 
 
 def _step_for_seconds(seconds: float) -> int:
@@ -1126,7 +1061,9 @@ class AirRuntime:
         score: LxchuScore,
         lifecycle: LxchuLifecycle | None = None,
         *,
-        model_states: ObservedModelStates | None = None,
+        model_states: ObservedModelStates | ModelStates | None = None,
+        visibility: LxchuJudgeVisibility | None = None,
+        live: LxchuNoteLayerLive | None = None,
         sort_depth_camera: SortDepthCamera | None = None,
         motion_tracks: MotionTrackSet | None = None,
         **legacy: object,
@@ -1140,11 +1077,18 @@ class AirRuntime:
         # airmodel/airband 可见性由调用方传入的 score 观察值决定；默认构造
         # lifecycle 时它与 lifecycle.score 相同，测试或诊断也可显式注入状态。
         self.score = score
-        self.states = model_states or ObservedModelStates(
-            len(score.notes),
-            score.air_model_events,
-            score.air_band_events,
-        )
+        if live is not None:
+            self.states = (
+                model_states if model_states is not None else live.model_states
+            )
+            self.visibility = visibility if visibility is not None else live.visibility
+        else:
+            self.states = model_states or ObservedModelStates(
+                len(score.notes),
+                score.air_model_events,
+                score.air_band_events,
+            )
+            self.visibility = visibility
         self.motion_tracks = motion_tracks or MotionTrackSet.build(
             self.lifecycle.score,
             self.lifecycle,
@@ -1565,10 +1509,15 @@ class AirRuntime:
         note_index: int,
         note: LxchuNote,
         attachment: LxchuAir,
+        now_seconds: float,
         now_ms: float,
         step: int,
     ) -> list[NoteInstance]:
         self._require_observed(note_index)
+        if self.visibility is not None and not (
+            now_seconds < self.visibility.air[note_index]
+        ):
+            return []
         if not self.states.shown_at(note_index, PLAIN_AIR_PART, step):
             return []
         tick, lane, width = self._parent_position(note)
@@ -1658,6 +1607,7 @@ class AirRuntime:
                             note_index=note_index,
                             note=note,
                             attachment=attachment,
+                            now_seconds=seconds,
                             now_ms=now_ms,
                             step=step,
                         )
