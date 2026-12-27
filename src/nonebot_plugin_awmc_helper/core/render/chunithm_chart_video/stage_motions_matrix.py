@@ -30,7 +30,11 @@ from .stage_motion_math import (
     find_node_by_id,
     multiply_affine,
 )
-from .stage_scene_camera import scene_camera, coordinate_camera
+from .stage_scene_camera import (
+    scene_camera,
+    coordinate_camera,
+    bind_stage_coordinate_camera,
+)
 
 _ENV = FloatEnv(fpcw=0x37F, mxcsr=0x1F80)
 _DEGREES_TO_ANGLE_CODE = f32(65536.0 / 360.0)
@@ -925,6 +929,7 @@ __all__ = [
     "MatrixMotion",
     "MultiCoordinateMotion",
     "TurnCameraMotion",
+    "bind_stage_coordinate_camera",
     "coordinate_motion",
     "matrix_motion",
     "multi_coordinate_motion",

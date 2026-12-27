@@ -37,6 +37,45 @@ def coordinate_camera(scene: Any) -> dict[str, np.ndarray]:
     return scene_state(scene, COORDINATE_CAMERA_KEY, create)
 
 
+def bind_stage_coordinate_camera(
+    scenes: tuple[Any, ...] | list[Any],
+    environment: dict[str, Any] | None = None,
+) -> None:
+    """共享并可选初始化两组镜头状态，保证 scene 首步之前已有一致相机。"""
+    for scene in scenes:
+        if (
+            COORDINATE_CAMERA_KEY in scene.class_state
+            or CAMERA_KEY in scene.class_state
+        ):
+            raise ValueError("Stage coordinate camera: scenes were already initialized")
+    if not scenes:
+        return
+    camera = coordinate_camera(scenes[0])
+    facing = scene_camera(scenes[0])
+    if environment is not None:
+        camera["eye"][:] = environment["eye"]
+        camera["target"][:] = environment["target"]
+        facing["eye"][:] = environment["eye"]
+        facing["at"][:] = environment["target"]
+        facing["up"][:] = environment["up"]
+        facing["roll"] = int(
+            environment.get(
+                "roll_code",
+                environment.get("rollCode", 0),
+            )
+        )
+        facing["fov_code"] = int(
+            environment.get(
+                "fov_code",
+                environment.get("fovCode", 0),
+            )
+        )
+        facing["parallel"] = False
+    for scene in scenes[1:]:
+        scene.class_state[COORDINATE_CAMERA_KEY] = camera
+        scene.class_state[CAMERA_KEY] = facing
+
+
 def display_camera_matrix(scene: Any) -> np.ndarray:
     camera = scene_camera(scene)
     eye = (
@@ -82,6 +121,7 @@ def display_camera_matrix(scene: Any) -> np.ndarray:
 __all__ = [
     "CAMERA_KEY",
     "COORDINATE_CAMERA_KEY",
+    "bind_stage_coordinate_camera",
     "coordinate_camera",
     "display_camera_matrix",
     "scene_camera",

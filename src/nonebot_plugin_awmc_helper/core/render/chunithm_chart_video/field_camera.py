@@ -26,6 +26,7 @@ from .stage_play_camera import (
     PlayCameraTable,
     PlayCameraResource,
     PlayCameraSnapshot,
+    StageCameraEnvironment,
     evaluate_play_camera,
 )
 from .stage_camera_sample import read_camera_sample
@@ -110,6 +111,17 @@ class FieldCameraFrame:
     environment: SortDepthEnvironment
     sample_sha256: str
     initial_sha256: str
+    stage_environment: StageCameraEnvironment | None = None
+
+    @property
+    def view(self) -> tuple[float, ...]:
+        """兼容 FrameHost/common play-camera 的 ``view`` 字段名。"""
+        return self.camera_a
+
+    @property
+    def projection(self) -> tuple[float, ...]:
+        """兼容 FrameHost/common play-camera 的 ``projection`` 字段名。"""
+        return self.camera_b
 
     @property
     def row_major_view_projection(self) -> tuple[float, ...]:
@@ -272,6 +284,7 @@ def read_field_camera_frame(pack: Pack, width: int, height: int) -> FieldCameraF
         environment=depth_environment,
         sample_sha256=actual_sha,
         initial_sha256=initial_sha,
+        stage_environment=view.stage_environment,
     )
 
 

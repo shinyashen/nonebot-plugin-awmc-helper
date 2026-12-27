@@ -223,7 +223,7 @@ class StageSceneOptions:
     traversal_clock: StageTraversalClock | None = None
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class StageNode:
     scene: StageScene
     record: StageNodeRecord | None

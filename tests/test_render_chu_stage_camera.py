@@ -400,6 +400,8 @@ def test_field_camera_uses_pack_sample_state_and_world_generically():
     )
     assert frame.eye == expected.eye
     assert frame.eye != _states()[1].position
+    assert frame.view == frame.camera_a
+    assert frame.projection == frame.camera_b
     np.testing.assert_array_equal(
         np.asarray(frame.camera_a, dtype=np.float32),
         expected.view,
@@ -408,3 +410,4 @@ def test_field_camera_uses_pack_sample_state_and_world_generically():
         np.asarray(frame.camera_b, dtype=np.float32),
         expected.projection,
     )
+    assert frame.stage_environment == expected.stage_environment

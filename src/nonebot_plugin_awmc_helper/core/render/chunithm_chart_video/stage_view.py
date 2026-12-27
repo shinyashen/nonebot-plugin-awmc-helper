@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, NoReturn
 from dataclasses import dataclass
+from collections.abc import Mapping
 
 import numpy as np
 
@@ -717,13 +718,28 @@ def stage_scene_camera_view(
 
 
 def stage_scene_camera_from_display(
-    display: dict[str, Any], far_scale: float = 1.0
+    display: Any, far_scale: float = 1.0
 ) -> dict[str, Any]:
+    if isinstance(display, Mapping):
+        source = dict(display)
+    else:
+        source = {
+            "eye": display.eye,
+            "target": display.target,
+            "up": display.up,
+            "fov_code": display.fov_code,
+            "near": display.near,
+            "far": display.far,
+            "aspect": display.aspect,
+            "roll_code": display.roll_code,
+            "offset_x": display.offset_x,
+            "offset_y": display.offset_y,
+        }
     environment = {
-        **display,
-        "eye": _vec3(display["eye"]),
-        "target": _vec3(display["target"]),
-        "up": _vec3(display["up"]),
+        **source,
+        "eye": _vec3(source["eye"]),
+        "target": _vec3(source["target"]),
+        "up": _vec3(source["up"]),
     }
     eye, target, up = (
         environment["eye"],
