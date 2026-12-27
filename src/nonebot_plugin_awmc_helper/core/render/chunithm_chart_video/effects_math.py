@@ -156,7 +156,7 @@ def request_matrix(
     return out
 
 
-def _multiply_diagonal_translation(
+def multiply_diagonal_translation(
     matrix: Matrix,
     x_scale: float,
     y_scale: float,
@@ -183,12 +183,15 @@ def _multiply_diagonal_translation(
     matrix[15] = 1.0
 
 
+_multiply_diagonal_translation = multiply_diagonal_translation
+
+
 def translate(matrix: Matrix, x: float, y: float, z: float) -> None:
-    _multiply_diagonal_translation(matrix, 1.0, 1.0, 1.0, x, y, z)
+    multiply_diagonal_translation(matrix, 1.0, 1.0, 1.0, x, y, z)
 
 
 def scale(matrix: Matrix, x: float, y: float, z: float) -> None:
-    _multiply_diagonal_translation(matrix, x, y, z, 0.0, 0.0, 0.0)
+    multiply_diagonal_translation(matrix, x, y, z, 0.0, 0.0, 0.0)
 
 
 def rotate_codes(matrix: Matrix, codes: tuple[int, int, int]) -> None:
@@ -216,7 +219,7 @@ def rotate_degrees(matrix: Matrix, x: float, y: float, z: float) -> None:
     rotate_codes(matrix, codes)  # type: ignore[arg-type]
 
 
-def _normalize3(values: list[float]) -> None:
+def normalize3(values: list[float]) -> None:
     squared = f32(
         f32(f32(values[0] * values[0]) + f32(values[1] * values[1]))
         + f32(values[2] * values[2])
@@ -228,17 +231,20 @@ def _normalize3(values: list[float]) -> None:
         values[axis] = f32(values[axis] * factor)
 
 
+_normalize3 = normalize3
+
+
 def billboard(
     matrix: Matrix, position: tuple[float, float, float], up: tuple[float, float, float]
 ) -> None:
     z = [f32(position[index] - matrix[12 + index]) for index in range(3)]
-    _normalize3(z)
+    normalize3(z)
     x = [
         f32(f32(up[1] * z[2]) - f32(up[2] * z[1])),
         f32(f32(up[2] * z[0]) - f32(up[0] * z[2])),
         f32(f32(up[0] * z[1]) - f32(up[1] * z[0])),
     ]
-    _normalize3(x)
+    normalize3(x)
     for index in range(3):
         matrix[index] = x[index]
         matrix[4 + index] = up[index]
@@ -257,7 +263,7 @@ def camera_facing(matrix: Matrix, position: tuple[float, float, float]) -> None:
         )
         for row in range(3)
     ]
-    _normalize3(target)
+    normalize3(target)
     rotation = identity()
     root = f32(math.sqrt(f32(f32(target[2] + target[2]) + 2)))
     if root >= f32(0.01):
@@ -311,6 +317,8 @@ __all__ = [
     "identity",
     "inverse_affine",
     "multiply_affine",
+    "multiply_diagonal_translation",
+    "normalize3",
     "request_matrix",
     "rotate_codes",
     "rotate_degrees",

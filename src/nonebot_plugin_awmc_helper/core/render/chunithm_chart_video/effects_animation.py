@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from .math_matrix import EffectCamera
 from .effects_math import (
     DEGREES_TO_ANGLE_CODE,
     f32,
@@ -102,14 +103,6 @@ class AnimationState:
     random_before_low: int = 0
     random_before_high: int = 0
     positions: tuple[float, ...] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class EffectCamera:
-    """effect billboard 所需相机位置与 up；由主渲染器按最终相机传入。"""
-
-    position: tuple[float, float, float] = (0.0, 0.0, 1000.0)
-    up: tuple[float, float, float] = (0.0, 1.0, 0.0)
 
 
 def advance_effect_random(streams: EffectStreams) -> None:
