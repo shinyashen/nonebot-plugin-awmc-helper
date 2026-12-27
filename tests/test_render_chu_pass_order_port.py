@@ -4,9 +4,8 @@
 ``c51d089593d211e877a6deaa283f2fc13ae2f739``，
 ``packages/chunithm-chart-engine/src/render/passOrder.test.ts``。
 
-Python 的 ``order_draws`` 从 pass 号查 ``PASS_SORT_MODES``，不暴露上游通用
-``orderPass(entries, 2|4|7)`` 参数；当前 ``RENDER_PASSES`` 也从未使用这些模式，
-对应断言列为剩余 API 缺口。
+Python 同时保留按 pass 调度的 ``order_draws`` 与上游通用的 ``order_pass``；
+后者覆盖 2..7 全部排序模式，即使当前帧表只使用 3、5、6。
 """
 
 from __future__ import annotations
@@ -83,6 +82,39 @@ def test_pass_order_depth_ascending_ignores_key():
     assert _ordered(draws, pass_index=8) == ["a", "b", "d", "c"]
 
 
+def test_pass_order_supports_every_upstream_sort_mode():
+    """迁移 ``orders by key ascending then depth ascending`` 等全部模式分支。
+
+    来源：maimai-prober-frontend commit
+    ``c51d089593d211e877a6deaa283f2fc13ae2f739``，
+    ``packages/chunithm-chart-engine/src/render/passOrder.test.ts``。
+    """
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.draw_queue import (
+        order_pass,
+    )
+
+    draws = (
+        ("a", 2, 1.0),
+        ("b", 1, 5.0),
+        ("c", 2, 9.0),
+        ("d", 1, 5.0),
+    )
+    named = [_item(name, key, depth) for name, key, depth in draws]
+    by_id = {id(draw): name for draw, name in named}
+    inputs = [draw for draw, _ in named]
+    expected = {
+        2: ["c", "b", "d", "a"],
+        3: ["a", "b", "d", "c"],
+        4: ["a", "c", "b", "d"],
+        5: ["b", "d", "a", "c"],
+        6: ["b", "d", "c", "a"],
+        7: ["b", "d", "a", "c"],
+    }
+    for mode, wanted in expected.items():
+        assert [by_id[id(draw)] for draw in order_pass(inputs, mode)] == wanted
+        assert inputs == [draw for draw, _ in named]
+
+
 def test_pass_order_keeps_input_and_arrival_order_for_ties():
     """迁移 ``does not change the input`` 和 ``keeps arrival order for ties``。
 
@@ -129,7 +161,10 @@ def test_pass_order_maps_frame_passes_to_upstream_sort_modes():
     ``packages/chunithm-chart-engine/src/render/passOrder.test.ts``。
     """
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.draw_queue import (
+        RENDER_PASSES,
         PASS_SORT_MODES,
+        DEPTH_SNAPSHOT_FIRST_PASS,
+        render_pass,
     )
 
     assert PASS_SORT_MODES == {
@@ -140,3 +175,17 @@ def test_pass_order_maps_frame_passes_to_upstream_sort_modes():
         24: 5,
     }
     assert 20 not in PASS_SORT_MODES
+    assert DEPTH_SNAPSHOT_FIRST_PASS == 16
+    assert render_pass(4).sort_mode == 5
+    assert render_pass(8).sort_mode == 3
+    assert render_pass(12).sort_mode == 3
+    assert render_pass(16).sort_mode == 6
+    assert render_pass(24).sort_mode == 5
+    assert render_pass(20) is None
+    assert tuple((entry.pass_index, entry.sort_mode) for entry in RENDER_PASSES) == (
+        (4, 5),
+        (8, 3),
+        (12, 3),
+        (16, 6),
+        (24, 5),
+    )

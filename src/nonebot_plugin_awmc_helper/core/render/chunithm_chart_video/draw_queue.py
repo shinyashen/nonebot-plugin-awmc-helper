@@ -8,18 +8,33 @@ Effect 和 Field 在各自模块内只生产 ``SceneDraw``；帧尾统一按 pas
 from __future__ import annotations
 
 import math
-from typing import Protocol
+from typing import Literal, TypeVar, Protocol
 from dataclasses import dataclass
 from collections.abc import Callable, Iterable
 
 import numpy as np
 
-PASS_SORT_MODES: dict[int, int] = {
-    4: 5,
-    8: 3,
-    12: 3,
-    16: 6,
-    24: 5,
+PassSortMode = Literal[2, 3, 4, 5, 6, 7]
+DEPTH_SNAPSHOT_FIRST_PASS = 16
+
+
+@dataclass(frozen=True, slots=True)
+class RenderPass:
+    """帧内的固定 render pass 及其排序模式。"""
+
+    pass_index: int
+    sort_mode: PassSortMode
+
+
+RENDER_PASSES: tuple[RenderPass, ...] = (
+    RenderPass(4, 5),
+    RenderPass(8, 3),
+    RenderPass(12, 3),
+    RenderPass(16, 6),
+    RenderPass(24, 5),
+)
+PASS_SORT_MODES: dict[int, PassSortMode] = {
+    entry.pass_index: entry.sort_mode for entry in RENDER_PASSES
 }
 
 
@@ -40,6 +55,19 @@ class Drawable(Protocol):
     def depth(self) -> float: ...
 
     def draw(self) -> None: ...
+
+
+class OrderedDraw(Protocol):
+    """只提供 pass 内排序字段的绘制项。"""
+
+    @property
+    def key(self) -> int: ...
+
+    @property
+    def depth(self) -> float: ...
+
+
+_TOrderedDraw = TypeVar("_TOrderedDraw", bound=OrderedDraw)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +103,43 @@ def scene_draw(
     return SceneDraw(pass_index, key, depth, action)
 
 
+def render_pass(pass_index: int) -> RenderPass | None:
+    """返回帧的固定 render pass；未登记的 pass 返回 ``None``。"""
+    return next(
+        (entry for entry in RENDER_PASSES if entry.pass_index == pass_index),
+        None,
+    )
+
+
+def order_pass(
+    entries: Iterable[_TOrderedDraw],
+    mode: PassSortMode,
+) -> tuple[_TOrderedDraw, ...]:
+    """按上游 pass sort mode 排序，保留输入顺序和相等项到达顺序。"""
+
+    def sort_key(entry: _TOrderedDraw) -> tuple[float, ...]:
+        if mode == 2:
+            return (-entry.depth,)
+        if mode == 3:
+            return (entry.depth,)
+        if mode == 4:
+            return (-entry.key,)
+        if mode == 5:
+            return (float(entry.key),)
+        if mode == 6:
+            return (float(entry.key), -entry.depth)
+        if mode == 7:
+            return (float(entry.key), entry.depth)
+        # 上游运行时也不校验类型边界；未知数字仍按 key 升序，模式 >= 6
+        # 时再按 depth 升序，保持调用结果一致。
+        return (
+            float(entry.key),
+            entry.depth if mode >= 6 else 0.0,  # type: ignore[operator]
+        )
+
+    return tuple(sorted(entries, key=sort_key))
+
+
 def order_draws(entries: Iterable[Drawable]) -> tuple[Drawable, ...]:
     """按落雪 pass 表稳定排序，保留同键同深度的到达顺序。
 
@@ -106,20 +171,21 @@ def order_draws(entries: Iterable[Drawable]) -> tuple[Drawable, ...]:
     for pass_index in sorted(buckets):
         group = buckets[pass_index]
         mode = PASS_SORT_MODES[pass_index]
-        if mode == 3:
-            group.sort(key=lambda item: item.depth)
-        elif mode == 5:
-            group.sort(key=lambda item: item.key)
-        else:
-            group.sort(key=lambda item: (item.key, -item.depth))
-        ordered.extend(group)
+        ordered.extend(order_pass(group, mode))
     return tuple(ordered)
 
 
 __all__ = [
+    "DEPTH_SNAPSHOT_FIRST_PASS",
     "PASS_SORT_MODES",
+    "RENDER_PASSES",
     "DrawQueueError",
+    "OrderedDraw",
+    "PassSortMode",
+    "RenderPass",
     "SceneDraw",
     "order_draws",
+    "order_pass",
+    "render_pass",
     "scene_draw",
 ]
