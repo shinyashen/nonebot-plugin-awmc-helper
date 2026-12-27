@@ -172,9 +172,13 @@ class StageReflectionTarget:
             self._width = width
             self._height = height
             self._hdr = hdr
-        self._framebuffer.use()
-        self._framebuffer.clear(0.0, 0.0, 0.0, 1.0, depth=1.0)
-        return self._texture
+        texture = self._texture
+        framebuffer = self._framebuffer
+        if texture is None or framebuffer is None:
+            raise RuntimeError("Stage reflection target is not allocated")
+        framebuffer.use()
+        framebuffer.clear(0.0, 0.0, 0.0, 1.0, depth=1.0)
+        return texture
 
     def finish(self) -> None:
         self._main_framebuffer.use()

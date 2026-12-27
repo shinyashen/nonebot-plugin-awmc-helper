@@ -583,7 +583,7 @@ class _ScheduleSimulation:
         packets: list[EffectPacket] = []
         for step in range(self.step + 1, target + 1):
             packets = []
-            self._run_step(step, packets.extend)
+            self._run_step(step, packets.append)
         self.step = target
         packets.sort(
             key=lambda packet: (

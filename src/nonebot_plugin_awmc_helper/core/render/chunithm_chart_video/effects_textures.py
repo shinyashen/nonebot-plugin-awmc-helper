@@ -39,6 +39,8 @@ _TARGET_TIERS: Mapping[TextureTarget, tuple[str, ...]] = {
     "rgba8": (),
 }
 _LARGE_TIERS = ("astc", "etc2", "bc")
+_TEXTURE_TARGETS: tuple[TextureTarget, ...] = ("bc", "astc", "etc2", "rgba8")
+_EffectTextureIdentity = tuple[Any, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +73,7 @@ class EffectTextureCacheEntry:
     dispose: Callable[[], None]
 
 
-EffectTextureCache = dict[str, EffectTextureCacheEntry]
+EffectTextureCache = dict[_EffectTextureIdentity, EffectTextureCacheEntry]
 
 
 @dataclass(slots=True)
@@ -162,10 +164,13 @@ def _upload_chain(
     chain: EffectTextureLevels | EffectTextureKtx2,
 ) -> Any:
     if isinstance(chain, EffectTextureKtx2):
+        target = chain.tier
+        if target not in _TEXTURE_TARGETS:
+            raise ValueError(f"Effect texture target {target!r} is invalid")
         uploaded = upload_ktx2(
             gl,
             chain.ktx2,
-            TextureChoice(chain.tier, False, False),
+            TextureChoice(target, False, False),
         )
         return uploaded.texture
     return _upload_image_levels(gl, chain.levels)
@@ -296,7 +301,7 @@ def _identity(
     explicit: bool,
     signals: DeviceSignals,
     texture: EffectTextureSpec,
-) -> tuple[Any, ...]:
+) -> _EffectTextureIdentity:
     mobile = texture.mobile
     return (
         choice.target,
@@ -374,8 +379,8 @@ async def load_effect_textures(
             seen_slots.add(slot)
             lists.append((effect_id, list_url, texture))
 
-    groups: dict[tuple[Any, ...], list[tuple[int, EffectTextureSpec]]] = {}
-    sources: dict[tuple[Any, ...], EffectTextureSpec] = {}
+    groups: dict[_EffectTextureIdentity, list[tuple[int, EffectTextureSpec]]] = {}
+    sources: dict[_EffectTextureIdentity, EffectTextureSpec] = {}
     for effect_id, _list_url, texture in lists:
         key = _identity(choice, as_published, explicit, signals, texture)
         groups.setdefault(key, []).append((effect_id, texture))
@@ -558,7 +563,7 @@ async def load_effect_textures(
 def _release_cached(
     entry: EffectTextureCacheEntry,
     cache: EffectTextureCache | None,
-    identity: str,
+    identity: _EffectTextureIdentity,
 ) -> None:
     entry.references -= 1
     if entry.references > 0:
