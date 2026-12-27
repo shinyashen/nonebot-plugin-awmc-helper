@@ -47,7 +47,10 @@ def affine(
     return tuple(_finite_f32(float(values[index]), label, index) for index in range(12))
 
 
-def _check_affine(values: Sequence[float], label: str) -> None:
+def _check_affine(
+    values: Sequence[float] | np.ndarray,
+    label: str,
+) -> None:
     if len(values) != 12:
         raise WorldMatrixError(f"{label} must hold twelve values, got {len(values)}")
     for index in range(12):
@@ -55,8 +58,8 @@ def _check_affine(values: Sequence[float], label: str) -> None:
 
 
 def multiply_affine(
-    left: Sequence[float],
-    right: Sequence[float],
+    left: Sequence[float] | np.ndarray,
+    right: Sequence[float] | np.ndarray,
     out: np.ndarray | None = None,
 ) -> np.ndarray:
     """按上游逐乘积/逐对求和舍入顺序相乘。"""
@@ -83,8 +86,8 @@ def multiply_affine(
 
 
 def compose_world_matrix(
-    note: Sequence[float],
-    mesh_matrix: Sequence[float] | None,
+    note: Sequence[float] | np.ndarray,
+    mesh_matrix: Sequence[float] | np.ndarray | None,
     out: np.ndarray | None = None,
 ) -> np.ndarray:
     return multiply_affine(

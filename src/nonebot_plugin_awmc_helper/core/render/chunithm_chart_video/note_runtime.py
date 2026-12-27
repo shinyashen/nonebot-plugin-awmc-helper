@@ -63,6 +63,7 @@ from ...games.chunithm.chart_preview.lxchu_note_states import (
     BAND_ENDED,
     BandStates,
     ModelStates,
+    LiveBandKind,
     LxchuNoteLayerLive,
     RecordedBandStates,
     RecordedModelStates,
@@ -208,7 +209,7 @@ class NoteRuntimeError(RuntimeError):
 class _SlideBandSink:
     """把 played/replayed SLIDE 事件写回 NoteRuntime 的记录索引。"""
 
-    kind = "slide"
+    kind: LiveBandKind = "slide"
 
     def __init__(self, events: dict[int, list[tuple[float, int]]]) -> None:
         self._events = events

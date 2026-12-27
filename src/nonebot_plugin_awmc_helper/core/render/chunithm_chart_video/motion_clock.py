@@ -118,7 +118,11 @@ def motion_accumulate(
     ticks: int,
     tick: MotionTick,
 ) -> float:
-    if type(ticks) is not int or ticks < 0:
+    if (
+        type(ticks) is not int
+        or ticks < 0
+        or ticks > 2**53 - 1
+    ):
         raise MotionClockError("A tick count is required")
     fixed = _validate(binding)
     step = _step_of(tick)

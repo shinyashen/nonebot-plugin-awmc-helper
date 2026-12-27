@@ -22,9 +22,9 @@ def _f(value: float) -> float:
 
 
 def member_distance(
-    placement: Sequence[float],
+    placement: Sequence[float] | np.ndarray,
     group: InstanceGroup,
-    camera: Sequence[float],
+    camera: Sequence[float] | np.ndarray,
 ) -> float:
     if len(placement) != 12 or len(camera) != 3:
         raise ValueError("placement 需要 12 项，camera 需要 3 项")

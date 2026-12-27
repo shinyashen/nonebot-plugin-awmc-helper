@@ -171,8 +171,9 @@ def bind_hit_depth(
 
 
 def select_hit_depth(state: NoteSpaceState, record: int) -> None:
-    if state.hit_depth is not None:
-        state.hit_depth.record = record
+    binding = getattr(state, "hit_depth", None)
+    if binding is not None:
+        binding.record = record
 
 
 def depth_at(
@@ -195,7 +196,7 @@ def depth_at(
                 _f32(summed * QUERY_SCALE),
             )
         xmm0 = _f32(float(np.float32(state.view_offset)) + arg)
-    hit = state.hit_depth
+    hit = getattr(state, "hit_depth", None)
     if hit is not None and hit.multiplier > 1 and xmm0 > 0:
         anchors = hit.anchors[hit.record]
         time = float(np.float32(state.now_frames)) + arg
