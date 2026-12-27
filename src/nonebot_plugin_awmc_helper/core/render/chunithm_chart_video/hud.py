@@ -1594,7 +1594,7 @@ def _sample_texture(
     nearest: bool | None = None,
     min_nearest: bool = False,
     mag_nearest: bool = False,
-    footprint: np.ndarray | None = None,
+    footprint: float | np.ndarray | None = None,
     wrap_u: bool,
     wrap_v: bool,
 ) -> np.ndarray:

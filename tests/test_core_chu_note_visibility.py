@@ -39,7 +39,7 @@ def _table(
     to_step: int | None = None,
     open_at_end: tuple[bool, ...] | None = None,
 ):
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         LxchuVisibleIntervals,
     )
 
@@ -71,7 +71,7 @@ def _intervals(table):
 
 
 def test_compute_visible_intervals_reports_no_intervals_for_empty_score():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         first_appear_times,
         compute_visible_intervals,
     )
@@ -84,10 +84,12 @@ def test_compute_visible_intervals_reports_no_intervals_for_empty_score():
 
 
 def test_steps_for_score_runs_past_air_long_note_tail():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_bind import (  # noqa: E501
+        chart_spawn_step_count,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         record_end_ms,
         steps_for_score,
-        chart_spawn_step_count,
     )
 
     score = _score("bpm 0 120", "tap 384 0-3", "  airhold -> 3840")
@@ -97,7 +99,7 @@ def test_steps_for_score_runs_past_air_long_note_tail():
 
 
 def test_compute_visible_intervals_supports_half_open_blocks_and_open_tail():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         visible_at_step,
         compute_visible_intervals,
     )
@@ -146,7 +148,7 @@ def test_compute_visible_intervals_supports_half_open_blocks_and_open_tail():
     ],
 )
 def test_compute_visible_intervals_rejects_invalid_grid_ranges(kwargs, message):
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         compute_visible_intervals,
     )
 
@@ -186,7 +188,7 @@ def test_spawn_visible_ranges_keeps_reentry_and_rejects_too_many_windows(monkeyp
 
 
 def test_active_set_treats_mid_step_removal_as_present_for_that_step():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         LxchuActiveSet,
         removal_step,
     )
@@ -206,7 +208,7 @@ def test_active_set_treats_mid_step_removal_as_present_for_that_step():
 
 
 def test_active_set_keeps_exact_grid_removal_through_that_step():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         LxchuActiveSet,
     )
 
@@ -221,7 +223,7 @@ def test_active_set_keeps_exact_grid_removal_through_that_step():
 
 
 def test_active_set_rejects_missing_removal_time_and_is_order_independent():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         LxchuActiveSet,
     )
 
@@ -244,7 +246,7 @@ def test_active_set_rejects_missing_removal_time_and_is_order_independent():
 
 
 def test_active_set_combines_overlapping_intervals_and_removal_independently():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         LxchuActiveSet,
     )
 
@@ -274,7 +276,7 @@ def test_active_set_combines_overlapping_intervals_and_removal_independently():
     ],
 )
 def test_removal_step_handles_negative_and_nonfinite_times(seconds, expected):
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         removal_step,
     )
 
@@ -282,7 +284,7 @@ def test_removal_step_handles_negative_and_nonfinite_times(seconds, expected):
 
 
 def test_temporary_removal_times_use_latest_judge_per_not_judge():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         LxchuActiveSet,
         removal_step,
         temporary_removal_times,
@@ -304,7 +306,7 @@ def test_temporary_removal_times_use_latest_judge_per_not_judge():
 
 
 def test_compute_end_prefers_latest_judge_and_adds_unjudged_grace():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         compute_end,
     )
 
@@ -328,6 +330,8 @@ def test_compute_end_prefers_latest_judge_and_adds_unjudged_grace():
 def test_ground_runs_join_observed_ground_parts_and_ignore_air_parts():
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
         lxchu_events,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         ground_runs_of,
     )
 
@@ -347,7 +351,7 @@ def test_ground_runs_join_observed_ground_parts_and_ignore_air_parts():
 
 
 def test_cover_runs_widens_visible_intervals_and_clips_to_block():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         cover_runs,
     )
 
@@ -385,7 +389,7 @@ def test_cover_runs_widens_visible_intervals_and_clips_to_block():
 
 
 def test_lifetime_intervals_merge_objects_per_record():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_note_visibility import (  # noqa: E501
         lifetime_intervals,
     )
 

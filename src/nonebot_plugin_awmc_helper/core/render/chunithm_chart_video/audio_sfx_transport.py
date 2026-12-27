@@ -22,7 +22,8 @@ GUIDE_CUE = 44
 
 
 class SfxBufferLike(Protocol):
-    length: int
+    @property
+    def length(self) -> int: ...
 
     def get_channel_data(self, channel: int) -> Any: ...
 
