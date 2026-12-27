@@ -1,9 +1,8 @@
-"""Field cameraA/cameraB/environment 的受校验来源。
+"""Field cameraA/cameraB/environment 的通用 pack 求值入口。
 
-当前 CP1 只支持引擎 pack 中的固定 play camera state 0、16:9 视口。矩阵来自对
-同一 ``field/camera/sample`` 运行上游 ``evaluatePlayCamera`` 的 oracle；sample、
-initial snapshot、浮点环境或 state/world 变化时拒绝使用，避免把最终
-viewProjection 猜拆成 cameraA/B。
+输入来自 ``field/camera/inputs``：初始 display-camera 快照、state/world、浮点
+环境和 ``readCameraSample`` 动画资源。逐项执行落雪 ``evaluatePlayCamera``，
+因此视口、state、world 或 pack 版本变化不再依赖固定 oracle 哈希。
 """
 
 from __future__ import annotations
@@ -12,30 +11,35 @@ import json
 import hashlib
 from typing import Any
 from dataclasses import dataclass
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from .pack import Pack
 from .sort_depth import (
-    SortDepthError,
     SortDepthCamera,
     SortDepthEnvironment,
     create_sort_depth_camera,
 )
+from .stage_camera_math import Vec3, FloatEnv
+from .stage_play_camera import (
+    PlayCameraError,
+    PlayCameraInput,
+    PlayCameraTable,
+    PlayCameraResource,
+    PlayCameraSnapshot,
+    evaluate_play_camera,
+)
+from .stage_camera_sample import read_camera_sample
 
-# 上游 `scene/camera.ts` 对下列精确输入在 16:9 视口下的 binary32 oracle。矩阵
-# 不是 pack 的现成字段；指纹一旦变化就必须重新跑上游 evaluator，不能沿用旧值。
-FIELD_CAMERA_SAMPLE_SHA256 = (
-    "9374fec02fbf97d1421626b29427c515c82aa5640777abbd70323e0f1b3c7f5c"
-)
-FIELD_CAMERA_INITIAL_SHA256 = (
-    "ee1fa0aeac19d641706c6dbceb40a2bfcd6c4252f5b41114314651072d25a037"
-)
+CAMERA_NODE = 1000
+
+# 既有调用方仍把下列值作为当前发行版数据的兼容常量读取；通用求值路径不再用它们
+# 拒绝其他 state/world/视口。替换 pack 后应用实际求值结果，不能再硬编码矩阵。
 FIELD_CAMERA_FPCW = 0x037F
 FIELD_CAMERA_MXCSR = 0x1F80
 FIELD_CAMERA_STATE = 0
 FIELD_CAMERA_WORLD = (0, 0, 0)
-FIELD_CAMERA_EYE = (0.0, 57.0, 44.0)
-FIELD_CAMERA_UP = (0.0, 0.9620952606201172, -0.27271363139152527)
+FIELD_CAMERA_EYE: Vec3 = (0.0, 57.0, 44.0)
+FIELD_CAMERA_UP: Vec3 = (0.0, 0.9620952606201172, -0.27271363139152527)
 FIELD_CAMERA_A: tuple[float, ...] = (
     1.0,
     0.0,
@@ -93,7 +97,7 @@ FIELD_VIEW_PROJECTION: tuple[float, ...] = (
 
 
 class FieldCameraSourceError(ValueError):
-    """当前 pack 不是已验证的固定 play camera。"""
+    """Field pack 的 play camera 输入不合法。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,15 +105,15 @@ class FieldCameraFrame:
     camera_a: tuple[float, ...]
     camera_b: tuple[float, ...]
     view_projection: tuple[float, ...]
-    eye: tuple[float, float, float]
-    up: tuple[float, float, float]
+    eye: Vec3
+    up: Vec3
     environment: SortDepthEnvironment
     sample_sha256: str
     initial_sha256: str
 
     @property
     def row_major_view_projection(self) -> tuple[float, ...]:
-        """上游 `evaluatePlayCamera` 返回的扁平行主序 viewProjection。"""
+        """上游 ``evaluatePlayCamera`` 返回的扁平行主序 viewProjection。"""
         return self.view_projection
 
     @property
@@ -132,15 +136,79 @@ def _meta(pack: Pack) -> Mapping[str, Any]:
     return entry.meta
 
 
-def read_field_camera_frame(pack: Pack, width: int, height: int) -> FieldCameraFrame:
-    """读取并校验固定 play camera；不支持的视口/相机状态明确拒绝。
+def _matrix(value: object, label: str) -> tuple[float, ...]:
+    if (
+        not isinstance(value, Sequence)
+        or isinstance(value, (str, bytes))
+        or len(value) != 16
+    ):
+        raise FieldCameraSourceError(f"Field camera initial {label} 长度不合法")
+    try:
+        result = tuple(float(item) for item in value)
+    except (TypeError, ValueError) as exc:
+        raise FieldCameraSourceError(f"Field camera initial {label} 不是数值") from exc
+    return result
 
-    pack 只保存 camera sample、初始 display-camera 快照和选中的 state/world。
-    `cameraA/cameraB` 是上游 evaluator 的输出，因此本实现只接受已跑过 oracle 的
-    精确输入组合，不尝试从 pack 猜测矩阵。
-    """
-    if width <= 0 or height <= 0 or width * 9 != height * 16:
-        raise FieldCameraSourceError("固定 Field camera oracle 仅支持 16:9 视口")
+
+def _snapshot(raw: Mapping[str, Any]) -> PlayCameraSnapshot:
+    table_raw = raw.get("table")
+    if not isinstance(table_raw, Mapping):
+        raise FieldCameraSourceError("Field camera initial table 缺失")
+    words_raw = table_raw.get("words")
+    dirty_raw = table_raw.get("dirty")
+    if (
+        not isinstance(words_raw, Sequence)
+        or isinstance(words_raw, (str, bytes))
+        or len(words_raw) != 13
+    ):
+        raise FieldCameraSourceError("Field camera initial table 行数不合法")
+    words: list[list[int]] = []
+    for row in words_raw:
+        if (
+            not isinstance(row, Sequence)
+            or isinstance(row, (str, bytes))
+            or len(row) != 3
+        ):
+            raise FieldCameraSourceError("Field camera initial table 行不合法")
+        if any(type(value) is not int for value in row):
+            raise FieldCameraSourceError("Field camera initial table word 不是整数")
+        words.append([int(value) & 0xFFFFFFFF for value in row])
+    if (
+        not isinstance(dirty_raw, Sequence)
+        or isinstance(dirty_raw, (str, bytes))
+        or len(dirty_raw) != 13
+        or any(type(value) is not int for value in dirty_raw)
+    ):
+        raise FieldCameraSourceError("Field camera initial dirty flags 不合法")
+    changed = table_raw.get("changed", 0)
+    if type(changed) not in {int, bool}:
+        raise FieldCameraSourceError("Field camera initial changed flag 不合法")
+    return PlayCameraSnapshot(
+        table=PlayCameraTable(words, [int(value) for value in dirty_raw], int(changed)),
+        view=_matrix(raw.get("view"), "view"),
+        projection=_matrix(raw.get("projection"), "projection"),
+        view_projection=_matrix(
+            raw.get("viewProjection", raw.get("view_projection")),
+            "viewProjection",
+        ),
+    )
+
+
+def _world(value: object) -> Vec3:
+    if (
+        not isinstance(value, Sequence)
+        or isinstance(value, (str, bytes))
+        or len(value) != 3
+    ):
+        raise FieldCameraSourceError("Field camera world 长度不合法")
+    try:
+        return float(value[0]), float(value[1]), float(value[2])
+    except (TypeError, ValueError) as exc:
+        raise FieldCameraSourceError("Field camera world 不是数值") from exc
+
+
+def read_field_camera_frame(pack: Pack, width: int, height: int) -> FieldCameraFrame:
+    """从 pack 的 camera 输入与动画 sample 求指定画布尺寸的 play camera。"""
     meta = _meta(pack)
     environment = meta.get("environment")
     camera = meta.get("camera")
@@ -155,50 +223,52 @@ def read_field_camera_frame(pack: Pack, width: int, height: int) -> FieldCameraF
     mxcsr = environment.get("mxcsr")
     if type(fpcw) is not int or type(mxcsr) is not int:
         raise FieldCameraSourceError("Field camera environment 不合法")
+    float_environment = FloatEnv(fpcw=fpcw, mxcsr=mxcsr)
     depth_environment = SortDepthEnvironment(fpcw=fpcw, mxcsr=mxcsr)
-    if fpcw != FIELD_CAMERA_FPCW or mxcsr != FIELD_CAMERA_MXCSR:
-        raise FieldCameraSourceError("Field camera oracle 的浮点环境指纹不匹配")
-    try:
-        create_sort_depth_camera(
-            FIELD_CAMERA_A,
-            FIELD_CAMERA_B,
-            depth_environment,
-        )
-    except SortDepthError as exc:
-        raise FieldCameraSourceError("Field camera environment 未经验证") from exc
     state = camera.get("state")
-    world = camera.get("world")
-    if state != FIELD_CAMERA_STATE or world != list(FIELD_CAMERA_WORLD):
-        raise FieldCameraSourceError("只验证过 play camera state=0 / world=(0,0,0)")
-    initial = camera.get("initial")
-    if not isinstance(initial, Mapping):
+    if type(state) is not int:
+        raise FieldCameraSourceError("Field camera state 不合法")
+    initial_raw = camera.get("initial")
+    if not isinstance(initial_raw, Mapping):
         raise FieldCameraSourceError("Field camera initial snapshot 缺失")
-    initial_bytes = json.dumps(
-        initial,
-        ensure_ascii=True,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode()
-    initial_sha = hashlib.sha256(initial_bytes).hexdigest()
-    if initial_sha != FIELD_CAMERA_INITIAL_SHA256:
-        raise FieldCameraSourceError("Field camera initial snapshot 指纹不匹配")
+    initial = _snapshot(initial_raw)
+    world = _world(camera.get("world"))
     sample_name = sample.get("name")
     expected_sha = sample.get("sha256")
     if not isinstance(sample_name, str) or not isinstance(expected_sha, str):
         raise FieldCameraSourceError("Field camera sample 元数据不完整")
     sample_bytes = pack.read(sample_name)
     actual_sha = hashlib.sha256(sample_bytes).hexdigest()
-    if (
-        expected_sha != FIELD_CAMERA_SAMPLE_SHA256
-        or actual_sha != FIELD_CAMERA_SAMPLE_SHA256
-    ):
+    if actual_sha != expected_sha:
         raise FieldCameraSourceError("Field camera sample 哈希不匹配")
+    initial_bytes = json.dumps(
+        initial_raw,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode()
+    initial_sha = hashlib.sha256(initial_bytes).hexdigest()
+    try:
+        resource: PlayCameraResource = read_camera_sample(sample_bytes, CAMERA_NODE)
+        view = evaluate_play_camera(
+            PlayCameraInput(
+                resource=resource,
+                initial=initial,
+                state=state,
+                world=world,
+                environment=float_environment,
+            ),
+            width,
+            height,
+        )
+    except PlayCameraError as exc:
+        raise FieldCameraSourceError(str(exc)) from exc
     return FieldCameraFrame(
-        camera_a=FIELD_CAMERA_A,
-        camera_b=FIELD_CAMERA_B,
-        view_projection=FIELD_VIEW_PROJECTION,
-        eye=FIELD_CAMERA_EYE,
-        up=FIELD_CAMERA_UP,
+        camera_a=tuple(float(value) for value in view.view),
+        camera_b=tuple(float(value) for value in view.projection),
+        view_projection=tuple(float(value) for value in view.view_projection),
+        eye=view.eye,
+        up=view.up,
         environment=depth_environment,
         sample_sha256=actual_sha,
         initial_sha256=initial_sha,
@@ -206,15 +276,15 @@ def read_field_camera_frame(pack: Pack, width: int, height: int) -> FieldCameraF
 
 
 __all__ = [
+    "CAMERA_NODE",
     "FIELD_CAMERA_A",
     "FIELD_CAMERA_B",
     "FIELD_CAMERA_EYE",
     "FIELD_CAMERA_FPCW",
-    "FIELD_CAMERA_INITIAL_SHA256",
     "FIELD_CAMERA_MXCSR",
-    "FIELD_CAMERA_SAMPLE_SHA256",
     "FIELD_CAMERA_STATE",
     "FIELD_CAMERA_UP",
+    "FIELD_CAMERA_WORLD",
     "FIELD_VIEW_PROJECTION",
     "FieldCameraFrame",
     "FieldCameraSourceError",
