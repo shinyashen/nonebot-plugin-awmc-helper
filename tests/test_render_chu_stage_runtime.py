@@ -328,3 +328,58 @@ def test_stage_scene_options_reject_invalid_light_groups():
     )
     with pytest.raises(StageRuntimeRangeError, match="light-group"):
         create_stage_scene(options)
+
+
+def test_sibling_state_search_starts_at_the_identity_not_the_first_sibling():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_graph import (
+        StageNodeRecord,
+        StageStateRecord,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_runtime import (
+        StageNode,
+        _search_siblings,
+    )
+
+    scene = SimpleNamespace(class_state={})
+
+    def node(record, parent):
+        return StageNode(
+            scene=scene,
+            record=record,
+            parent=parent,
+            coordinate_parent=parent,
+            coordinate_mode=0,
+            translation_only=0,
+            children=[],
+            id=record.id if record is not None else 0,
+            ordinal=0,
+            count=1,
+            spawn_index=0,
+            birth=0.0,
+            end=-1.0,
+            state_index=0,
+            flags=0,
+            delta=1.0,
+            half_rate_phase=0,
+            world=np.eye(4, dtype=np.float32).reshape(-1),
+            local=np.eye(4, dtype=np.float32).reshape(-1),
+        )
+
+    states = (
+        StageStateRecord(0, 0, 0, 0, 0, -1, -1, ()),
+        StageStateRecord(0x20, 1, 9, 0, 0, 0, -1, ()),
+    )
+    root = node(None, None)
+    first_record = StageNodeRecord(
+        0,
+        1,
+        None,
+        type=200,
+        id=42,
+        states=states,
+    )
+    first = node(first_record, root)
+    start = node(None, root)
+    root.children = [first, start]
+    _search_siblings(start, 42, 9, -1)
+    assert first.state_index == 0

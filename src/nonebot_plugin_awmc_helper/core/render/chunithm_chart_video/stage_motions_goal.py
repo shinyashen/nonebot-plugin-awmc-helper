@@ -398,7 +398,17 @@ class GoalMotion:
 
         def find(start: Any) -> Any | None:
             siblings = start.parent.children if start.parent is not None else [start]
-            for index in range(siblings.index(start), len(siblings)):
+            first_index = next(
+                (
+                    index
+                    for index, candidate in enumerate(siblings)
+                    if candidate is start
+                ),
+                None,
+            )
+            if first_index is None:
+                return None
+            for index in range(first_index, len(siblings)):
                 current = siblings[index]
                 if current.flags & 1:
                     continue

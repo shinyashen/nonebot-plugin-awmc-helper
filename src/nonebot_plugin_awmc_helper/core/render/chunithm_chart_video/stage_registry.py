@@ -13,6 +13,11 @@ from .stage_motions_fx import (
     texture_pattern_motion,
     material_interlocked_motion,
 )
+from .stage_nodes_mesh import (
+    solid_node,
+    primitive3d_node,
+    multi_primitive_node,
+)
 from .stage_nodes_post import (
     dof_node,
     mlaa_node,
@@ -21,6 +26,7 @@ from .stage_nodes_post import (
     bloom2_node,
     color2_node,
 )
+from .stage_nodes_star import star_particle_node, screen_particle_node
 from .stage_motions_set import (
     motion_set_motion,
     camera_motion_set_motion,
@@ -47,6 +53,7 @@ from .stage_nodes_light import (
 )
 from .stage_nodes_model import model_node, instanced_model_node
 from .stage_motions_goal import goal_motion
+from .stage_nodes_ribbon import ribbon_node, ribbon102_node
 from .stage_nodes_shadow import shadow_node
 from .stage_motions_param import send_param_motion
 from .stage_motions_matrix import (
@@ -55,6 +62,7 @@ from .stage_motions_matrix import (
     turn_camera_motion,
     multi_coordinate_motion,
 )
+from .stage_nodes_particle import particle_node
 from .stage_motions_transform import (
     erase_motion,
     time_rate_motion,
@@ -115,6 +123,14 @@ STAGE_NODES = {
         rim_light_node,
         model_node,
         instanced_model_node,
+        primitive3d_node,
+        multi_primitive_node,
+        solid_node,
+        particle_node,
+        star_particle_node,
+        screen_particle_node,
+        ribbon102_node,
+        ribbon_node,
         stage_camera_node,
         shadow_node,
         bloom_node,

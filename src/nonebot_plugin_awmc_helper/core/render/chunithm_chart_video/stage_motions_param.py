@@ -330,7 +330,17 @@ class SendParamMotion:
 
         def collect(first: Any) -> None:
             siblings = first.parent.children if first.parent is not None else [first]
-            for index in range(siblings.index(first), len(siblings)):
+            start = next(
+                (
+                    index
+                    for index, candidate in enumerate(siblings)
+                    if candidate is first
+                ),
+                None,
+            )
+            if start is None:
+                return
+            for index in range(start, len(siblings)):
                 target = siblings[index]
                 if target.flags & 1:
                     continue
@@ -404,8 +414,11 @@ class SendParamMotion:
                 set_stage_camera_parameter(node, parameter_index, value)
                 return
         if record_type in {_RIBBON_TYPE, _RIBBON_102_TYPE} and parameter_index == 0:
-            setter = getattr(behavior, "set_control", None)
-            if setter is not None:
+            from .stage_nodes_ribbon import ribbon_node, ribbon102_node
+
+            expected = ribbon_node if record_type == _RIBBON_TYPE else ribbon102_node
+            if behavior is expected:
+                setter = getattr(expected, "set_control")
                 setter(node, value)
                 return
         transform = (

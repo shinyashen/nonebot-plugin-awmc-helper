@@ -515,7 +515,12 @@ def request_state(node: StageNode, request: int) -> None:
 
 def _search_siblings(first: StageNode, identifier: int, state: int, match: int) -> None:
     siblings = first.parent.children if first.parent is not None else [first]
-    start = siblings.index(first)
+    start = next(
+        (index for index, candidate in enumerate(siblings) if candidate is first),
+        None,
+    )
+    if start is None:
+        return
     for index in range(start, len(siblings)):
         node = siblings[index]
         if (
