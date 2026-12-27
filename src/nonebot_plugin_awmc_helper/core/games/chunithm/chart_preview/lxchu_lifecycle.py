@@ -383,7 +383,7 @@ class LxchuLifecycle:
                 remove_steps.get(item.note_index, -1),
                 item.step + 1,
             )
-            if item.phase == 0:
+            if item.phase == 0 and item.part is LxchuJudgePart.PRIMARY:
                 head_steps[item.note_index] = min(
                     head_steps.get(item.note_index, item.step),
                     item.step,
@@ -511,6 +511,25 @@ class LxchuLifecycle:
             lambda step: _f32(_f32(step * 0.5) - frames) >= threshold,
         )
 
+    @staticmethod
+    def _first_commit_step(
+        frames: float,
+        early: float,
+        late: float,
+        threshold: float,
+        *,
+        from_step: int = 0,
+    ) -> int:
+        """复刻 ``autoplayJudge.ts::firstCommitStep`` 的完整判定窗收束。"""
+        reach = max(early, min(threshold, late))
+        guess = math.floor((frames + reach) / 0.5) - 2
+
+        def holds(step: int) -> bool:
+            delta = _f32(_f32(step * 0.5) - frames)
+            return not (early > delta) and (delta >= threshold or not (delta < late))
+
+        return LxchuLifecycle._first_step_from(from_step, guess, holds)
+
     def _note_head_frames(self, note: LxchuNote) -> float:
         return _f32(_f32(self.score.timeline.ms_at_tick(note.start_tick)) * _f32(0.06))
 
@@ -523,18 +542,13 @@ class LxchuLifecycle:
             and note.judge_late is not None
             and note.kind is not LxchuObjectKind.FLICK
         ):
-            early = _f32(note.judge_early)
-            late = _f32(note.judge_late)
-            reach = max(early, min(threshold, late))
-            guess = math.floor(_f32(frames + reach) / 0.5) - 2
-
-            def holds(step: int) -> bool:
-                delta = _f32(_f32(step * 0.5) - frames)
-                return not (early > delta) and (
-                    delta >= threshold or not (delta < late)
-                )
-
-            return self._first_step_from(from_step, guess, holds)
+            return self._first_commit_step(
+                frames,
+                _f32(note.judge_early),
+                _f32(note.judge_late),
+                threshold,
+                from_step=from_step,
+            )
         return self._first_step(
             frames,
             threshold,

@@ -175,6 +175,16 @@ def _exact_f32(value: Fraction) -> float:
     exponent = numerator.bit_length() - denominator.bit_length()
     if (numerator << max(0, -exponent)) < (denominator << max(0, exponent)):
         exponent -= 1
+    if exponent < -126:
+        # binary32 次正规数使用固定步长 2**-149，不能继续按 24 位有效数字归一化。
+        shift = 149
+        scaled = numerator << shift
+        quotient, remainder = divmod(scaled, denominator)
+        half = denominator // 2
+        if remainder > half or (remainder == half and quotient & 1):
+            quotient += 1
+        result = math.ldexp(float(quotient), -149)
+        return -result if negative else result
     # binary32 尾数 24 位；先按目标指数得到整数商，再按 round-to-nearest-even 舍入。
     shift = 23 - exponent
     if shift >= 0:
@@ -187,7 +197,12 @@ def _exact_f32(value: Fraction) -> float:
     half = denominator // 2
     if remainder > half or (remainder == half and quotient & 1):
         quotient += 1
-    result = math.ldexp(float(quotient), shift - 23)
+    if quotient >= 1 << 24:
+        quotient >>= 1
+        exponent += 1
+    if exponent > 127:
+        return math.copysign(math.inf, value)
+    result = math.ldexp(float(quotient), exponent - 23)
     return -result if negative else result
 
 
@@ -203,7 +218,7 @@ def _scaled_gap(scaled_later: float, earlier_time: float) -> float:
     exact = Fraction.from_float(scaled_later) - (
         Fraction.from_float(earlier_time) * Fraction.from_float(_SCALE)
     )
-    return _f32(_exact_f32(exact))
+    return _exact_f32(exact)
 
 
 def _note_position(note: LxchuNote) -> float:
