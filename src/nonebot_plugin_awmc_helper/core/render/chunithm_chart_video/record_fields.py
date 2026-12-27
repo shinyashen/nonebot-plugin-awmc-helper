@@ -141,7 +141,8 @@ def beat_at(record: Any, offset: int) -> float:
     value = _semantic_value(record, names)
     if value is not _MISSING:
         return float(value)
-    raise AttributeError(f"Record has no beat field for offset 0x{offset:x}")
+    # 语义记录未携带 beat 时等价原始记录中全零的 position 字段。
+    return 0.0
 
 
 __all__ = [

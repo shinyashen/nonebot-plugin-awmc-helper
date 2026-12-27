@@ -452,6 +452,76 @@ def _depth_at(state: Any, argument: float, score: Any) -> float:
     return depth_at(state, argument, 1, 1, score.scroll)
 
 
+def air_slide_band_plans(
+    score: Any,
+    pack: Any,
+) -> dict[int, dict[str, Any]]:
+    """为所有 AIR SLIDE 构造三层 band 计划。"""
+    plans: dict[int, dict[str, Any]] = {}
+    regions = __import__(
+        "nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.band_frame",
+        fromlist=["region_records"],
+    ).region_records(score)
+
+    def dummy_model(model_id: int) -> Any:
+        return type(
+            "_Model",
+            (),
+            {"id": model_id, "units": 16},
+        )()
+
+    for index in score.air_slides:
+        plan = plan_air_slide(
+            score.records[index],
+            index,
+            score,
+            regions,
+            dummy_model,
+        )
+        band = plan.band
+        profiles = tuple(
+            f"note/band/slide/{BAND_PRIMITIVES[layer]}/{band.resources[layer]}"
+            for layer in range(3)
+        )
+        orders = []
+        for profile in profiles:
+            entry = pack.entries.get(profile)
+            if entry is None:
+                raise ValueError(f"缺少 AIR slide band profile {profile}")
+            layer = entry.meta.get("layer")
+            initial_key = entry.meta.get("initialKey")
+            if type(layer) is not int or type(initial_key) is not int:
+                raise ValueError(f"band profile {profile} 缺少 initial sort key")
+            orders.append((layer, initial_key))
+        plans[index] = {
+            "times": list(band.times),
+            "keys": list(band.keys),
+            "elements": [
+                {
+                    "lane": point.lane,
+                    "width": point.width,
+                    "height": point.height,
+                    "flag": point.flag,
+                }
+                for point in band.points
+            ],
+            "narrow": 0,
+            "generator": {
+                "i10": band.resources[0],
+                "i1c": band.resources[1],
+                "i28": band.resources[2],
+                "vMin": 0.0,
+                "vMax": 1.0,
+                "head": 1,
+            },
+            "profiles": profiles,
+            "layers": tuple(value[0] for value in orders),
+            "initial_keys": tuple(value[1] for value in orders),
+            "priority": (16 - int(band.width)) & 255,
+        }
+    return plans
+
+
 __all__ = [
     "AIR_PARENT_KIND",
     "AIR_SLIDE_HEAD_PART",
@@ -461,6 +531,7 @@ __all__ = [
     "AirSlideHeadPlan",
     "AirSlideNodePlan",
     "AirSlidePlan",
+    "air_slide_band_plans",
     "air_slide_head_matrix",
     "air_slide_node_matrix",
     "effective_minus_now",

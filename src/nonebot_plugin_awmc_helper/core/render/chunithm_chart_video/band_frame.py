@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .note_matrix import NOTE_WIDTHS
+from .note_timing import to_ms, effective_time, timeline_integral
 from .record_fields import beat_at, get_int32, get_float32
 
 REGION_TYPE = 12
@@ -67,6 +68,52 @@ class BandPlan:
     width: int
 
 
+def _f32_bits(value: float) -> int:
+    return int(np.asarray([value], dtype="<f4").view("<u4")[0])
+
+
+def write_band_frame_words(
+    out: Any,
+    plan: BandPlan,
+    state: Any,
+    score: Any,
+    now_frames: float,
+    band_state: int,
+    scratch: Any = None,
+) -> tuple[int, int, int, int, int, int]:
+    """把 ``band-frame`` 的六个 u32 字写入调用方缓冲。"""
+    del scratch
+    if len(out) < 6:
+        raise ValueError(f"A band frame needs 6 words, got room for {len(out)}")
+    now = _f32(now_frames)
+    state.now_frames = now
+    te_head = effective_time(
+        state,
+        score,
+        plan.head_key,
+        plan.head_frames,
+    )
+    te_tail = effective_time(
+        state,
+        score,
+        plan.tail_key,
+        plan.tail_frames,
+    )
+    position = timeline_integral(score, 0, 0.0, to_ms(now))
+    clock = _f32(_f32(position * FRAMES_PER_MS) + 216000.0)
+    words = (
+        int(band_state) & 0xFFFFFFFF,
+        _f32_bits(_f32(te_head - now)),
+        _f32_bits(_f32(plan.head_frames - now)),
+        _f32_bits(_f32(te_tail - now)),
+        _f32_bits(_f32(plan.tail_frames - now)),
+        _f32_bits(clock),
+    )
+    for index, word in enumerate(words):
+        out[index] = word
+    return words
+
+
 def plan_band(record: Any, regions: Any) -> BandPlan:
     """冻结一条 HOLD 的 band 头尾时间与 region key。"""
     raw_width = get_int32(record, 0x2C)
@@ -96,4 +143,5 @@ __all__ = [
     "region_key_at",
     "region_records",
     "width_of",
+    "write_band_frame_words",
 ]
