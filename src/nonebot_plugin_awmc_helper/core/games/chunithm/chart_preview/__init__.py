@@ -19,6 +19,13 @@ from .lxchu import (
     parse_lxchu,
     parse_lxchu_header,
 )
+from .lxchu_bind import (
+    spawn_steps,
+    bind_lxchu_score,
+    promote_ex_notes,
+    tighten_judge_windows,
+    chart_spawn_step_count,
+)
 from .judge_timing import (
     FRAMES_PER_SECOND,
     JUDGE_TIMING_SIZE,
@@ -46,6 +53,8 @@ from .lxchu_events import (
     LxchuAirBandEvent,
     LxchuAirModelEvent,
     LxchuTimelineEvent,
+    barline_ticks,
+    chart_last_tick,
     parse_lxchu_score,
 )
 from .lxchu_lifecycle import (
@@ -104,12 +113,19 @@ __all__ = [
     "LxchuTimeline",
     "LxchuTimelineEvent",
     "LxchuVisibleNote",
+    "barline_ticks",
+    "bind_lxchu_score",
+    "chart_last_tick",
+    "chart_spawn_step_count",
     "ms_for_step",
     "parse_lxchu",
     "parse_lxchu_header",
     "parse_lxchu_score",
     "parse_static_chart_query",
+    "promote_ex_notes",
     "select_static_chart",
+    "spawn_steps",
     "step_for_ms",
+    "tighten_judge_windows",
     "we_charts_of",
 ]

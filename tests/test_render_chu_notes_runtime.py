@@ -470,6 +470,44 @@ tap 384 0-15
     assert runtime.ground_states.has(0, GROUND_MAIN_PART)
 
 
+def test_mine_recorded_motion_uses_offline_track():
+    """MINE 130–145 的 recorded clock 必须由 lifecycle motion track 提供。"""
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuLifecycle,
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.motion_tracks import (  # noqa: E501
+        MINE_PART,
+        MotionTrackSet,
+    )
+
+    score = parse_lxchu_score(
+        parse_lxchu(
+            """
+&format=lxchu/1
+&title=MINE
+&artist=TEST
+&lv_3=1
+&chart_3=
+bpm 0 120
+mine 384 0-3
+""".lstrip(),
+            ChuDifficulty.MASTER,
+        )
+    )
+    lifecycle = LxchuLifecycle(score)
+    tracks = MotionTrackSet.build(
+        lifecycle.score,
+        lifecycle,
+    )
+    spawn = lifecycle.timed[0].spawn_step
+    assert tracks.has(0, MINE_PART)
+    assert tracks.frame_at(0, MINE_PART, 142, spawn) == 1.0
+    assert tracks.frame_at(0, MINE_PART, 142, spawn + 1) == 2.0
+
+
 def test_note_runtime_skips_sla_and_nonclosing_slide_joints():
     from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (

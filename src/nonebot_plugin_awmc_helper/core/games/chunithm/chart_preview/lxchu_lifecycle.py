@@ -14,6 +14,7 @@ from bisect import bisect_right
 from itertools import pairwise
 from dataclasses import replace, dataclass
 
+from .lxchu_bind import spawn_steps, bind_lxchu_score
 from .judge_timing import JudgeTimingConfig
 from .lxchu_events import (
     RESOLUTION,
@@ -28,6 +29,7 @@ from .lxchu_events import (
     LxchuAirBandEvent,
     LxchuAirModelEvent,
     _f32,
+    is_speed_stop_at,
 )
 
 STEPS_PER_SECOND = 120
@@ -39,6 +41,7 @@ DEFAULT_JUDGE_TIMING_ROW = 20
 DEFAULT_MUSIC_GAIN = 0.8
 DEFAULT_SFX_GAIN = 0.6
 DEFAULT_COMBO_BPM = 240.0
+DEFAULT_PROG_JUDGE_AER = _f32(0.9990000128746033)
 DEFAULT_JUDGE_LEAD_MS = -1000.0 / STEPS_PER_SECOND
 # 页面 AudioBuffer 两侧的内部余量；只用于 buffer/media 映射，绝不加到 chart step。
 MUSIC_PADDING_SECONDS = 2.0
@@ -325,10 +328,17 @@ class LxchuLifecycle:
         score: LxchuScore,
         settings: LxchuRenderSettings | None = None,
     ):
-        self.score = score
         self.settings = settings or LxchuRenderSettings()
+        self.score = bind_lxchu_score(
+            score,
+            self.settings.judge_config,
+            difficulty=score.document.difficulty.value,
+            judge_timing_offset=self._judge_timing_offset(),
+        )
+        bound_spawns = spawn_steps(self.score, speed=self.settings.speed)
         self.timed = tuple(
-            self._timed_note(index, note) for index, note in enumerate(score.notes)
+            self._timed_note(index, note, bound_spawns[index])
+            for index, note in enumerate(self.score.notes)
         )
         objects: list[tuple[int, int, int, int, int]] = []
         for index, note in enumerate(score.notes):
@@ -363,7 +373,8 @@ class LxchuLifecycle:
             slide_events=self._slide_events(rows),
         )
         self.timed = tuple(
-            self._timed_note(index, note) for index, note in enumerate(self.score.notes)
+            self._timed_note(index, note, bound_spawns[index])
+            for index, note in enumerate(self.score.notes)
         )
         head_steps: dict[int, int] = {}
         remove_steps: dict[int, int] = {}
@@ -397,6 +408,12 @@ class LxchuLifecycle:
                     remove_steps.get(index, -1),
                     self._air_tick_step(terminal_tick, index) + 1,
                 )
+            elif note.kind is LxchuObjectKind.CRUSH:
+                # AIR-LADDER 在全部 sample 已判后还必须等最后 joint 的原始时间。
+                remove_steps[index] = max(
+                    remove_steps.get(index, -1),
+                    self._ladder_end_step(index, note) + 1,
+                )
         self._head_steps = head_steps
         self.timed = tuple(
             replace(
@@ -426,16 +443,20 @@ class LxchuLifecycle:
             + STEPS_PER_SECOND * 2
         )
 
-    def _timed_note(self, index: int, note: LxchuNote) -> LxchuTimedNote:
+    def _timed_note(
+        self,
+        index: int,
+        note: LxchuNote,
+        spawn_step: int,
+    ) -> LxchuTimedNote:
         head_ms = self.score.timeline.ms_at_tick(note.start_tick)
         end_ms = max(head_ms, self.score.timeline.ms_at_tick(note.end_tick))
-        spawn_ms = max(0.0, head_ms - self.settings.approach_ms)
         return LxchuTimedNote(
             index=index,
             note=note,
             head_ms=head_ms,
             end_ms=end_ms,
-            spawn_step=_spawn_step_for_ms(spawn_ms),
+            spawn_step=spawn_step,
             end_step=step_for_ms(end_ms),
             remove_step=step_for_ms(end_ms),
         )
@@ -494,10 +515,30 @@ class LxchuLifecycle:
         return _f32(_f32(self.score.timeline.ms_at_tick(note.start_tick)) * _f32(0.06))
 
     def _primary_head_step(self, note: LxchuNote, note_index: int) -> int:
+        frames = self._note_head_frames(note)
+        threshold = self._autoplay_threshold()
+        from_step = self.timed[note_index].spawn_step + ACTIVE_AFTER
+        if (
+            note.judge_early is not None
+            and note.judge_late is not None
+            and note.kind is not LxchuObjectKind.FLICK
+        ):
+            early = _f32(note.judge_early)
+            late = _f32(note.judge_late)
+            reach = max(early, min(threshold, late))
+            guess = math.floor(_f32(frames + reach) / 0.5) - 2
+
+            def holds(step: int) -> bool:
+                delta = _f32(_f32(step * 0.5) - frames)
+                return not (early > delta) and (
+                    delta >= threshold or not (delta < late)
+                )
+
+            return self._first_step_from(from_step, guess, holds)
         return self._first_step(
-            self._note_head_frames(note),
-            self._autoplay_threshold(),
-            from_step=self.timed[note_index].spawn_step + ACTIVE_AFTER,
+            frames,
+            threshold,
+            from_step=from_step,
         )
 
     def _mine_head_step(self, note: LxchuNote, note_index: int) -> int:
@@ -674,6 +715,12 @@ class LxchuLifecycle:
             interval //= 2
         return max(1, interval)
 
+    def _late_tick_suppressed(self, tick: int, threshold_tick: int) -> bool:
+        """复刻 ``tickFlags``：距末判定 tick 不足一个判定间隔时关闭 judged flag。"""
+        interval = self._judge_interval_at(tick)
+        advance = math.floor(_f32(_f32(float(interval)) * DEFAULT_PROG_JUDGE_AER))
+        return tick + advance >= threshold_tick
+
     def _hold_ticks(
         self,
         note: LxchuNote,
@@ -784,6 +831,16 @@ class LxchuLifecycle:
             result.append(end)
         return result
 
+    def _ladder_end_step(self, note_index: int, note: LxchuNote) -> int:
+        end_tick = self._body_end_tick(note)
+        end_frames = _f32(_f32(self.score.timeline.ms_at_tick(end_tick)) * _f32(0.06))
+        active = self.timed[note_index].spawn_step + ACTIVE_AFTER
+        return self._first_step_from(
+            active,
+            math.floor(2 * end_frames) - 2,
+            lambda step: _f32(step * 0.5) >= end_frames,
+        )
+
     def _model_visibility(
         self,
         rows: _BakeRows,
@@ -805,6 +862,14 @@ class LxchuLifecycle:
 
     def _autoplay_events(self) -> _BakeRows:
         rows = _BakeRows()
+        tutorial = self.score.document.tutorial
+
+        def tutorial_hidden(tick: int) -> bool:
+            return is_speed_stop_at(
+                self.score.timeline,
+                self.score.timeline.ms_at_tick(tick),
+            )
+
         for index, note in enumerate(self.score.notes):
             timed = self.timed[index]
             spawn = timed.spawn_step
@@ -875,6 +940,10 @@ class LxchuLifecycle:
                             active=active,
                             hide=self._tick_step(segment.end_tick, index),
                         )
+                elif kind is LxchuObjectKind.MINE:
+                    # 上游 mineRun 在 spawn 即显示，不经过 ActiveAfter 才显形。
+                    rows.model(spawn, index, GROUND_MAIN_PART, True)
+                    rows.model(head_step, index, GROUND_MAIN_PART, False)
                 else:
                     self._model_visibility(
                         rows,
@@ -887,7 +956,24 @@ class LxchuLifecycle:
             if kind is LxchuObjectKind.HOLD:
                 head_step = self._primary_head_step(note, index)
                 band_end = head_step
-                for tick, tick_kind in self._hold_ticks(note):
+                hold_ticks = self._hold_ticks(note)
+                if tutorial:
+                    if note.attachments:
+                        hold_ticks = []
+                    else:
+                        hold_ticks = [
+                            item
+                            for item in hold_ticks
+                            if item[1] != 1 or not tutorial_hidden(item[0])
+                        ]
+                elif note.attachments:
+                    terminal = self._body_end_tick(note)
+                    hold_ticks = [
+                        item
+                        for item in hold_ticks
+                        if not self._late_tick_suppressed(item[0], terminal)
+                    ]
+                for tick, tick_kind in hold_ticks:
                     tick_step = self._tick_step(tick, index)
                     band_end = max(band_end, tick_step)
                     rows.judgments.append(
@@ -907,7 +993,28 @@ class LxchuLifecycle:
             elif kind is LxchuObjectKind.SLIDE:
                 head_step = self._primary_head_step(note, index)
                 band_end = head_step
-                for tick, phase, control in self._slide_ticks(note):
+                slide_ticks = self._slide_ticks(note)
+                if tutorial:
+                    if note.attachments:
+                        slide_ticks = []
+                    else:
+                        slide_ticks = [
+                            item
+                            for item in slide_ticks
+                            if not (
+                                item[1] == 1
+                                and not item[2]
+                                and tutorial_hidden(item[0])
+                            )
+                        ]
+                elif note.attachments:
+                    terminal = self._body_end_tick(note)
+                    slide_ticks = [
+                        item
+                        for item in slide_ticks
+                        if not self._late_tick_suppressed(item[0], terminal)
+                    ]
+                for tick, phase, control in slide_ticks:
                     tick_step = self._tick_step(tick, index)
                     band_end = max(band_end, tick_step)
                     rows.judgments.append(
@@ -957,16 +1064,19 @@ class LxchuLifecycle:
                         hide=step,
                     )
                 rows.air_band(active, index, 0)
+                raw_end = self._ladder_end_step(index, note)
                 end = max(
-                    (
-                        self._air_step(
-                            self.score.timeline.ms_at_tick(sample),
-                            7,
-                            from_step=active,
-                        )
-                        for sample in samples
-                    ),
-                    default=self._tick_step(self._body_end_tick(note), index),
+                    [
+                        raw_end,
+                        *(
+                            self._air_step(
+                                self.score.timeline.ms_at_tick(sample),
+                                7,
+                                from_step=active,
+                            )
+                            for sample in samples
+                        ),
+                    ]
                 )
                 rows.air_band(end, index, BAND_ENDED)
 
@@ -1051,7 +1161,16 @@ class LxchuLifecycle:
                             active=active,
                             hide=step,
                         )
+                air_slide_terminal = air_slide.segments[-1].end_tick
+                air_slide_open = not air_slide.segments[-1].shown
                 for tick, _flag in self._air_slide_ticks(air_slide):
+                    if air_slide_open and self._late_tick_suppressed(
+                        tick,
+                        air_slide_terminal,
+                    ):
+                        continue
+                    if tutorial and tutorial_hidden(tick):
+                        continue
                     rows.judgments.append(
                         self._judge_at(
                             step=self._air_tick_step(tick, index),
@@ -1133,7 +1252,16 @@ class LxchuLifecycle:
                         active=active,
                         hide=final_step,
                     )
+                air_hold_terminal = air_holds[-1].end_tick
+                air_hold_open = not air_holds[-1].shown
                 for tick, _flag in self._air_hold_ticks(note.attachments):
+                    if air_hold_open and self._late_tick_suppressed(
+                        tick,
+                        air_hold_terminal,
+                    ):
+                        continue
+                    if tutorial and tutorial_hidden(tick):
+                        continue
                     rows.judgments.append(
                         self._judge_at(
                             step=self._air_tick_step(tick, index),

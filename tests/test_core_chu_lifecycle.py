@@ -344,6 +344,66 @@ def test_air_hold_tint_mode_ports_none_partial_and_full_paths():
     )
 
 
+@pytest.mark.parametrize(
+    ("body", "component", "suppressed_step"),
+    [
+        (
+            ("hold 0..700 0-3", "  air up"),
+            "note",
+            420,
+        ),
+        (
+            ("hold 0..384 0-3", "  airhold ~> 1100"),
+            "airhold",
+            659,
+        ),
+        (
+            (
+                "slide 0 0-3 -> 384 0-3",
+                "  airslide h1 ~> 1100 0-3 h1",
+            ),
+            "airslide",
+            659,
+        ),
+        (
+            (
+                "slide 0 0-3 -> 700 0-3",
+                "  airslide h1 ~> 1100 0-3 h1",
+            ),
+            "note",
+            420,
+        ),
+    ],
+)
+def test_prog_judge_aer_suppresses_ticks_within_terminal_window(
+    body,
+    component,
+    suppressed_step,
+):
+    """复刻 tickFlags：默认 PROGJUDGE_AER 会关闭靠近尾判定的中间 tick。"""
+    lifecycle = _configured_lifecycle(*body)
+    steps = [
+        item.step
+        for item in lifecycle.judgments
+        if item.component.value == component and item.phase == 1
+    ]
+    assert suppressed_step not in steps
+    assert any(step < suppressed_step for step in steps)
+
+
+def test_prog_judge_aer_only_filters_open_secondary_chain():
+    """`->` 结束的 AIR-HOLD 不执行 secondary 尾窗裁切。"""
+    lifecycle = _configured_lifecycle(
+        "hold 0..384 0-3",
+        "  airhold -> 1100",
+    )
+    assert 659 in [
+        item.step
+        for item in lifecycle.judgments
+        if item.component.value == "airhold" and item.phase == 1
+    ]
+
+
 def test_sla_region_key_and_effective_time_match_reference_rounding():
     from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
@@ -376,8 +436,14 @@ tap 0 0-3
     assert region_key_at(score.notes, 0, 13, 4) == 0
     assert timeline_integral_ms(score.timeline, 7, 0, 1000) == 2000
     assert effective_time_ms(score.timeline, 7, 1000, 0) == 2000
-    assert timeline_integral_ms(score.timeline, 0, 0, 1000) == 2000
-    assert timeline_frames_at(score.timeline, 1000) == 216120
+    # scroll 是 depth 采样倍率，不进入 SFL 时间积分。
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu_events import (  # noqa: E501
+        scroll_at,
+    )
+
+    assert scroll_at(score.timeline, 1000) == 2
+    assert timeline_integral_ms(score.timeline, 0, 0, 1000) == 1000
+    assert timeline_frames_at(score.timeline, 1000) == 216060
 
 
 def test_combo_tempo_reduces_long_note_tick_interval():

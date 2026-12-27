@@ -36,6 +36,7 @@ from .bands_runtime import (
     hold_band,
     slide_bands,
 )
+from .motion_tracks import MINE_PART, MotionTrackSet
 from .note_material import (
     NoteMaterial,
     NoteMaterialError,
@@ -48,6 +49,7 @@ from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuTimeline,
     LxchuObjectKind,
     LxchuAirModelEvent,
+    scroll_at,
     region_key_at,
     effective_time_ms,
     timeline_frames_at,
@@ -227,6 +229,7 @@ class NoteInstance:
     uv_clocked: bool = False
     uv_bytes: bool = False
     frame: float | None = None
+    part: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -589,28 +592,37 @@ def note_depth(
     speed: float = float(SPEED),
     extended: bool = False,
 ) -> float:
-    """复刻 ``effectiveTime → toFrames → depthArgument → depthAt``。"""
+    """复刻 ``effectiveTime → depthArgument → depthAt(scroll)``。"""
     if _f32(note_ms) == _f32(now_ms):
         return float(DEPTH_ORIGIN)
+    now_frames = _f32(_f32(now_ms) * FRAMES_PER_MS)
     if extended:
-        frames = _extended_depth_argument(
+        delta = _extended_depth_argument(
             timeline,
             key,
             note_ms,
             now_ms,
         )
-        return float(
-            _f32(DEPTH_ORIGIN - _f32(_f32(_f32(DEPTH_SCALE) * frames) * _f32(speed)))
+    else:
+        note_frames = _f32(_f32(note_ms) * FRAMES_PER_MS)
+        note_ms_rt = float(_f32(note_frames * MS_PER_FRAME))
+        now_ms_rt = float(_f32(now_frames * MS_PER_FRAME))
+        effective_ms = effective_time_ms(timeline, key, note_ms_rt, now_ms_rt)
+        effective_frames = _f32(_f32(effective_ms) * FRAMES_PER_MS)
+        delta = _f32(effective_frames - now_frames)
+    scale = (
+        scroll_at(
+            timeline,
+            float(_f32(_f32(delta + now_frames) * MS_PER_FRAME)),
         )
-    note_frames = _f32(_f32(note_ms) * FRAMES_PER_MS)
-    now_frames = _f32(_f32(now_ms) * FRAMES_PER_MS)
-    note_ms_rt = float(_f32(note_frames * MS_PER_FRAME))
-    now_ms_rt = float(_f32(now_frames * MS_PER_FRAME))
-    effective_ms = effective_time_ms(timeline, key, note_ms_rt, now_ms_rt)
-    effective_frames = _f32(_f32(effective_ms) * FRAMES_PER_MS)
-    frames = _f32(effective_frames - now_frames)
+        if delta > 0
+        else 1.0
+    )
     return float(
-        _f32(DEPTH_ORIGIN - _f32(_f32(_f32(DEPTH_SCALE) * frames) * _f32(speed)))
+        _f32(
+            DEPTH_ORIGIN
+            - _f32(_f32(_f32(DEPTH_SCALE * _f32(delta)) * _f32(speed)) * _f32(scale))
+        )
     )
 
 
@@ -649,6 +661,11 @@ class NoteRuntime:
         self._materials: dict[str, NoteModelMaterials] = {}
         self._uv_animations: dict[str, Any] = {}
         self._motion: MotionSupply = create_motion_supply(pack)
+        self.motion_tracks = MotionTrackSet.build(
+            self.score,
+            self.lifecycle,
+            speed=self.lifecycle.settings.speed,
+        )
         self.sort_depth_camera = sort_depth_camera
         self.ground_states = ground_states or ObservedGroundStates(
             len(self.score.notes),
@@ -738,6 +755,8 @@ class NoteRuntime:
         width: int,
         frame_of: Any,
         shared_frame: float,
+        part: int | None = None,
+        step: int | None = None,
     ) -> list[NoteInstance]:
         priority = width_priority(width, model.width_base, model.width_step)
         key = sort_key(model.initial_key, model.layer, priority)
@@ -749,10 +768,18 @@ class NoteRuntime:
             material = materials.by_mesh(mesh)
             frame = None
             if material.uv is not None:
-                frame = frame_of(model.entry_name) if material.uv.clocked else None
+                if part is not None and step is not None:
+                    frame = self.motion_tracks.frame_at(
+                        record,
+                        part,
+                        model.id,
+                        step,
+                    )
+                elif material.uv.clocked:
+                    frame = frame_of(model.entry_name)
                 if material.uv.clocked and frame is None:
                     raise NoteRuntimeError(
-                        f"{model.entry_name} {mesh} 的 recorded motion 未 bake；"
+                        f"{model.entry_name} {mesh} 的 motion track/frame 缺失；"
                         "不得回退 shared frame"
                     )
             instances.append(
@@ -776,6 +803,7 @@ class NoteRuntime:
                         else False
                     ),
                     frame=frame,
+                    part=part,
                 )
             )
         return instances
@@ -1107,6 +1135,8 @@ class NoteRuntime:
                         width=note.width,
                         frame_of=frame_of,
                         shared_frame=shared_frame,
+                        part=MINE_PART if note.kind is LxchuObjectKind.MINE else None,
+                        step=step,
                     )
                 )
 

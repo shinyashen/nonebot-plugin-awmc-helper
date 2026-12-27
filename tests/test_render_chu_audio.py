@@ -347,6 +347,27 @@ def test_one_shot_that_ends_before_stop_is_not_faded_early():
     assert set(samples.tolist()) == {8191}
 
 
+def test_release_curve_uses_sixty_four_point_webaudio_interpolation():
+    """非线性 release 必须通过 64 个控制点线性插值，而非逐样本直接求曲线。"""
+    import numpy as np
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        RELEASE_POINTS,
+        _release_curve,
+        _release_progress,
+        _interpolated_release_gain,
+    )
+
+    curve = _release_curve(2, 1.0)
+    assert len(curve) == RELEASE_POINTS
+    midpoint = np.array([0.5 / (RELEASE_POINTS - 1)], dtype="f4")
+    interpolated = _interpolated_release_gain(2, 1.0, midpoint)[0]
+    expected_points = float((curve[0] + curve[1]) * 0.5)
+    continuous = 1.0 - _release_progress(2, float(midpoint[0]), 1.0)
+    assert float(interpolated) == pytest.approx(expected_points)
+    assert abs(float(interpolated) - continuous) > 1e-5
+
+
 def test_single_frame_sfx_sample_is_skipped_like_browser_player():
     from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (

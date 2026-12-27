@@ -57,3 +57,46 @@ def test_hud_gauge_projection_matches_normal_play_rules():
     assert full.clear
     with pytest.raises(ValueError, match="gauge"):
         _resolve_hud_gauge(math.nan, 12000)
+
+
+def test_hud_luminance_alpha_uses_red_and_alpha_channels():
+    """RG8 luminance-alpha 在 CPU 路径按 shader ``rrrg`` 展开。"""
+    import numpy as np
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud import (
+        HudOverlay,
+        _sample_texture,
+    )
+
+    overlay = object.__new__(HudOverlay)
+    overlay._scene = bytes((10, 99, 88, 200))
+    overlay._meta = {
+        "textures": [
+            {
+                "id": "font",
+                "width": 1,
+                "height": 1,
+                "channels": "luminance-alpha",
+                "source": {
+                    "kind": "packed",
+                    "offset": 0,
+                    "length": 4,
+                },
+            }
+        ]
+    }
+    texture = overlay._decode_textures(None)[0]
+    assert texture is not None
+    assert texture.pixels.tolist() == [[[10, 10, 10, 200]]]
+    sampled = _sample_texture(
+        texture,
+        np.array([0.5], dtype="f4"),
+        np.array([0.5], dtype="f4"),
+        nearest=True,
+        wrap_u=False,
+        wrap_v=False,
+    )
+    np.testing.assert_allclose(
+        sampled,
+        [[10 / 255, 10 / 255, 10 / 255, 200 / 255]],
+    )

@@ -728,9 +728,14 @@ class HudOverlay:
                     height=height,
                     owner=str(raw.get("id", index)),
                 )
-                result.append(
-                    _HudTexture(texture.pixels, luminance_alpha=luminance_alpha)
-                )
+                pixels = texture.pixels
+                if luminance_alpha:
+                    # RG8 上传后由 shader 展开为 RRRG；在 CPU 合成里等价于保留
+                    # R 通道为灰度、A 通道为透明度，并把 G/B 也写成该灰度。
+                    pixels = pixels.copy()
+                    pixels[..., 1] = pixels[..., 0]
+                    pixels[..., 2] = pixels[..., 0]
+                result.append(_HudTexture(pixels, luminance_alpha=luminance_alpha))
             else:
                 raise ValueError(f"HUD 纹理 {index} 缺少来源")
         return tuple(result)

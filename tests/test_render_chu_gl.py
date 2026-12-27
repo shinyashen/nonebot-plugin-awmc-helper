@@ -325,7 +325,7 @@ def test_field_draw_rounding_and_sort_input_validation_are_distinct():
     assert _field_sort_numbers(rounded, 3, "sort input") == rounded
 
 
-def test_scroll_integral_changes_future_note_effective_time():
+def test_scroll_is_depth_scale_not_sfl_time_integral():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
         effective_note_ms,
     )
@@ -342,7 +342,7 @@ def test_scroll_integral_changes_future_note_effective_time():
         scrolls=(LxchuScrollEvent(0, 384, 0.5),),
     )
     assert timeline.ms_at_tick(384) == 2000.0
-    assert effective_note_ms(timeline, 2000.0, 0.0) == pytest.approx(1000.0)
+    assert effective_note_ms(timeline, 2000.0, 0.0) == pytest.approx(2000.0)
     assert effective_note_ms(timeline, 500.0, 1000.0) == 500.0
 
 

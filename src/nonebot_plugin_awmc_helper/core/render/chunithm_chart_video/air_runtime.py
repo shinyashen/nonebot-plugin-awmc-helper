@@ -41,6 +41,7 @@ from .note_runtime import (
     _multiply_affine,
 )
 from .bands_runtime import BandDraw, BandVertex
+from .motion_tracks import MotionTrackSet
 from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuAir,
     LxchuNote,
@@ -1127,6 +1128,7 @@ class AirRuntime:
         *,
         model_states: ObservedModelStates | None = None,
         sort_depth_camera: SortDepthCamera | None = None,
+        motion_tracks: MotionTrackSet | None = None,
         **legacy: object,
     ) -> None:
         unsupported_legacy = set(legacy) - {"view_projection"}
@@ -1134,12 +1136,19 @@ class AirRuntime:
             names = ", ".join(sorted(unsupported_legacy))
             raise TypeError(f"AirRuntime 未知参数：{names}")
         self.pack = pack
-        self.score = score
         self.lifecycle = lifecycle or LxchuLifecycle(score)
+        # airmodel/airband 可见性由调用方传入的 score 观察值决定；默认构造
+        # lifecycle 时它与 lifecycle.score 相同，测试或诊断也可显式注入状态。
+        self.score = score
         self.states = model_states or ObservedModelStates(
             len(score.notes),
             score.air_model_events,
             score.air_band_events,
+        )
+        self.motion_tracks = motion_tracks or MotionTrackSet.build(
+            self.lifecycle.score,
+            self.lifecycle,
+            speed=self.lifecycle.settings.speed,
         )
         self.sort_depth_camera = sort_depth_camera
         self._air_band_statics = AirBandStatics()
@@ -1171,6 +1180,8 @@ class AirRuntime:
         depth: float,
         width: int,
         sorting: Literal["own", "group"],
+        part: int | None = None,
+        step: int | None = None,
     ) -> list[NoteInstance]:
         model = _model_plan(self.pack, model_id)
         key = sort_key(
@@ -1182,6 +1193,16 @@ class AirRuntime:
         for mesh in model.meshes:
             mesh_matrix = _mesh_matrix(self.pack, mesh)
             composed = _multiply_affine(world, mesh_matrix)
+            frame = (
+                self.motion_tracks.frame_at(
+                    record,
+                    part,
+                    model.id,
+                    step,
+                )
+                if part is not None and step is not None
+                else None
+            )
             instances.append(
                 NoteInstance(
                     record=record,
@@ -1192,6 +1213,8 @@ class AirRuntime:
                     depth=depth,
                     world=composed,
                     sort_joint=composed if sorting == "own" else mesh_matrix,
+                    frame=frame,
+                    part=part,
                 )
             )
         return instances
@@ -1293,6 +1316,8 @@ class AirRuntime:
                     depth=start_z,
                     width=width,
                     sorting="own",
+                    part=AIR_HOLD_HEAD_PART,
+                    step=step,
                 )
             )
         if plain_shown:
@@ -1377,6 +1402,8 @@ class AirRuntime:
                         depth=depth,
                         width=width,
                         sorting="own",
+                        part=element_index * 2 + part,
+                        step=step,
                     )
                 )
         return instances
@@ -1419,6 +1446,8 @@ class AirRuntime:
                     depth=start_z,
                     width=width,
                     sorting="own",
+                    part=AIR_SLIDE_HEAD_PART,
+                    step=step,
                 )
             )
 
@@ -1483,6 +1512,8 @@ class AirRuntime:
                             depth=z,
                             width=segment.width,
                             sorting="own",
+                            part=node_index * 2 + part,
+                            step=step,
                         )
                     )
             previous_lane = segment.lane
@@ -1565,6 +1596,8 @@ class AirRuntime:
             depth=z,
             width=width,
             sorting="own",
+            part=PLAIN_AIR_PART,
+            step=step,
         )
 
     def evaluate(self, seconds: float) -> AirEvaluateResult:

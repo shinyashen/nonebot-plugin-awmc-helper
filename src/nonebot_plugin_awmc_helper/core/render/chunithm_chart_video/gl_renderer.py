@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import math
 import random
-from typing import Any
+from bisect import bisect_right
+from typing import Any, cast
 from pathlib import Path
 from dataclasses import replace, dataclass
 from collections.abc import Mapping, Callable, Iterable
@@ -31,7 +32,7 @@ from .effects_gl import (
 from .air_runtime import AirRuntime
 from .effect_scene import EffectScene
 from .field_camera import read_field_camera_frame
-from .note_runtime import NoteRuntime, NoteInstance
+from .note_runtime import NoteRuntime, NoteInstance, note_depth
 from .bands_runtime import BandDraw
 from .note_gl_bindings import NoteGlBinding, build_note_gl_binding
 from ...games.chunithm.chart_preview.lxchu_events import (
@@ -43,7 +44,14 @@ from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuAirSlide,
     LxchuTimeline,
     LxchuObjectKind,
+    barline_ticks,
+    chart_last_tick,
+    timeline_integral_ms,
 )
+
+_FRAMES_PER_MS = float(np.float32(0.05999999865889549))
+_MS_PER_FRAME = float(np.float32(16.66666603088379))
+_DEFAULT_NOTE_SPEED = float(np.float32(6.4))
 from ...games.chunithm.chart_preview.lxchu_lifecycle import (
     LxchuLifecycle,
     LxchuJudgeComponent,
@@ -464,27 +472,27 @@ def depth_at(note_ms: float, now_ms: float, speed: float = 6.4) -> float:
     return float(np.float32(-65.0 - value))
 
 
+def _depth_from_frame_delta(
+    delta_frames: float,
+    speed: float = _DEFAULT_NOTE_SPEED,
+    scale: float = 1.0,
+) -> float:
+    value = np.float32(
+        np.float32(
+            np.float32(np.float32(1.5) * np.float32(delta_frames)) * np.float32(speed)
+        )
+        * np.float32(scale)
+    )
+    return float(np.float32(np.float32(-65.0) - value))
+
+
 def effective_note_ms(
     timeline: LxchuTimeline,
     note_ms: float,
     now_ms: float,
 ) -> float:
-    """复刻 `timelineIntegral` 对 DCM scroll 行的积分；过去音符只使用线性距离。"""
-    if note_ms <= now_ms:
-        return note_ms
-    result = np.float32(note_ms)
-    for event in timeline.scrolls:
-        start_ms = np.float32(timeline.ms_at_tick(event.start_tick))
-        end_ms = np.float32(timeline.ms_at_tick(event.end_tick))
-        overlap = max(
-            np.float32(0.0),
-            min(end_ms, np.float32(note_ms)) - max(start_ms, np.float32(now_ms)),
-        )
-        if overlap > 0:
-            result = np.float32(
-                result + np.float32(overlap * np.float32(event.value - 1.0))
-            )
-    return float(result)
+    """复刻 key 0 的 SFL speed 时间积分；scroll 倍率在 depth 阶段单独消费。"""
+    return timeline_integral_ms(timeline, 0, now_ms, note_ms)
 
 
 def _width_index(width: int) -> int:
@@ -803,6 +811,11 @@ class ChunithmGlRenderer:
             self._lifecycle = lifecycle or LxchuLifecycle(score)
             score = self._lifecycle.score
             self.score = score
+            last_tick = chart_last_tick(score)
+            self._barline_times_ms = tuple(
+                float(np.float32(score.timeline.ms_at_tick(tick)))
+                for tick in barline_ticks(score.timeline, last_tick)
+            )
             self._note_runtime = NoteRuntime(
                 assets.main,
                 score,
@@ -814,6 +827,7 @@ class ChunithmGlRenderer:
                 score,
                 self._lifecycle,
                 sort_depth_camera=self._field_sort_depth,
+                motion_tracks=self._note_runtime.motion_tracks,
             )
             self._effect_scene = effect_scene
             if effect_scene is not None:
@@ -877,12 +891,23 @@ class ChunithmGlRenderer:
             dtype="f1",
         )
         self._owned.append(texture)
-        data = image.read_level(0)
-        expected = image.width * image.height * 4
-        if len(data) != expected:
-            raise ValueError(f"KTX2 基级大小不匹配：{len(data)} != {expected}")
-        texture.write(data)
-        texture.build_mipmaps()
+        level_data: list[bytes] = []
+        for index, level in enumerate(image.levels):
+            data = image.read_level(index)
+            expected = level.width * level.height * 4
+            if len(data) != expected:
+                raise ValueError(
+                    f"KTX2 mip {index} 大小不匹配：{len(data)} != {expected}"
+                )
+            level_data.append(data)
+        # 先写基级，再按随包声明的最大 level 分配 mip 链；随后逐级覆盖为
+        # KTX2 原始 payload，避免用 GPU 下采样结果替代发布资源。即使只有
+        # 基级也必须显式把 MAX_LEVEL 固定为 0：上游 texStorage2D 会这样建立
+        # 完整纹理，否则继续使用 mipmap sampler 的材质会采成黑色。
+        texture.write(level_data[0])
+        texture.build_mipmaps(base=0, max_level=len(level_data) - 1)
+        for index, data in enumerate(level_data[1:], start=1):
+            texture.write(data, level=index)
         texture.filter = self._mgl.LINEAR_MIPMAP_LINEAR, self._mgl.LINEAR
         texture.repeat_x = False
         texture.repeat_y = False
@@ -894,15 +919,39 @@ class ChunithmGlRenderer:
         except KeyError as exc:
             raise RuntimeError(f"缺少纹理 {name}") from exc
 
-    def _sampler(self, key: tuple[int, ...]) -> Any:
+    def _sampler(self, key: tuple[int, ...], *, owner: str = "GL") -> Any:
         known = self._samplers.get(key)
         if known is not None:
             return known
-        address_u, address_v, min_filter, mag_filter, mip_filter, _, _ = key
+        (
+            address_u,
+            address_v,
+            min_filter,
+            mag_filter,
+            mip_filter,
+            max_mip_level,
+            max_anisotropy,
+        ) = key
         if address_u == 2 or address_v == 2:
             raise ChartVideoUnsupportedError(
-                "Notes GL 的 mirrored repeat sampler 尚未实现"
+                f"{owner} 的 mirrored repeat sampler 尚未实现"
             )
+        if address_u not in {1, 3} or address_v not in {1, 3}:
+            raise ChartVideoUnsupportedError(
+                f"{owner} address mode {address_u}/{address_v} 不受支持"
+            )
+        if max_mip_level != 0:
+            raise ChartVideoUnsupportedError(f"{owner} 非零 maxMipLevel 尚未实现")
+        if min_filter == 3:
+            if type(max_anisotropy) is not int or max_anisotropy < 1:
+                raise ChartVideoUnsupportedError(f"{owner} anisotropy 参数不合法")
+            effective_min_filter = 2
+        else:
+            if max_anisotropy != 1:
+                raise ChartVideoUnsupportedError(
+                    f"{owner} 需要 anisotropy 但 minFilter 不是 3"
+                )
+            effective_min_filter = min_filter
         filters = {
             (1, 0): self._mgl.NEAREST,
             (1, 1): self._mgl.NEAREST_MIPMAP_NEAREST,
@@ -912,21 +961,50 @@ class ChunithmGlRenderer:
             (2, 2): self._mgl.LINEAR_MIPMAP_LINEAR,
         }
         try:
-            minimum = filters[(min_filter, mip_filter)]
+            minimum = filters[(effective_min_filter, mip_filter)]
         except KeyError as exc:
             raise ChartVideoUnsupportedError(
-                "Notes GL sampler filter 不受支持"
+                f"{owner} sampler filter 不受支持"
             ) from exc
         maximum = self._mgl.NEAREST if mag_filter == 1 else self._mgl.LINEAR
-        sampler = self.ctx.sampler(
-            repeat_x=address_u == 1,
-            repeat_y=address_v == 1,
-            filter=(minimum, maximum),
-            anisotropy=1.0,
-        )
+        try:
+            sampler = self.ctx.sampler(
+                repeat_x=address_u == 1,
+                repeat_y=address_v == 1,
+                filter=(minimum, maximum),
+                anisotropy=float(max_anisotropy),
+            )
+        except Exception as exc:
+            raise ChartVideoUnsupportedError(
+                f"{owner} anisotropy={max_anisotropy} 不受当前 GL 支持"
+            ) from exc
         self._owned.append(sampler)
         self._samplers[key] = sampler
         return sampler
+
+    def _field_sampler(
+        self,
+        raw: object,
+        *,
+        owner: str,
+    ) -> Any:
+        if not isinstance(raw, Mapping):
+            raise ChartVideoUnsupportedError(f"{owner} 缺少 sampler 状态")
+        values = tuple(
+            raw.get(key)
+            for key in (
+                "addressU",
+                "addressV",
+                "minFilter",
+                "magFilter",
+                "mipFilter",
+                "maxMipLevel",
+                "maxAnisotropy",
+            )
+        )
+        if not all(type(value) is int for value in values):
+            raise ChartVideoUnsupportedError(f"{owner} sampler 字段不合法")
+        return self._sampler(cast(tuple[int, ...], values), owner=owner)
 
     def _program(self, name: str, pack: Pack | None = None) -> Any:
         if name in self._programs:
@@ -1207,6 +1285,7 @@ class ChunithmGlRenderer:
         uniforms: Mapping[str, Any] | None = None,
         world: np.ndarray | None = None,
         commands: Mapping[int, int] | None = None,
+        sampler: Mapping[str, Any] | None = None,
     ) -> _Drawable:
         program = self._program(program_name)
         return _Drawable(
@@ -1216,6 +1295,11 @@ class ChunithmGlRenderer:
             uniforms=uniforms or {},
             world=world if world is not None else np.eye(4, dtype="f4"),
             commands=commands,
+            samplers=(
+                (self._field_sampler(sampler, owner=f"Field {mesh_name}"),)
+                if texture_name and sampler is not None
+                else ()
+            ),
         )
 
     def _wall_drawable(self) -> _Drawable:
@@ -1281,6 +1365,7 @@ class ChunithmGlRenderer:
             uniforms={},
             world=np.eye(4, dtype="f4"),
             commands=_commands(meta),
+            samplers=(self._field_sampler(meta.get("sampler"), owner="field wall"),),
         )
 
     def _field_draws(self) -> list[SceneDraw]:
@@ -1369,6 +1454,7 @@ class ChunithmGlRenderer:
                             f"field/divider/{default_row}",
                         ),
                         commands=_commands(divider_meta),
+                        sampler=divider_meta.get("sampler"),
                     ),
                     pass_index=order.pass_index,
                     key=order.key,
@@ -1434,9 +1520,8 @@ class ChunithmGlRenderer:
 
     def _barline_draws(self) -> list[SceneDraw]:
         bar_meta = _meta(self.assets.main, "field/barline")
-        if not self.score.notes:
+        if not self.score.notes or not self._barline_times_ms:
             return []
-        max_tick = max(note.end_tick for note in self.score.notes)
         color_index = min(len(bar_meta["byColor"]) - 1, self._line_color)
         program = self._program(str(bar_meta["program"]))
         mesh = self._mesh(str(bar_meta["mesh"]), program)
@@ -1446,9 +1531,36 @@ class ChunithmGlRenderer:
         base_world = _field_affine(bar_meta, "world3x4", "field/barline")
         base_sort_world3x4 = order.sort_world3x4
         result: list[SceneDraw] = []
-        for tick in range(384, max_tick + 384, 384):
-            note_ms = self.score.timeline.ms_at_tick(tick)
-            z = depth_at(note_ms, self._frame_ms)
+        seconds = float(np.float32(self._frame_ms / 1000.0))
+        now_frames = float(np.float32(seconds * 60.0))
+        now_ms = float(np.float32(now_frames * _MS_PER_FRAME))
+        first = max(1, bisect_right(self._barline_times_ms, now_ms))
+        for time_ms in self._barline_times_ms[first : first + 512]:
+            time_frames = float(np.float32(time_ms * _FRAMES_PER_MS))
+            queried_ms = float(np.float32(time_frames * _MS_PER_FRAME))
+            integrated = timeline_integral_ms(
+                self.score.timeline,
+                0,
+                now_ms,
+                queried_ms,
+            )
+            window_delta = float(
+                np.float32(
+                    np.float32(np.float32(integrated * _FRAMES_PER_MS)) - now_frames
+                )
+            )
+            if not -550.0 <= _depth_from_frame_delta(window_delta) <= 550.0:
+                continue
+            final_integral = timeline_integral_ms(
+                self.score.timeline,
+                0,
+                now_ms,
+                time_ms,
+            )
+            final_delta = float(
+                np.float32(np.float32(final_integral - now_ms) * _FRAMES_PER_MS)
+            )
+            z = _depth_from_frame_delta(final_delta)
             if not -550.0 <= z <= 40.0:
                 continue
             scale = _barline_scale(self._vp, z)
@@ -1467,6 +1579,12 @@ class ChunithmGlRenderer:
                         uniforms=uniforms,
                         world=world,
                         commands=_commands(bar_meta),
+                        samplers=(
+                            self._field_sampler(
+                                bar_meta.get("sampler"),
+                                owner="field barline",
+                            ),
+                        ),
                     ),
                     pass_index=order.pass_index,
                     key=order.key,
@@ -1527,8 +1645,9 @@ class ChunithmGlRenderer:
             )
 
     def _note_depth(self, note_ms: float) -> float:
-        return depth_at(
-            effective_note_ms(self.score.timeline, note_ms, self._frame_ms),
+        return note_depth(
+            self.score.timeline,
+            note_ms,
             self._frame_ms,
         )
 
@@ -2619,10 +2738,16 @@ def _field_static_drawables(
                 raise RuntimeError(f"{entry.name} mesh 元数据不合法")
             textures = raw.get("textures")
             texture_name: str | None = None
+            sampler: Mapping[str, Any] | None = None
             if isinstance(textures, list) and textures:
                 first = textures[0]
                 if isinstance(first, Mapping) and isinstance(first.get("id"), str):
                     texture_name = str(first["id"])
+                    raw_sampler = first.get("sampler")
+                    if isinstance(raw_sampler, Mapping):
+                        sampler = raw_sampler
+            if texture_name is not None and sampler is None:
+                raise RuntimeError(f"{entry.name} 纹理缺少 sampler")
             drawable = renderer._field_drawable(
                 mesh_name=str(raw["mesh"]),
                 program_name=str(raw["program"]),
@@ -2630,6 +2755,7 @@ def _field_static_drawables(
                 uniforms=raw.get("uniforms", {}),
                 world=_field_affine(raw, "world3x4", entry.name),
                 commands=_commands(raw),
+                sampler=sampler,
             )
             pass_index, _, offset = _field_head(
                 raw,

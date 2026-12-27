@@ -27,6 +27,7 @@ from ...games.chunithm.chart_preview.lxchu_lifecycle import (
 )
 
 MIX_RATE = 48_000
+RELEASE_POINTS = 64
 
 # 上游 `chart/sweep/cues.ts` 的 cue program。空 voices 的父 cue 靠这些子 cue
 # 以及脚本停止时点发声；离线器必须沿同一依赖展开，不能把 child 当作近似替换。
@@ -409,6 +410,31 @@ def _release_progress(kind: int, control: float, amount: float) -> float:
     return (y - z - a) * w if x <= 0.5 else 1 - (y - a - z) * w
 
 
+def _release_curve(kind: int, amount: float) -> np.ndarray:
+    """上游 64 点 WebAudio release 控制点，float32 存储。"""
+    return np.asarray(
+        [
+            1.0 - _release_progress(kind, index / (RELEASE_POINTS - 1), amount)
+            for index in range(RELEASE_POINTS)
+        ],
+        dtype="f4",
+    )
+
+
+def _interpolated_release_gain(
+    kind: int,
+    amount: float,
+    control: np.ndarray,
+) -> np.ndarray:
+    """按 WebAudio 对 64 点曲线的线性插值求逐采样增益。"""
+    curve = _release_curve(kind, amount)
+    position = np.clip(control, 0.0, 1.0) * np.float32(RELEASE_POINTS - 1)
+    lower = np.floor(position).astype("i4")
+    upper = np.minimum(lower + 1, RELEASE_POINTS - 1)
+    fraction = (position - lower).astype("f4")
+    return curve[lower] * (np.float32(1.0) - fraction) + curve[upper] * fraction
+
+
 def _slice_looped_wav(
     data: bytes,
     *,
@@ -447,13 +473,13 @@ def _slice_looped_wav(
     # 不能把 release 反向锚到样本末尾而在 stop 前提前淡出。
     if release_frames > 0 and base.shape[0] > play_frames:
         tail = base[play_frames:].astype("f4")
-        control = np.linspace(0.0, 1.0, release_frames, dtype="f4")[: tail.shape[0]]
-        gain = np.array(
-            [
-                1.0 - _release_progress(release_curve, float(x), release_amount)
-                for x in control
-            ],
-            dtype="f4",
+        control = np.arange(tail.shape[0], dtype="f4") / np.float32(
+            max(1, release_frames)
+        )
+        gain = _interpolated_release_gain(
+            release_curve,
+            release_amount,
+            control,
         )
         tail *= gain[:, None]
         samples = np.concatenate(

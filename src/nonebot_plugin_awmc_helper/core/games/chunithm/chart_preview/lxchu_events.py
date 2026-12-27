@@ -239,6 +239,9 @@ class LxchuNote:
     crush_every: int = 0
     segments: tuple[LxchuSegment, ...] = ()
     attachments: tuple[LxchuAttachment, ...] = ()
+    # bindScore 收紧后的头判定窗口；None 表示没有 judge config，沿用纯 threshold。
+    judge_early: float | None = None
+    judge_late: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,8 +312,8 @@ def region_key_at(
     """
     if not (float("-inf") < tick < float("inf")):
         raise ValueError("region 查询 tick 必须是有限数")
-    if not 0 <= lane <= 16 or not 1 <= width <= 16:
-        raise ValueError("region 查询 lane/width 越界")
+    if type(lane) is not int or not 1 <= width <= 16:
+        raise ValueError("region 查询 lane/width 不合法")
 
     position = tick + 0.5
     key = 0
@@ -337,8 +340,9 @@ def timeline_integral_ms(
 ) -> float:
     """复刻 ``timing.ts::timelineIntegral`` 的 binary32 累加顺序。
 
-    key 0 使用全局 scroll 行，其它 key 使用同 layer 的 speed 行。没有对应时间行、
-    或反向查询时，上游返回舍入后的 ``to``。
+    ``speed`` 和 ``speed:<layer>`` 都按 layer 进入 SFL 时间积分；``scroll`` 是
+    depth 采样倍率，不在这里积分。没有对应 speed 行或反向查询时返回舍入后的
+    ``to``。
     """
     if type(key) is not int or key < 0:
         raise ValueError("timeline key 必须是非负整数")
@@ -352,11 +356,7 @@ def timeline_integral_ms(
     if start_bound > end_bound:
         return end_bound
 
-    rows = (
-        timeline.scrolls
-        if key == 0
-        else tuple(event for event in timeline.speeds if event.layer == key)
-    )
+    rows = tuple(event for event in timeline.speeds if event.layer == key)
     if not rows:
         return end_bound
 
@@ -385,8 +385,83 @@ def effective_time_ms(
     note_ms: float,
     now_ms: float,
 ) -> float:
-    """把未来音符时间按 key 对应的速度/scroll 行重新积分。"""
+    """把未来音符时间按 key 对应的 speed 行重新积分。"""
     return timeline_integral_ms(timeline, key, now_ms, note_ms)
+
+
+def scroll_at(timeline: LxchuTimeline, time_ms: float) -> float:
+    """返回指定毫秒的 DCM scroll 倍率；无覆盖行或零值回退 1。"""
+    query = _f32(_f32(time_ms) + _f32(1.0))
+    for event in timeline.scrolls:
+        start_ms = _f32(timeline.ms_at_tick(event.start_tick))
+        if start_ms > query:
+            break
+        end_ms = _f32(timeline.ms_at_tick(event.end_tick))
+        if query >= end_ms:
+            continue
+        if event.value != 0:
+            return _f32(event.value)
+    return 1.0
+
+
+def is_speed_stop_at(timeline: LxchuTimeline, time_ms: float) -> bool:
+    """上游 tutorial ``stopAt``：key 0 speed 行在查询时刻处于 0 倍速。"""
+    target = _f32(time_ms)
+    for event in timeline.speeds:
+        if event.layer != 0:
+            continue
+        start_ms = _f32(timeline.ms_at_tick(event.start_tick))
+        if not start_ms < target:
+            return False
+        end_ms = _f32(timeline.ms_at_tick(event.end_tick))
+        if target >= end_ms:
+            continue
+        if _f32(event.value) == 0:
+            return True
+    return False
+
+
+def chart_last_tick(score: LxchuScore) -> int:
+    """规范表最后一个事件的 tick，供小节网格生成终点。"""
+    candidates = [note.end_tick for note in score.notes]
+    candidates.extend(event.tick for event in score.timeline.bpms)
+    candidates.extend(event.tick for event in score.timeline.meters)
+    candidates.extend(event.end_tick for event in score.timeline.speeds)
+    candidates.extend(event.end_tick for event in score.timeline.scrolls)
+    return max(candidates, default=0)
+
+
+def barline_ticks(timeline: LxchuTimeline, last_tick: int) -> tuple[int, ...]:
+    """按 ``beat`` 拍号把 MET 事件展开为实际小节线 tick。
+
+    对应落雪 ``postProcess.ts::buildLines`` 的 ``lines[2]``：同一位置重复的拍号
+    取最后声明；缺少 tick 0 声明时补默认 4/4；末尾补到最后一个完整 measure 之后。
+    """
+    if last_tick < 0:
+        raise ValueError("last_tick 不能为负")
+    deduped: list[LxchuMeterEvent] = []
+    for event in sorted(timeline.meters, key=lambda item: item.tick):
+        if deduped and deduped[-1].tick == event.tick:
+            deduped[-1] = event
+        else:
+            deduped.append(event)
+    if not deduped or deduped[0].tick != 0:
+        deduped.insert(0, LxchuMeterEvent(tick=0, upper=4, lower=4))
+    end_tick = (last_tick // RESOLUTION + 1) * RESOLUTION + 1
+    ticks: list[int] = []
+    for index, meter in enumerate(deduped):
+        next_tick = deduped[index + 1].tick if index + 1 < len(deduped) else end_tick
+        ticks.append(meter.tick)
+        if meter.upper == 0 or meter.lower == 0:
+            break
+        step = (meter.upper * RESOLUTION) // meter.lower
+        if step <= 0:
+            break
+        tick = meter.tick + step
+        while tick < next_tick:
+            ticks.append(tick)
+            tick += step
+    return tuple(ticks)
 
 
 def timeline_frames_at(timeline: LxchuTimeline, now_ms: float) -> float:
@@ -851,9 +926,13 @@ __all__ = [
     "LxchuSpeedEvent",
     "LxchuTimeline",
     "LxchuTimelineEvent",
+    "barline_ticks",
+    "chart_last_tick",
     "effective_time_ms",
+    "is_speed_stop_at",
     "parse_lxchu_score",
     "region_key_at",
+    "scroll_at",
     "timeline_frames_at",
     "timeline_integral_ms",
 ]

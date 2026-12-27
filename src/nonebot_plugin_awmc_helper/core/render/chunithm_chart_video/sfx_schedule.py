@@ -174,6 +174,8 @@ def _head_early(
     offset: float,
 ) -> float:
     """无邻居收紧时的基础头判定窗口；2862 的自动判定 oracle 同值。"""
+    if note.judge_early is not None:
+        return _f32(note.judge_early)
     row = (2 if note.ex_effect is not None else 0) + int(difficulty >= 2)
     return _f32(_config_float(config, 0x588 + 56 * row) + offset)
 
