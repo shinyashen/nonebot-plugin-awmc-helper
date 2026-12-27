@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeGuard
 from collections.abc import Mapping, Callable, Sequence
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from .note_space import ScrollRow, ScrollTable, NoteSpaceState, depth_at
 from .note_timing import (
@@ -25,9 +26,30 @@ _PASSED_DEPTH = 40.0
 
 
 class BarlineScore(Protocol):
-    timeline: Mapping[int, Sequence[tuple[float, float, float]]] | Any
-    bar_times: Sequence[float]
-    scroll: ScrollTable
+    @property
+    def timeline(self) -> object: ...
+
+    @property
+    def bar_times(self) -> Sequence[float]: ...
+
+    @property
+    def scroll(self) -> ScrollTable: ...
+
+
+class _LxchuTimelineLike(Protocol):
+    speeds: Sequence[Any]
+    scrolls: Sequence[Any]
+
+    def ms_at_tick(self, tick: int) -> float: ...
+
+
+def _is_lxchu_timeline(value: object) -> TypeGuard[_LxchuTimelineLike]:
+    return (
+        not isinstance(value, Mapping)
+        and hasattr(value, "speeds")
+        and hasattr(value, "scrolls")
+        and callable(getattr(value, "ms_at_tick", None))
+    )
 
 
 def _timing_score(score: BarlineScore) -> NoteTimelineScore:
@@ -36,7 +58,7 @@ def _timing_score(score: BarlineScore) -> NoteTimelineScore:
     scroll = score.scroll
     if isinstance(timeline, Mapping) and isinstance(scroll, ScrollTable):
         return NoteTimelineScore((), timeline, scroll)
-    if not (hasattr(timeline, "speeds") and hasattr(timeline, "ms_at_tick")):
+    if not _is_lxchu_timeline(timeline):
         raise TypeError("A score timeline must be a Notes event map or LxchuTimeline")
     rows: list[tuple[float, float, float]] = []
     for event in timeline.speeds:
@@ -138,11 +160,13 @@ def create_barline_positions() -> Callable[
 
 
 def barline_scale(
-    view_projection: Sequence[float],
+    view_projection: ArrayLike,
     z: float,
 ) -> float:
     """计算 1080 线视口中 10px 的地面跨度对应的世界缩放。"""
-    matrix = [float(value) for value in view_projection]
+    matrix = [
+        float(value) for value in np.asarray(view_projection, dtype="f8").reshape(-1)
+    ]
     if len(matrix) < 16:
         raise ValueError("viewProjection must contain at least 16 values")
     depth = float(z)

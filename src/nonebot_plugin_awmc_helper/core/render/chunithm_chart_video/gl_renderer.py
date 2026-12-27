@@ -35,6 +35,7 @@ from .effects_gl import (
     EffectTexturePngSet,
     upload_effect_texture_pngs,
 )
+from .field_pack import read_field_pack
 from .gl_sampler import apply_sampler_address_modes
 from .note_space import ScrollTable
 from .air_runtime import AirRuntime
@@ -62,6 +63,14 @@ from .gpu_uniforms import (
 from .note_runtime import NoteRuntime, NoteInstance, note_depth
 from .bands_runtime import BandDraw
 from .field_barlines import barline_scale, create_barline_positions
+from .field_resources import (
+    FieldDraw,
+    FieldGlContext,
+    FieldResources,
+    ModernglFieldBackend,
+    create_field_resources,
+)
+from .field_primitives import FieldFrame
 from .gpu_device_state import (
     DEVICE_UNIFORMS,
     DeviceState,
@@ -694,6 +703,13 @@ class _FieldOrder:
 
 
 @dataclass(frozen=True, slots=True)
+class _BarlineScore:
+    timeline: LxchuTimeline
+    bar_times: tuple[float, ...]
+    scroll: ScrollTable
+
+
+@dataclass(frozen=True, slots=True)
 class FieldDrawPlan:
     """参考 `field/draw.ts` 在一个 Field frame 上提交的绘制集合。"""
 
@@ -843,7 +859,36 @@ class ChunithmGlRenderer:
             self._mesh_geometries: dict[str, MeshGeometry] = {}
             self._meshes: dict[tuple[str, str], _UploadedMesh] = {}
             self._upload_textures()
-            self._field_programs()
+            field_data = read_field_pack(self.assets.main)
+            texture_ids = {
+                str(field_data.wall.meta["textureId"]),
+                *(
+                    binding.id
+                    for model in field_data.statics
+                    for mesh in model.meshes
+                    for binding in mesh.textures
+                ),
+                *(binding.id for binding in field_data.barline.mesh.textures),
+                *field_data.barline.by_color,
+                *(
+                    texture_id
+                    for model in field_data.dividers.models
+                    for texture_id in model.by_color
+                ),
+            }
+            field_backend = ModernglFieldBackend(self._gpu_gl)
+            self._field_resources: FieldResources = create_field_resources(
+                FieldGlContext(
+                    gl=field_backend,
+                    device_state=self._device_state,
+                    textures={
+                        texture_id: SimpleNamespace(texture=self._texture(texture_id))
+                        for texture_id in texture_ids
+                    },
+                    backend=field_backend,
+                ),
+                field_data,
+            )
             self._approx_band_program = None
             if approximate_effects:
                 self._approx_band_program = self.ctx.program(
@@ -905,7 +950,7 @@ class ChunithmGlRenderer:
                 float(np.float32(score.timeline.ms_at_tick(tick)))
                 for tick in barline_ticks(score.timeline, last_tick)
             )
-            self._barline_score = SimpleNamespace(
+            self._barline_score = _BarlineScore(
                 timeline=score.timeline,
                 bar_times=self._barline_times_ms,
                 scroll=ScrollTable(),
@@ -946,6 +991,10 @@ class ChunithmGlRenderer:
             raise
 
     def close(self) -> None:
+        field_resources = getattr(self, "_field_resources", None)
+        if field_resources is not None:
+            field_resources.dispose()
+            self._field_resources = None  # type: ignore[assignment]
         if self._effect_gl is not None:
             self._effect_gl.close()
             self._effect_gl = None
@@ -1608,102 +1657,51 @@ class ChunithmGlRenderer:
         )
 
     def _field_draws(self) -> list[SceneDraw]:
-        main = self.assets.main
-        static = _field_static_drawables(self, main)
-        divider_options = _meta(main, "field/divider-options")
-        divider_rows = divider_options.get("rows")
-        default_row = divider_options.get("defaultRow")
-        if not isinstance(divider_rows, list) or type(default_row) is not int:
-            raise RuntimeError("field/divider-options 元数据不合法")
-        plan = field_draw_plan(
-            field_mask_shown=self._field_mask_shown,
-            divider_row=default_row,
-            divider_count=len(divider_rows) - 1,
+        divider_options = _meta(
+            self.assets.main,
+            "field/divider-options",
         )
-        entries: list[SceneDraw] = []
-        if plan.barline:
-            entries.extend(self._barline_draws())
-        if plan.wall:
-            wall_meta = _meta(main, "field/wall/meta")
-            entries.append(
-                self._field_primitive_draw(
-                    self._wall_drawable(),
-                    wall_meta,
+        default_row = divider_options.get("defaultRow")
+        if type(default_row) is not int:
+            raise RuntimeError("field/divider-options 元数据不合法")
+        seconds = float(np.float32(self._frame_ms / 1000.0))
+        bar_positions = tuple(
+            float(value)
+            for value in (
+                self._barline_positions(
+                    self._barline_score,
+                    seconds,
+                    28,
+                    1.0,
                 )
+                if self._barline_times_ms
+                else ()
             )
-        if plan.track:
-            track_meta = _meta(main, "field/track/meta")
-            entries.append(
-                self._field_primitive_draw(
-                    self._field_drawable(
-                        mesh_name=str(track_meta["mesh"]),
-                        program_name="track",
-                        texture_name=None,
-                        world=_field_matrix4(track_meta, "world4x4", "field track"),
-                        commands=_commands(track_meta),
-                    ),
-                    track_meta,
-                )
+        )
+        frame = FieldFrame(
+            view=self._field_camera.view,
+            projection=self._field_camera.projection,
+            view_projection=self._field_camera.view_projection,
+            environment=self._field_camera.environment,
+            wall_raw_id=_WALL_DEFAULT_RAW_ID,
+            mask_shown=self._field_mask_shown,
+            divider_row=default_row,
+            divider_color=self._line_color,
+            bar_positions=bar_positions,
+        )
+
+        def commit(draw: FieldDraw) -> None:
+            draw.draw()
+
+        return [
+            scene_draw(
+                pass_index=draw.pass_index,
+                key=draw.key,
+                depth=draw.depth,
+                action=lambda draw=draw: commit(draw),
             )
-        if plan.mask:
-            mask_meta = _meta(main, "field/mask/meta")
-            entries.append(
-                self._field_primitive_draw(
-                    self._field_drawable(
-                        mesh_name=str(mask_meta["mesh"]),
-                        program_name=str(mask_meta["program"]),
-                        texture_name=None,
-                        scalar_uniform=(
-                            "uScalar",
-                            float(mask_meta.get("scalar", 1.0)),
-                        ),
-                        world=_field_matrix4(
-                            mask_meta,
-                            "worldMatrix4x4",
-                            "field mask",
-                        ),
-                        commands=_commands(mask_meta),
-                        label="field mask",
-                    ),
-                    mask_meta,
-                )
-            )
-        if plan.statics:
-            for static_draw in static:
-                entries.append(
-                    self._field_model_draw(
-                        static_draw.drawable,
-                        pass_index=static_draw.pass_index,
-                        key=static_draw.key,
-                        sort_world3x4=static_draw.sort_world3x4,
-                        sort_distance_offset=static_draw.sort_distance_offset,
-                    )
-                )
-        if plan.divider:
-            divider_meta = _meta(main, f"field/divider/{default_row}")
-            order = _field_order(divider_meta, f"field/divider/{default_row}")
-            entries.append(
-                self._field_model_draw(
-                    self._field_drawable(
-                        mesh_name=str(divider_meta["mesh"]),
-                        program_name=str(divider_meta["program"]),
-                        texture_name=str(divider_meta["byColor"][self._line_color]),
-                        uniforms=divider_meta.get("uniforms", {}),
-                        world=_field_affine(
-                            divider_meta,
-                            "world3x4",
-                            f"field/divider/{default_row}",
-                        ),
-                        commands=_commands(divider_meta),
-                        sampler=divider_meta.get("sampler"),
-                    ),
-                    pass_index=order.pass_index,
-                    key=order.key,
-                    sort_world3x4=order.sort_world3x4,
-                    sort_distance_offset=order.sort_distance_offset,
-                )
-            )
-        return entries
+            for draw in self._field_resources.draws(frame)
+        ]
 
     def _field_primitive_draw(
         self,
@@ -2316,7 +2314,9 @@ class ChunithmGlRenderer:
             raise RuntimeError(f"缺少模型 {packet.model}")
         del model
         program = self._program(binding.program)
-        textures = tuple(self._texture(name) for name in binding.texture_names)
+        textures = tuple(
+            self._texture(cast(str, name)) for name in binding.texture_names
+        )
         gpu = getattr(self, "_gpu_gl", None)
         cache = getattr(self, "_sampler_cache", None)
         if gpu is not None and cache is not None:
@@ -2355,7 +2355,15 @@ class ChunithmGlRenderer:
                 textures=tuple(textures),
                 texture_units=binding.units,
                 texture_names=binding.texture_names,
-                texture_by_name=dict(zip(binding.texture_names, textures, strict=True)),
+                texture_by_name={
+                    name: texture
+                    for name, texture in zip(
+                        binding.texture_names,
+                        textures,
+                        strict=True,
+                    )
+                    if name is not None
+                },
                 samplers=samplers,
                 uv_transform=binding.uv_transform(),
                 clear_samplers_after=True,
@@ -2481,7 +2489,7 @@ class ChunithmGlRenderer:
                     pass_index=material.pass_index,
                     depth=self._field_sort_depth.model(
                         packet.sort_joint,
-                        material.sort_distance_offset,
+                        cast(float, material.sort_distance_offset),
                     ),
                     sort_distance_offset=material.sort_distance_offset,
                     material_order=material.order,
