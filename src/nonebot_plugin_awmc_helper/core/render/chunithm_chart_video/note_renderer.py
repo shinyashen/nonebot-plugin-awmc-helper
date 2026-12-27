@@ -11,8 +11,8 @@ import math
 import time
 import struct
 from typing import Any, Protocol, cast
-from dataclasses import dataclass
-from collections.abc import Mapping, Sequence
+from dataclasses import replace, dataclass
+from collections.abc import Mapping, Sequence, MutableMapping
 
 import numpy as np
 
@@ -31,7 +31,12 @@ from .draw_groups import (
     create_group_order,
 )
 from .gpu_moderngl import ModernglGpuRuntime
-from .gpu_samplers import SamplerCache, slot_samplers, create_sampler_cache
+from .gpu_samplers import (
+    SamplerCache,
+    slot_samplers,
+    sampler_parameters,
+    create_sampler_cache,
+)
 from .gpu_uniforms import (
     AppliedUniforms,
     resolve_uniforms,
@@ -42,13 +47,14 @@ from .gpu_uniforms import (
 )
 from .note_runtime import NoteInstance
 from .note_material import (
-    NoteSampler,
+    NoteMaterialUnusableError,
     read_note_model_materials,
 )
 from .note_programs import (
     INSTANCED_ATTRIBUTES,
     split_shader,
     instanced_shader,
+    declares_uv_transform,
 )
 from .render_buffers import (
     INSTANCE_BYTES,
@@ -56,6 +62,7 @@ from .render_buffers import (
     BandBuffer,
     InstanceBuffer,
     create_band_buffer,
+    write_instance_world,
     create_instance_buffer,
 )
 from .gpu_device_state import (
@@ -80,10 +87,10 @@ DEFAULT_BAND_VERTEX_CAPACITY = 65536
 # GPU 缓冲按 four vec3 分开上传；这是现代 GL 的布局，和 packed buffer stride 一致。
 _INSTANCE_FORMAT = "3f 3f 3f 3f/i"
 _MESH_FORMATS = {
-    "pos_uv0": ("3f 2f", ("aPosition", "aUv0")),
-    "pos_uv0_color": ("3f 2f 4f", ("aPosition", "aUv0", "aColor")),
+    "pos_uv0": (("3f", "2f"), ("aPosition", "aUv0")),
+    "pos_uv0_color": (("3f", "2f", "4f"), ("aPosition", "aUv0", "aColor")),
     "pos_uv0_uv1_color": (
-        "3f 2f 2f 4f",
+        ("3f", "2f", "2f", "4f"),
         ("aPosition", "aUv0", "aUv1", "aColor"),
     ),
 }
@@ -102,6 +109,8 @@ class NoteDrawContext(Protocol):
 
     def supports_model(self, model: str) -> bool: ...
 
+    def unusable_reason(self, model: str) -> str | None: ...
+
     def begin_frame(self, serial: int) -> None: ...
 
     def invalidate_state(self) -> None: ...
@@ -113,10 +122,13 @@ class NoteDrawContext(Protocol):
         view_projection: np.ndarray,
     ) -> int: ...
 
+    def upload_bands(self, data: bytes) -> None: ...
+
     def draw_band(
         self,
         profile: str,
-        vertices: Sequence[bytes],
+        first: int,
+        vertices: int,
         scalar: float,
         view_projection: np.ndarray,
     ) -> int: ...
@@ -145,6 +157,24 @@ class _BandResolved:
     scalar: float
     pass_index: int
     depth: float
+
+
+@dataclass(frozen=True, slots=True)
+class _MaterialGl:
+    program: Any
+    vao: Any
+    locations: dict[str, Any]
+    state: DeviceStateSet
+    samplers: tuple[Any, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _BandGl:
+    program: Any
+    vao: Any
+    locations: dict[str, Any]
+    state: DeviceStateSet
+    sampler: Any
 
 
 def _finite_depth(value: float, label: str) -> float:
@@ -185,6 +215,30 @@ def _state_commands(value: Any, label: str) -> tuple[tuple[int, int], ...]:
     return tuple(output)
 
 
+def _option(
+    options: Mapping[str, Any],
+    snake: str,
+    camel: str | None = None,
+    default: Any = None,
+) -> Any:
+    if snake in options:
+        return options[snake]
+    if camel is not None and camel in options:
+        return options[camel]
+    return default
+
+
+def _attribute_locations(program: Any) -> dict[str, int]:
+    locations = getattr(program, "_attribute_locations", None)
+    if not isinstance(locations, Mapping):
+        return {}
+    return {
+        str(name): int(location)
+        for name, location in locations.items()
+        if type(location) is int and location >= 0
+    }
+
+
 class NoteRenderer:
     """把一份 ``FrameInput`` 转为可提交的 ``NoteGlBinding`` 与绘制条目。"""
 
@@ -198,12 +252,22 @@ class NoteRenderer:
     ) -> None:
         self.gl = gl
         self.pack = pack
-        self.options = dict(options)
+        self.options = options
         self.instance_capacity = int(
-            options.get("instance_capacity", DEFAULT_INSTANCE_CAPACITY)
+            _option(
+                options,
+                "instance_capacity",
+                "instanceCapacity",
+                DEFAULT_INSTANCE_CAPACITY,
+            )
         )
         self.band_vertex_capacity = int(
-            options.get("band_vertex_capacity", DEFAULT_BAND_VERTEX_CAPACITY)
+            _option(
+                options,
+                "band_vertex_capacity",
+                "bandVertexCapacity",
+                DEFAULT_BAND_VERTEX_CAPACITY,
+            )
         )
         if (
             type(self.instance_capacity) is not int
@@ -218,39 +282,76 @@ class NoteRenderer:
         self._band_buffer = create_band_buffer(self.band_vertex_capacity)
         self._sort_modes: dict[int, PassSortMode] = {
             int(key): cast(PassSortMode, str(value))
-            for key, value in dict(options.get("pass_sort_modes", {})).items()
+            for key, value in dict(
+                _option(options, "pass_sort_modes", "passSortModes", {})
+            ).items()
         }
-        view_projection = options.get("view_projection")
+        view_projection = _option(options, "view_projection", "viewProjection")
         self._view_projection = (
             np.asarray(view_projection, dtype="f4").reshape(-1).copy()
             if view_projection is not None
             else np.zeros(16, dtype="f4")
         )
-        if len(self._view_projection) not in {12, 16}:
-            raise NoteRendererError(
-                "A view-projection matrix must have 12 or 16 floats"
-            )
-        self._resolve_material = pack_material_resolver(pack)
-        for name, entry in pack.entries.items():
-            if not name.startswith("note/band/"):
-                continue
-            pass_index = _integer_value(entry.meta.get("pass", 0), f"Band {name}")
-            mode = self._sort_modes.get(pass_index, "keyAscending")
-            if mode != "keyAscending":
+        base_resolve = pack_material_resolver(pack)
+        pass_of_mesh = {
+            key: _integer_value(value, f"pass override {key}")
+            for key, value in dict(
+                _option(options, "pass_of_mesh", "passOfMesh", {})
+            ).items()
+        }
+
+        def resolve_material(model: str, mesh: str) -> Any:
+            material = base_resolve(model, mesh)
+            override = pass_of_mesh.get(f"{model}|{mesh}")
+            if override is None:
+                return material
+            if not 0 <= override < MAX_PASSES:
                 raise NoteRendererError(
-                    f"Band {name} is in pass {pass_index}, which sorts by {mode}"
+                    f"Pass override for {model}|{mesh} is outside 0..{MAX_PASSES - 1}"
                 )
-        self._draw_context = context or self._create_context(gl, pack, options)
+            return replace(material, pass_index=override)
+
+        self._resolve_material = resolve_material
         self._source = object()
         self._preparation = 0
         self._frame_serial = 0
         self._last_epoch: Any = None
         self._disposed = False
-        self._required_models = frozenset(options.get("required_models") or ())
+        self._required_models = frozenset(
+            _option(options, "required_models", "requiredModels", ()) or ()
+        )
         self._per_note_only: set[str] = set()
-        models = options.get("models")
-        if models is not None:
+        self._view_projection_override = False
+        draw_context: NoteDrawContext | None = None
+        try:
+            draw_context = context or self._create_context(gl, pack, options)
+            self._draw_context = draw_context
+            models = _option(options, "models")
+            if models is None:
+                models = {
+                    name for name in pack.entries if name.startswith("note/model/")
+                }
             self.ensure_models(set(models))
+            ensure_bands = getattr(draw_context, "ensure_bands", None)
+            if callable(ensure_bands):
+                ensure_bands()
+            for name, entry in pack.entries.items():
+                if not name.startswith("note/band/"):
+                    continue
+                pass_index = _integer_value(
+                    entry.meta.get("pass"),
+                    f"Band {name} pass",
+                )
+                mode = self._sort_modes.get(pass_index, "keyAscending")
+                if mode != "keyAscending":
+                    raise NoteRendererError(
+                        f"Band {name} is in pass {pass_index}, which sorts by {mode}"
+                    )
+        except BaseException:
+            self._disposed = True
+            if draw_context is not None:
+                draw_context.dispose()
+            raise
 
     @staticmethod
     def _create_context(
@@ -269,42 +370,72 @@ class NoteRenderer:
         return ModernglNoteDrawContext(
             gl,
             pack,
-            textures=options.get("textures"),
-            textures_by_name=options.get("textures_by_name"),
-            instance_capacity=options.get(
-                "instance_capacity",
-                DEFAULT_INSTANCE_CAPACITY,
+            textures=_option(options, "textures"),
+            textures_by_name=_option(
+                options,
+                "textures_by_name",
+                "texturesByName",
             ),
-            band_vertex_capacity=options.get(
-                "band_vertex_capacity",
-                DEFAULT_BAND_VERTEX_CAPACITY,
+            instance_capacity=int(
+                _option(
+                    options,
+                    "instance_capacity",
+                    "instanceCapacity",
+                    DEFAULT_INSTANCE_CAPACITY,
+                )
+            ),
+            band_vertex_capacity=int(
+                _option(
+                    options,
+                    "band_vertex_capacity",
+                    "bandVertexCapacity",
+                    DEFAULT_BAND_VERTEX_CAPACITY,
+                )
             ),
         )
 
     def ensure_models(self, models: set[str]) -> None:
         if self._disposed:
             raise NoteRendererError("The note renderer has been disposed")
-        self._draw_context.ensure_models(set(models))
-        for model in models:
+        for model in sorted(models):
+            self._draw_context.ensure_models({model})
             if not self._draw_context.supports_model(model):
                 self._per_note_only.add(model)
         for model in self._required_models:
             if not self._draw_context.supports_model(model):
+                reason_getter = getattr(
+                    self._draw_context,
+                    "unusable_reason",
+                    None,
+                )
+                reason = reason_getter(model) if callable(reason_getter) else None
                 raise NoteRendererError(
                     f"Required model {model} has no usable GL binding"
+                    + (f": {reason}" if reason else "")
                 )
 
     def set_view_projection(self, matrix: np.ndarray) -> None:
         if self._disposed:
             raise NoteRendererError("The note renderer has been disposed")
         value = np.asarray(matrix, dtype="f4").reshape(-1).copy()
-        if len(value) not in {12, 16}:
-            raise NoteRendererError(
-                "A view-projection matrix must have 12 or 16 floats"
-            )
-        if not np.all(np.isfinite(value)):
-            raise NoteRendererError("The view-projection matrix must be finite")
         self._view_projection = value
+        self._view_projection_override = True
+        if isinstance(self.options, MutableMapping):
+            if "viewProjection" in self.options:
+                self.options["viewProjection"] = value
+            else:
+                self.options["view_projection"] = value
+
+    def _current_view_projection(self) -> np.ndarray:
+        if not self._view_projection_override:
+            configured = _option(
+                self.options,
+                "view_projection",
+                "viewProjection",
+            )
+            if configured is not None:
+                return np.asarray(configured, dtype="f4").reshape(-1)
+        return self._view_projection
 
     def instances(self) -> InstanceBuffer:
         return self._instance_buffer
@@ -318,16 +449,41 @@ class NoteRenderer:
     def _resolve_frame(
         self,
         frame: FrameInput,
+        *,
+        reject_unusable: bool,
+        validate_band_write: bool = True,
     ) -> tuple[list[_Resolved | None], list[_BandResolved]]:
         if len(frame.instances) > self.instance_capacity:
             raise NoteRendererError(
                 f"Frame has {len(frame.instances)} instances, "
                 f"capacity {self.instance_capacity}"
             )
+        max_bands = max(1, self.band_vertex_capacity // 3)
+        if len(frame.bands) > max_bands:
+            raise NoteRendererError(
+                f"Frame has {len(frame.bands)} bands, capacity {max_bands}"
+            )
         resolved: list[_Resolved | None] = []
         for evaluated in frame.instances:
+            if not self._draw_context.supports_model(evaluated.model):
+                if reject_unusable:
+                    raise NoteRendererError(
+                        f"Model {evaluated.model} has no usable material "
+                        f"for mesh {evaluated.mesh}"
+                    )
+                resolved.append(None)
+                continue
             material = self._resolve_material(evaluated.model, evaluated.mesh)
             uv_frame = selected_frame(evaluated, material, frame)
+            if (
+                material.uv is not None
+                and uv_frame is not None
+                and not math.isfinite(uv_frame)
+            ):
+                raise NoteRendererError(
+                    f"{evaluated.model} {evaluated.mesh} "
+                    "has a non-finite animation frame"
+                )
             packet = runtime_instance_for(evaluated, material, uv_frame)
             binding = build_note_gl_binding(
                 packet,
@@ -344,13 +500,7 @@ class NoteRenderer:
                 material_order=material.order,
                 mesh_order=material.order,
             )
-            if (
-                evaluated.model in self._per_note_only
-                or not self._draw_context.supports_model(evaluated.model)
-            ):
-                resolved.append(None)
-            else:
-                resolved.append(entry)
+            resolved.append(entry)
         bands: list[_BandResolved] = []
         for raw in frame.bands:
             profile = str(
@@ -374,11 +524,16 @@ class NoteRenderer:
             if (
                 first < 0
                 or vertices < 0
-                or first + vertices > self._band_buffer.count()
-            ):
-                raise NoteRendererError(
-                    f"Prepared band {profile} lies outside the written vertex buffer"
+                or (
+                    validate_band_write and first + vertices > self._band_buffer.count()
                 )
+            ):
+                if validate_band_write:
+                    raise NoteRendererError(
+                        f"Prepared band {profile} lies outside the written "
+                        "vertex buffer"
+                    )
+                raise NoteRendererError(f"Band {profile} has a negative range")
             if vertices == 0:
                 continue
             key = _integer_value(
@@ -470,7 +625,7 @@ class NoteRenderer:
             if item is None:
                 continue
             buckets.setdefault(item.pass_index, []).append(item)
-        output: list[list[_Resolved]] = []
+        passes: list[list[_Resolved]] = []
         for pass_index in sorted(buckets):
             members = buckets[pass_index]
             keys = np.asarray([member.key for member in members], dtype="i4")
@@ -491,23 +646,45 @@ class NoteRenderer:
                     else len(members)
                 )
                 span = ordered[first:end]
-                if len(span) > 1:
+                if len(span) > 2:
                     indices = np.arange(len(span), dtype="i4")
-                    target = np.empty_like(indices)
-                    _, changed = rebatch_by_mesh(
-                        indices,
-                        0,
-                        len(span),
-                        lambda slot: span[slot].instance.model,
-                        lambda slot: span[slot].depth,
-                        lambda slot: span[slot].mesh_order,
-                        target,
-                    )
-                    if changed:
-                        span = [span[int(slot)] for slot in target[: len(span)]]
+                    rebatched: list[_Resolved] = []
+                    cursor = 0
+                    while cursor < len(span):
+                        model = span[cursor].instance.model
+                        depth = span[cursor].depth
+                        stop = cursor + 1
+                        while (
+                            stop < len(span)
+                            and span[stop].instance.model == model
+                            and span[stop].depth == depth
+                        ):
+                            stop += 1
+                        segment = indices[cursor:stop] - indices[cursor]
+                        segment_target = np.empty_like(segment)
+                        count, changed = rebatch_by_mesh(
+                            segment,
+                            0,
+                            len(segment),
+                            lambda slot, start=cursor: (
+                                span[start + slot].instance.model
+                            ),
+                            lambda slot, start=cursor: span[start + slot].depth,
+                            lambda slot, start=cursor: span[start + slot].mesh_order,
+                            segment_target,
+                        )
+                        if changed:
+                            rebatched.extend(
+                                span[cursor + int(slot)]
+                                for slot in segment_target[:count]
+                            )
+                        else:
+                            rebatched.extend(span[cursor:stop])
+                        cursor = stop
+                    span = rebatched
                 ordered[first:end] = span
-            output.append(ordered)
-        return output
+            passes.append(ordered)
+        return passes
 
     def _validate_order(self, order: NoteFrameOrder) -> None:
         if len(order.camera_position) != 3 or not all(
@@ -529,11 +706,22 @@ class NoteRenderer:
                 item.instance.model,
                 item.instance.mesh,
             )
+            offset = material.sort_distance_offset
+            if (
+                isinstance(offset, bool)
+                or not isinstance(offset, (int, float))
+                or not math.isfinite(float(offset))
+                or float(np.float32(float(offset))) != float(offset)
+            ):
+                raise NoteRendererError(
+                    f"{item.instance.model} mesh {item.instance.mesh} "
+                    f"has no finite float32 sort distance offset"
+                )
             depth = _finite_depth(
                 float(
                     order.model_depth(
                         item.instance.sort_joint,
-                        material.sort_distance_offset,
+                        float(offset),
                     )
                 ),
                 f"{item.instance.model} mesh {item.instance.mesh}",
@@ -565,7 +753,7 @@ class NoteRenderer:
         draws = self._draw_context.draw_binding(
             first.binding,
             tuple(entry.instance for entry in entries),
-            view_projection,
+            self._current_view_projection(),
         )
         return DrawStats(
             draws=draws,
@@ -581,20 +769,12 @@ class NoteRenderer:
         timing: bool,
     ) -> DrawStats:
         started = time.perf_counter() if timing else 0.0
-        vertices = tuple(
-            bytes(
-                self._band_buffer.bytes()[
-                    (band.first + index) * HOLD_VERTEX_BYTES : (band.first + index + 1)
-                    * HOLD_VERTEX_BYTES
-                ]
-            )
-            for index in range(band.vertices)
-        )
         draws = self._draw_context.draw_band(
             band.profile,
-            vertices,
+            band.first,
+            band.vertices,
             band.scalar,
-            self._view_projection,
+            self._current_view_projection(),
         )
         return DrawStats(
             draws=draws,
@@ -639,7 +819,10 @@ class NoteRenderer:
         stamp = self._preparation
         self._frame_serial += 1
         self._draw_context.begin_frame(self._frame_serial)
-        resolved, bands = self._resolve_frame(frame)
+        resolved, bands = self._resolve_frame(
+            frame,
+            reject_unusable=True,
+        )
         resolved = self._recompute_depths(resolved, order)
         run_of, runs = self._run_groups(resolved, frame)
         run_drawn = [False] * len(runs)
@@ -697,7 +880,9 @@ class NoteRenderer:
                 depth,
                 lambda band=band: self._draw_band(
                     band,
-                    timing=bool(self.options.get("time_draws", False)),
+                    timing=bool(
+                        _option(self.options, "time_draws", "timeDraws", False)
+                    ),
                 ),
             )
 
@@ -710,8 +895,10 @@ class NoteRenderer:
                 run_drawn[run] = True
                 return self._draw_batch(
                     runs[run],
-                    self._view_projection,
-                    timing=bool(self.options.get("time_draws", False)),
+                    self._current_view_projection(),
+                    timing=bool(
+                        _option(self.options, "time_draws", "timeDraws", False)
+                    ),
                 )
 
             append_entry(
@@ -720,6 +907,14 @@ class NoteRenderer:
                 item.depth,
                 submit,
                 get_covered=lambda run=run: run_drawn[run],
+            )
+        if bands:
+            self._draw_context.upload_bands(
+                bytes(
+                    self._band_buffer.bytes()[
+                        : self._band_buffer.count() * HOLD_VERTEX_BYTES
+                    ]
+                )
             )
         return PreparedNoteFrame(entries=tuple(entries), stats=stats)
 
@@ -731,15 +926,23 @@ class NoteRenderer:
         self._draw_context.begin_frame(self._frame_serial)
         self._draw_context.invalidate_state()
         self._last_epoch = None
-        resolved, bands = self._resolve_frame(frame)
+        resolved, bands = self._resolve_frame(
+            frame,
+            reject_unusable=False,
+            validate_band_write=False,
+        )
         ordered_passes = self._ordered_instances(resolved)
-        ordered_by_pass = {
-            item[0].pass_index: item
-            for item in ordered_passes
-            if item and item[0] is not None
-        }
+        ordered_by_pass = {item[0].pass_index: item for item in ordered_passes if item}
+        if bands:
+            self._draw_context.upload_bands(
+                bytes(
+                    self._band_buffer.bytes()[
+                        : self._band_buffer.count() * HOLD_VERTEX_BYTES
+                    ]
+                )
+            )
         stats = DrawStats()
-        timing = bool(self.options.get("time_draws", False))
+        timing = bool(_option(self.options, "time_draws", "timeDraws", False))
         for pass_index in sorted(
             {entry.pass_index for entry in resolved if entry is not None}
             | {band.pass_index for band in bands}
@@ -783,7 +986,7 @@ class NoteRenderer:
                     end += 1
                 result = self._draw_batch(
                     pass_notes[note_at:end],
-                    self._view_projection,
+                    self._current_view_projection(),
                     timing=timing,
                 )
                 stats.draws += result.draws
@@ -805,6 +1008,10 @@ class NoteRenderer:
         self._disposed = True
         self._preparation += 1
         self._draw_context.dispose()
+
+    ensureModels = ensure_models
+    setViewProjection = set_view_projection
+    perNoteOnly = per_note_only
 
 
 @dataclass(slots=True)
@@ -839,48 +1046,60 @@ class ModernglNoteDrawContext:
         self.textures_by_name = textures_by_name if textures_by_name is not None else {}
         self._instance_capacity = instance_capacity
         self._band_vertex_capacity = band_vertex_capacity
-        framebuffer = getattr(gl, "fbo", None) or getattr(gl, "screen", None)
         self._owned_framebuffer_resources: list[Any] = []
-        if framebuffer is None and hasattr(gl, "framebuffer"):
-            colour = gl.texture((1, 1), components=4)
-            depth = gl.depth_texture((1, 1))
-            framebuffer = gl.framebuffer(
-                color_attachments=[colour],
-                depth_attachment=depth,
+        self._buffers: list[Any] = []
+        self._vaos: list[Any] = []
+        self._disposed = False
+        try:
+            framebuffer = getattr(gl, "fbo", None) or getattr(gl, "screen", None)
+            if framebuffer is None and hasattr(gl, "framebuffer"):
+                colour = gl.texture((1, 1), components=4)
+                self._owned_framebuffer_resources.append(colour)
+                depth = gl.depth_texture((1, 1))
+                self._owned_framebuffer_resources.append(depth)
+                framebuffer = gl.framebuffer(
+                    color_attachments=[colour],
+                    depth_attachment=depth,
+                )
+                self._owned_framebuffer_resources.insert(0, framebuffer)
+                framebuffer.use()
+            self._runtime = ModernglGpuRuntime(
+                gl,
+                framebuffer,
+                native_gl=getattr(gl, "native_gl", None),
             )
-            framebuffer.use()
-            self._owned_framebuffer_resources.extend((framebuffer, colour, depth))
-        self._runtime = ModernglGpuRuntime(
-            gl,
-            framebuffer,
-        )
+            self._instance_buffer = gl.buffer(
+                reserve=max(INSTANCE_BYTES, instance_capacity * INSTANCE_BYTES)
+            )
+            if self._instance_buffer is None:
+                raise NoteRendererError("An instance buffer is required")
+            self._buffers.append(self._instance_buffer)
+            self._band_buffer = gl.buffer(
+                reserve=max(1, band_vertex_capacity * HOLD_VERTEX_BYTES * 9 // 6)
+            )
+            if self._band_buffer is None:
+                raise NoteRendererError("A band buffer is required")
+            self._buffers.append(self._band_buffer)
+        except BaseException:
+            self.dispose()
+            raise
         self._state: DeviceState = create_device_state(self._runtime.device)
         self._sampler_cache: SamplerCache = create_sampler_cache(self._runtime.sampler)
         self._uniform_scratch = create_uniform_scratch()
         self._applied_uniforms: AppliedUniforms = {}
-        self._device_states: dict[tuple[tuple[int, int], ...], DeviceStateSet] = {}
         self._programs: dict[str, Any] = {}
-        self._band_programs: dict[
-            str,
-            tuple[Any, dict[str, Any]] | None,
-        ] = {}
-        self._program_locations: dict[tuple[int, str], Any] = {}
+        self._program_scrolls_uv: dict[str, bool] = {}
+        self._band_programs: dict[str, Any] = {}
         self._meshes: dict[Any, Any] = {}
-        self._buffers: list[Any] = []
-        self._vaos: list[Any] = []
-        self._instance_buffer = gl.buffer(
-            reserve=max(INSTANCE_BYTES, instance_capacity * INSTANCE_BYTES)
-        )
-        self._buffers.append(self._instance_buffer)
-        self._band_buffer = gl.buffer(
-            reserve=max(1, band_vertex_capacity * HOLD_VERTEX_BYTES * 9 // 6)
-        )
-        self._buffers.append(self._band_buffer)
+        self._geometry: dict[str, tuple[MeshBindingFields, tuple[Any, Any]]] = {}
+        self._material_bindings: dict[tuple[str, str], _MaterialGl] = {}
+        self._band_bindings: dict[str, _BandGl] = {}
+        self._band_prepared = False
         self._supported: set[str] = set()
         self._per_note_only: set[str] = set()
+        self._unusable_reasons: dict[str, str] = {}
         self._frame_serial = 0
         self._view_projection_serial: dict[int, int] = {}
-        self._disposed = False
 
     def begin_frame(self, serial: int) -> None:
         self._frame_serial = serial
@@ -892,54 +1111,126 @@ class ModernglNoteDrawContext:
         if self._disposed:
             raise NoteRendererError("The modern GL note context has been disposed")
         for model in sorted(models):
+            if model in self._supported or model in self._per_note_only:
+                continue
             entry = self.pack.entries.get(model)
-            if entry is None:
-                raise NoteRendererError(f"Missing note model {model}")
-            materials = read_note_model_materials(self.pack, model)
-            usable = True
-            for material in materials.materials:
-                shader = self._program_for(material.program)
-                if shader is None:
-                    usable = False
-                    break
-                self._mesh_vao(shader, material.program, material.mesh)
-            if usable:
-                self._supported.add(model)
-            else:
+            if entry is None or entry.kind != "table":
                 self._per_note_only.add(model)
+                self._unusable_reasons[model] = "not in the pack"
+                continue
+            try:
+                materials = read_note_model_materials(self.pack, model)
+            except NoteMaterialUnusableError as exc:
+                self._per_note_only.add(model)
+                self._unusable_reasons[model] = str(exc)
+                continue
+            staged: list[tuple[str, _MaterialGl]] = []
+            unusable: str | None = None
+            for material in materials.materials:
+                program = self._program_for(material.program)
+                if program is None:
+                    unusable = f"mesh {material.mesh} shader is unusable"
+                    break
+                if (
+                    self._program_scrolls_uv.get(material.program, False)
+                    and material.uv is None
+                    and "uUvOffsetScale" not in material.uniforms
+                ):
+                    unusable = (
+                        f"mesh {material.mesh} scrolls its UV with neither a UV "
+                        "binding nor a packed transform"
+                    )
+                    break
+                try:
+                    vao = self._mesh_vao(
+                        program,
+                        material.program,
+                        material.mesh,
+                    )
+                except NoteRendererError as exc:
+                    if "vertex attribute" in str(exc):
+                        unusable = str(exc)
+                        break
+                    raise
+                locations = resolve_uniforms(
+                    self._runtime.uniform,
+                    program,
+                    material.uniforms,
+                    (
+                        "uViewProjection",
+                        "uUvOffsetScale",
+                        *DEVICE_UNIFORMS,
+                    ),
+                )
+                state = compile_device_state(
+                    material.commands,
+                    f"{model} part {material.order}",
+                )
+                assert_device_uniforms(
+                    state,
+                    locations,
+                    f"{model} part {material.order}",
+                )
+                try:
+                    samplers = tuple(
+                        slot_samplers(
+                            self._runtime.sampler,
+                            self._sampler_cache,
+                            material.samplers,
+                            len(material.units),
+                            f"Model {model} part {material.order}",
+                        )
+                    )
+                except (TypeError, ValueError) as exc:
+                    unusable = str(exc)
+                    break
+                staged.append(
+                    (
+                        material.mesh,
+                        _MaterialGl(
+                            program=program,
+                            vao=vao,
+                            locations=locations,
+                            state=state,
+                            samplers=samplers,
+                        ),
+                    )
+                )
+            if unusable is not None:
+                self._per_note_only.add(model)
+                self._unusable_reasons[model] = unusable
+                continue
+            self._supported.add(model)
+            self._material_bindings.update(
+                {(model, mesh): binding for mesh, binding in staged}
+            )
 
     def supports_model(self, model: str) -> bool:
-        if model in self._supported:
-            return True
-        if model in self._per_note_only:
-            return False
-        self.ensure_models({model})
         return model in self._supported
 
+    def unusable_reason(self, model: str) -> str | None:
+        return self._unusable_reasons.get(model)
+
     def _program_for(self, name: str) -> Any | None:
-        known = self._programs.get(name)
-        if known is not None:
-            return known
         if name in self._programs:
-            return None
+            return self._programs[name]
         entry = self.pack.entries.get(f"shader/{name}")
         if entry is None or entry.kind != "shader":
-            self._programs[name] = None  # type: ignore[assignment]
+            self._programs[name] = None
             return None
         source = split_shader(self.pack.read(entry.name))
         rewritten = instanced_shader(source.vertex, source.fragment)
         if rewritten is None:
-            self._programs[name] = None  # type: ignore[assignment]
+            self._programs[name] = None
             return None
-        try:
-            program = self.context.program(
-                vertex_shader=rewritten.vertex,
-                fragment_shader=rewritten.fragment,
-            )
-        except Exception:
-            self._programs[name] = None  # type: ignore[assignment]
-            return None
+        program = self.context.program(
+            vertex_shader=rewritten.vertex,
+            fragment_shader=rewritten.fragment,
+        )
+        if program is None:
+            raise NoteRendererError(f"Program allocation failed for shader/{name}")
         self._programs[name] = program
+        self._program_scrolls_uv[name] = declares_uv_transform(source.fragment)
         self._buffers.append(program)
         return program
 
@@ -957,22 +1248,55 @@ class ModernglNoteDrawContext:
         layout = _MESH_FORMATS.get(fields.layout)
         if layout is None:
             raise NoteRendererError(f"Unknown packed mesh layout {fields.layout}")
-        fmt, attributes = layout
-        vertex_bytes, index_bytes = _split_mesh(fields)
-        vertex_buffer = self.context.buffer(vertex_bytes)
-        index_buffer = self.context.buffer(index_bytes)
-        self._buffers.extend((vertex_buffer, index_buffer))
+        tokens, attributes = layout
+        locations = _attribute_locations(program)
+        missing_instanced = [
+            name for name in INSTANCED_ATTRIBUTES if name not in locations
+        ]
+        if missing_instanced:
+            raise NoteRendererError(
+                f"Program {program_name} lost a vertex attribute {missing_instanced[0]}"
+            )
+        known_geometry = self._geometry.get(mesh_name)
+        if known_geometry is None:
+            vertex_bytes, index_bytes = _split_mesh(fields)
+            vertex_buffer = self.context.buffer(vertex_bytes)
+            if vertex_buffer is None:
+                raise NoteRendererError("A mesh vertex buffer is required")
+            self._buffers.append(vertex_buffer)
+            index_buffer = self.context.buffer(index_bytes)
+            if index_buffer is None:
+                raise NoteRendererError("A mesh index buffer is required")
+            self._buffers.append(index_buffer)
+            known_geometry = (fields, (vertex_buffer, index_buffer))
+            self._geometry[mesh_name] = known_geometry
+        else:
+            fields, (vertex_buffer, index_buffer) = known_geometry
+        active_mesh = tuple(
+            (token, name)
+            for token, name in zip(tokens, attributes, strict=True)
+            if name in locations
+        )
+        content: list[tuple[Any, ...]] = []
+        if active_mesh:
+            content.append(
+                (
+                    vertex_buffer,
+                    " ".join(token for token, _name in active_mesh),
+                    *(name for _token, name in active_mesh),
+                )
+            )
+        content.append(
+            (
+                self._instance_buffer,
+                _INSTANCE_FORMAT,
+                *INSTANCED_ATTRIBUTES,
+            )
+        )
         try:
             vao = self.context.vertex_array(
                 program,
-                [
-                    (vertex_buffer, fmt, *attributes),
-                    (
-                        self._instance_buffer,
-                        _INSTANCE_FORMAT,
-                        *INSTANCED_ATTRIBUTES,
-                    ),
-                ],
+                content,
                 index_buffer=index_buffer,
                 index_element_size=2 if fields.index_type == "u16" else 4,
             )
@@ -980,6 +1304,8 @@ class ModernglNoteDrawContext:
             raise NoteRendererError(
                 f"Program {program_name} cannot bind mesh {mesh_name}: {exc}"
             ) from exc
+        if vao is None:
+            raise NoteRendererError(f"A vertex array is required for mesh {mesh_name}")
         self._meshes[cache_key] = vao
         self._vaos.append(vao)
         return vao
@@ -987,48 +1313,8 @@ class ModernglNoteDrawContext:
     def _binding_state(
         self,
         binding: NoteGlBinding,
-    ) -> tuple[Any, dict[str, Any], Any, tuple[Any, ...]]:
-        program = self._programs.get(binding.program)
-        if program is None:
-            return None, {}, None, ()
-        vao = self._mesh_vao(program, binding.program, binding.mesh)
-        if vao is None:
-            return None, {}, None, ()
-        uniforms = binding.uniforms
-        key = (id(program), repr(sorted(uniforms.items())))
-        locations = self._program_locations.get(key)
-        if locations is None:
-            locations = resolve_uniforms(
-                self._runtime.uniform,
-                program,
-                uniforms,
-                (
-                    "uViewProjection",
-                    "uUvOffsetScale",
-                    *DEVICE_UNIFORMS,
-                ),
-            )
-            self._program_locations[key] = locations
-        commands = tuple(binding.commands)
-        state = self._device_states.get(commands)
-        if state is None:
-            state = compile_device_state(
-                commands,
-                f"Note {binding.model} mesh {binding.mesh}",
-            )
-            self._device_states[commands] = state
-        assert_device_uniforms(state, locations, binding.model)
-        samplers = tuple(
-            sampler
-            for sampler in slot_samplers(
-                self._runtime.sampler,
-                self._sampler_cache,
-                tuple(NoteSampler(*key) for key in binding.sampler_keys),
-                len(binding.units),
-                f"Model {binding.model} part {binding.mesh}",
-            )
-        )
-        return vao, locations, state, samplers
+    ) -> _MaterialGl | None:
+        return self._material_bindings.get((binding.model, binding.mesh))
 
     def draw_binding(
         self,
@@ -1038,155 +1324,176 @@ class ModernglNoteDrawContext:
     ) -> int:
         if self._disposed:
             raise NoteRendererError("The modern GL note context has been disposed")
-        program = self._programs.get(binding.program)
-        if program is None:
+        material = self._binding_state(binding)
+        if material is None:
             return 0
-        vao, locations, state, samplers = self._binding_state(binding)
-        if vao is None or state is None:
+        program = material.program
+        vao = material.vao
+        locations = material.locations
+        state = material.state
+        samplers = material.samplers
+        floats = np.empty(len(packets) * 12, dtype="f4")
+        for index, packet in enumerate(packets):
+            write_instance_world(floats, index * 12, packet.world)
+        raw = floats.astype("<f4", copy=False).tobytes()
+        try:
+            self._state.apply(state, program, locations)
+            view_location = locations.get("uViewProjection")
+            if (
+                view_location is not None
+                and self._view_projection_serial.get(id(program)) != self._frame_serial
+            ):
+                matrix = _column_major_view_projection(view_projection)
+                self._runtime.uniform.uniform_matrix4fv(
+                    view_location,
+                    False,
+                    matrix,
+                )
+                self._view_projection_serial[id(program)] = self._frame_serial
+            apply_program_uniforms(
+                self._runtime.uniform,
+                self._applied_uniforms,
+                program,
+                locations,
+                binding.uniforms,
+                self._uniform_scratch,
+            )
+            uv = binding.uv_transform()
+            if uv is not None:
+                uv_location = locations.get("uUvOffsetScale")
+                if uv_location is None:
+                    raise NoteRendererError(
+                        f"{binding.model} {binding.mesh} lacks uUvOffsetScale"
+                    )
+                self._runtime.uniform.uniform4fv(
+                    uv_location,
+                    np.asarray(uv, dtype="f4"),
+                )
+            if binding.units:
+                apply_packed_textures(
+                    self._runtime.uniform,
+                    program,
+                    binding.units,
+                    self.textures,
+                    binding.texture_names,
+                    self.textures_by_name,
+                    samplers,
+                )
+            self._instance_buffer.orphan(len(raw))
+            self._instance_buffer.write(raw)
+            vao.render(
+                getattr(self.context, "TRIANGLES", 0x0004),
+                vertices=_index_count(self.pack, binding.mesh),
+                instances=len(packets),
+            )
+        finally:
+            for slot in range(len(samplers)):
+                self._runtime.uniform.bind_sampler(slot, None)
+            _bind_null_vertex_array(self._runtime)
+        return 1
+
+    def upload_bands(self, data: bytes) -> None:
+        if self._disposed:
+            raise NoteRendererError("The modern GL note context has been disposed")
+        raw = _band_vertices_as_floats_bytes(data)
+        self._band_buffer.orphan(len(raw))
+        self._band_buffer.write(raw)
+
+    def ensure_bands(self) -> None:
+        if self._band_prepared:
+            return
+        if self._disposed:
+            raise NoteRendererError("The modern GL note context has been disposed")
+        for name, entry in self.pack.entries.items():
+            if not name.startswith("note/band/") or entry.kind != "table":
+                continue
+            meta = entry.meta
+            program_name = meta.get("program")
+            if not isinstance(program_name, str):
+                raise NoteRendererError(f"Band {name} names no program")
+            texture_name = meta.get("texture")
+            if not isinstance(texture_name, str):
+                raise NoteRendererError(f"Band {name} names no image")
+            raw_commands = meta.get("commands")
+            if raw_commands is None:
+                render_state = meta.get("renderState")
+                raw_commands = (
+                    render_state.get("commands")
+                    if isinstance(render_state, Mapping)
+                    else None
+                )
+            if not isinstance(raw_commands, list):
+                raise NoteRendererError(
+                    f"Band {name} carries no compiled render state; rebuild the pack"
+                )
+            pass_value = meta.get("pass")
+            layer = meta.get("layer")
+            if type(pass_value) is not int or type(layer) is not int:
+                raise NoteRendererError(
+                    f"Band {name} records no draw pass or layer; rebuild the pack"
+                )
+            program = self._band_program(program_name)
+            vao = self._band_vao(program, program_name)
+            uniforms = meta.get("uniforms", {})
+            if not isinstance(uniforms, Mapping):
+                raise NoteRendererError(f"Band {name} uniforms are invalid")
+            locations = resolve_uniforms(
+                self._runtime.uniform,
+                program,
+                uniforms,
+                ("uViewProjection", "uScalar1d4", *DEVICE_UNIFORMS),
+            )
+            commands = _state_commands(raw_commands, name)
+            state = compile_device_state(commands, name)
+            assert_device_uniforms(state, locations, name)
+            sampler = self._sampler_cache.sampler_for(
+                sampler_parameters(
+                    self._runtime.sampler,
+                    meta.get("sampler"),
+                    f"Band {name}",
+                )
+            )
+            self._band_bindings[name] = _BandGl(
+                program=program,
+                vao=vao,
+                locations=locations,
+                state=state,
+                sampler=sampler,
+            )
+        self._band_prepared = True
+
+    def draw_band(
+        self,
+        profile: str,
+        first: int,
+        vertices: int,
+        scalar: float,
+        view_projection: np.ndarray,
+    ) -> int:
+        if self._disposed:
+            raise NoteRendererError("The modern GL note context has been disposed")
+        binding = self._band_bindings.get(profile)
+        if binding is None:
+            raise NoteRendererError(f"The pack carries no band {profile}")
+        if vertices == 0:
             return 0
-        self._state.apply(state, program, locations)
+        entry = self.pack.entries[profile]
+        meta = entry.meta
+        program = binding.program
+        locations = binding.locations
+        self._state.apply(binding.state, program, locations)
         view_location = locations.get("uViewProjection")
         if (
             view_location is not None
             and self._view_projection_serial.get(id(program)) != self._frame_serial
         ):
-            self._view_projection_serial[id(program)] = self._frame_serial
             matrix = _column_major_view_projection(view_projection)
             self._runtime.uniform.uniform_matrix4fv(
                 view_location,
                 False,
                 matrix,
             )
-        apply_program_uniforms(
-            self._runtime.uniform,
-            self._applied_uniforms,
-            program,
-            locations,
-            binding.uniforms,
-            self._uniform_scratch,
-        )
-        uv = binding.uv_transform()
-        if uv is not None:
-            uv_location = locations.get("uUvOffsetScale")
-            if uv_location is None:
-                raise NoteRendererError(
-                    f"{binding.model} {binding.mesh} lacks uUvOffsetScale"
-                )
-            self._runtime.uniform.uniform4fv(
-                uv_location,
-                np.asarray(uv, dtype="f4"),
-            )
-        if binding.units:
-            textures: dict[int, Any] = {}
-            names: dict[str, Any] = {}
-            for slot, unit in enumerate(binding.units):
-                name = binding.texture_names[slot]
-                texture = self.textures_by_name.get(name)
-                if texture is None:
-                    texture = self.textures.get(unit)
-                if texture is None:
-                    raise NoteRendererError(
-                        f"Material samples image {name}, which was not uploaded"
-                    )
-                textures[unit] = texture
-                names[name] = texture
-            apply_packed_textures(
-                self._runtime.uniform,
-                program,
-                binding.units,
-                textures,
-                binding.texture_names,
-                names,
-                samplers,
-            )
-        raw = bytearray(len(packets) * INSTANCE_BYTES)
-        for index, packet in enumerate(packets):
-            world = np.asarray(packet.world, dtype="f4")
-            if world.size != 12:
-                raise NoteRendererError("Note instance world must contain 12 floats")
-            raw[index * INSTANCE_BYTES : (index + 1) * INSTANCE_BYTES] = world.astype(
-                "<f4", copy=False
-            ).tobytes()
-        self._instance_buffer.orphan(len(raw))
-        self._instance_buffer.write(raw)
-        self.context.enable(getattr(self.context, "DEPTH_TEST", 0xB71))
-        vao.render(
-            getattr(self.context, "TRIANGLES", 0x0004),
-            vertices=_index_count(self.pack, binding.mesh),
-            instances=len(packets),
-        )
-        for slot in range(len(samplers)):
-            self._runtime.uniform.bind_sampler(slot, None)
-        return 1
-
-    def draw_band(
-        self,
-        profile: str,
-        vertices: Sequence[bytes],
-        scalar: float,
-        view_projection: np.ndarray,
-    ) -> int:
-        if self._disposed:
-            raise NoteRendererError("The modern GL note context has been disposed")
-        entry = self.pack.entries.get(profile)
-        if entry is None:
-            raise NoteRendererError(f"The pack carries no band {profile}")
-        meta = entry.meta
-        program_name = meta.get("program")
-        texture_name = meta.get("texture")
-        if not isinstance(program_name, str) or not isinstance(texture_name, str):
-            raise NoteRendererError(f"band {profile} metadata is incomplete")
-        shader = self._band_program(program_name)
-        if shader is None:
-            raise NoteRendererError(f"band {profile} shader is unavailable")
-        program, locations = shader
-        raw = _band_vertices_as_floats(vertices)
-        self._band_buffer.orphan(len(raw))
-        self._band_buffer.write(raw)
-        vao_key = (program_name, profile)
-        vao = self._meshes.get(vao_key)
-        if vao is None:
-            vao = self.context.vertex_array(
-                program,
-                [
-                    (
-                        self._band_buffer,
-                        _BAND_FORMAT,
-                        *_BAND_ATTRIBUTES,
-                    )
-                ],
-            )
-            self._meshes[vao_key] = vao
-            self._vaos.append(vao)
-        raw_commands = meta.get("commands")
-        if raw_commands is None:
-            render_state = meta.get("renderState")
-            raw_commands = (
-                render_state.get("commands", ())
-                if isinstance(render_state, Mapping)
-                else ()
-            )
-        commands = _state_commands(raw_commands, f"band {profile}")
-        state = self._device_states.get(commands)
-        if state is None:
-            state = compile_device_state(
-                commands,
-                f"band {profile}",
-            )
-            self._device_states[commands] = state
-        assert_device_uniforms(state, locations, profile)
-        self._state.apply(state, program, locations)
-        view_location = locations.get("uViewProjection")
-        if (
-            view_location is not None
-            and self._view_projection_serial.get(id(program)) != self._frame_serial
-        ):
             self._view_projection_serial[id(program)] = self._frame_serial
-            self._runtime.uniform.uniform_matrix4fv(
-                view_location,
-                False,
-                _column_major_view_projection(view_projection),
-            )
         self._runtime.uniform.uniform1f(
             locations.get("uScalar1d4"),
             scalar,
@@ -1201,101 +1508,116 @@ class ModernglNoteDrawContext:
                 uniforms,
                 self._uniform_scratch,
             )
-        texture = self.textures_by_name.get(texture_name)
-        if texture is None:
-            raise NoteRendererError(
-                f"band {profile} image {texture_name} was not uploaded"
-            )
-        sampler_record = meta.get("sampler")
-        if not isinstance(sampler_record, Mapping):
-            raise NoteRendererError(f"band {profile} has no sampler state")
-        samplers = tuple(
-            slot_samplers(
-                self._runtime.sampler,
-                self._sampler_cache,
-                (sampler_record,),
-                1,
-                f"band {profile}",
-            )
-        )
+        texture_name = str(meta["texture"])
         apply_packed_textures(
             self._runtime.uniform,
             program,
             (0,),
-            {0: texture},
+            {},
             (texture_name,),
-            {texture_name: texture},
-            samplers,
+            self.textures_by_name,
+            (binding.sampler,),
         )
-        vao.render(
-            getattr(self.context, "TRIANGLES", 0x0004),
-            vertices=len(vertices),
-        )
-        self._runtime.uniform.bind_sampler(0, None)
+        try:
+            binding.vao.render(
+                getattr(self.context, "TRIANGLES", 0x0004),
+                first=first,
+                vertices=vertices,
+            )
+        finally:
+            self._runtime.uniform.bind_sampler(0, None)
+            _bind_null_vertex_array(self._runtime)
         return 1
 
-    def _band_program(
-        self,
-        name: str,
-    ) -> tuple[Any, dict[str, Any]] | None:
+    def _band_program(self, name: str) -> Any:
         if name in self._band_programs:
             return self._band_programs[name]
         entry = self.pack.entries.get(f"shader/{name}")
         if entry is None:
-            self._band_programs[name] = None
-            return None
+            raise NoteRendererError(f"Band program {name} is not in the pack")
         source = split_shader(self.pack.read(entry.name))
-        try:
-            compiled = self.context.program(
-                vertex_shader=source.vertex,
-                fragment_shader=source.fragment,
-            )
-        except Exception:
-            self._band_programs[name] = None
-            return None
-        uniforms: dict[str, Any] = {}
-        for profile, band_entry in self.pack.entries.items():
-            if (
-                profile.startswith("note/band/")
-                and band_entry.meta.get("program") == name
-            ):
-                raw_uniforms = band_entry.meta.get("uniforms", {})
-                if isinstance(raw_uniforms, Mapping):
-                    uniforms.update(raw_uniforms)
-        locations = resolve_uniforms(
-            self._runtime.uniform,
-            compiled,
-            uniforms,
-            ("uViewProjection", "uScalar1d4", *DEVICE_UNIFORMS),
+        compiled = self.context.program(
+            vertex_shader=source.vertex,
+            fragment_shader=source.fragment,
         )
-        self._band_programs[name] = (compiled, locations)
+        if compiled is None:
+            raise NoteRendererError(f"Program allocation failed for band {name}")
+        self._band_programs[name] = compiled
         self._buffers.append(compiled)
-        return compiled, locations
+        return compiled
+
+    def _band_vao(self, program: Any, program_name: str) -> Any:
+        key = ("band", program_name)
+        known = self._meshes.get(key)
+        if known is not None:
+            return known
+        locations = _attribute_locations(program)
+        missing = [name for name in _BAND_ATTRIBUTES if name not in locations]
+        if missing:
+            raise NoteRendererError(
+                f"Band program {program_name} lost a vertex attribute {missing[0]}"
+            )
+        try:
+            vao = self.context.vertex_array(
+                program,
+                [
+                    (
+                        self._band_buffer,
+                        _BAND_FORMAT,
+                        *_BAND_ATTRIBUTES,
+                    )
+                ],
+            )
+        except Exception as exc:
+            text = str(exc)
+            if any(attribute in text for attribute in ("attribute", *_BAND_ATTRIBUTES)):
+                raise NoteRendererError(
+                    f"Band program {program_name} lost a vertex attribute: {exc}"
+                ) from exc
+            raise
+        if vao is None:
+            raise NoteRendererError(
+                f"Band program {program_name} lost a vertex attribute"
+            )
+        self._meshes[key] = vao
+        self._vaos.append(vao)
+        return vao
 
     def dispose(self) -> None:
         if self._disposed:
             return
         self._disposed = True
-        self._sampler_cache.dispose()
-        self._state.invalidate()
-        for program in self._programs.values():
+        sampler_cache = getattr(self, "_sampler_cache", None)
+        if sampler_cache is not None:
+            sampler_cache.dispose()
+        state = getattr(self, "_state", None)
+        if state is not None:
+            state.invalidate()
+        for program in getattr(self, "_programs", {}).values():
             if program is not None:
                 clear_packed_texture_cache(program)
-        for program in self._band_programs.values():
+        for program in getattr(self, "_band_programs", {}).values():
             if program is not None:
-                clear_packed_texture_cache(program[0])
-        for vao in self._vaos:
+                clear_packed_texture_cache(program)
+        for vao in getattr(self, "_vaos", ()):
             vao.release()
-        for resource in reversed(self._buffers):
+        for resource in reversed(getattr(self, "_buffers", ())):
             resource.release()
-        for resource in reversed(self._owned_framebuffer_resources):
+        for resource in getattr(self, "_owned_framebuffer_resources", ()):
             resource.release()
-        self._vaos.clear()
-        self._buffers.clear()
-        self._owned_framebuffer_resources.clear()
-        self._programs.clear()
-        self._band_programs.clear()
-        self._meshes.clear()
+        for collection in (
+            getattr(self, "_vaos", None),
+            getattr(self, "_buffers", None),
+            getattr(self, "_owned_framebuffer_resources", None),
+            getattr(self, "_programs", None),
+            getattr(self, "_band_programs", None),
+            getattr(self, "_meshes", None),
+            getattr(self, "_geometry", None),
+            getattr(self, "_material_bindings", None),
+            getattr(self, "_band_bindings", None),
+        ):
+            if isinstance(collection, (dict, list)):
+                collection.clear()
 
 
 def create_note_renderer(
@@ -1317,7 +1639,9 @@ def _column_major_view_projection(matrix: np.ndarray) -> np.ndarray:
         full = np.eye(4, dtype="f4")
         full[:3, :4] = value.reshape(3, 4)
         return np.ascontiguousarray(full.T)
-    raise NoteRendererError("A view-projection matrix must have 12 or 16 floats")
+    raise NoteRendererError(
+        "A view-projection matrix must have twelve or sixteen floats"
+    )
 
 
 def _split_mesh(fields: MeshBindingFields) -> tuple[bytes, bytes]:
@@ -1360,6 +1684,23 @@ def _band_vertices_as_floats(vertices: Sequence[bytes]) -> bytes:
         )
         struct.pack_into("<9f", output, index * 36, *values)
     return bytes(output)
+
+
+def _band_vertices_as_floats_bytes(data: bytes) -> bytes:
+    if len(data) % HOLD_VERTEX_BYTES:
+        raise NoteRendererError(
+            "Band vertex data must contain complete 24-byte vertices"
+        )
+    vertices = tuple(
+        data[offset : offset + HOLD_VERTEX_BYTES]
+        for offset in range(0, len(data), HOLD_VERTEX_BYTES)
+    )
+    return _band_vertices_as_floats(vertices)
+
+
+def _bind_null_vertex_array(runtime: ModernglGpuRuntime) -> None:
+    """保证 draw 抛错或交错时不会把 Notes VAO 留给后续 Stage/Effect。"""
+    runtime._native.get().bind_vertex_array(0)
 
 
 __all__ = [

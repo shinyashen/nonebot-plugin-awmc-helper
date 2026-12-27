@@ -40,7 +40,7 @@ class NoteGlBinding:
     scene_pass: int
     key: int
     depth: float
-    texture_names: tuple[str, ...]
+    texture_names: tuple[str | None, ...]
     units: tuple[int, ...]
     sampler_keys: tuple[SamplerKey, ...]
     uniforms: Mapping[str, Mapping[str, object]]
@@ -150,8 +150,6 @@ def build_note_gl_binding(
     if len(material.texture_names) != len(material.units):
         raise NoteGlBindingError("textureNames 与 units 数量不一致")
     texture_names = tuple(material.texture_names)
-    if any(name is None for name in texture_names):
-        raise NoteGlBindingError("现代 GL 路径要求每个 texture unit 都有 textureName")
     if len(material.samplers) != len(material.units):
         raise NoteGlBindingError("sampler 与 texture unit 数量不一致")
     selected_frame = packet.frame if frame is None else frame
@@ -162,7 +160,7 @@ def build_note_gl_binding(
     else:
         if selected_frame is None:
             raise NoteGlBindingError(
-                f"{packet.model} {packet.mesh} 的动画 material 缺 frame"
+                f"{packet.model} {packet.mesh} requires an animation frame"
             )
         tracks = material.uv.tracks
         uv_bytes = material.uv.instance_uv_bytes
@@ -175,7 +173,7 @@ def build_note_gl_binding(
         scene_pass=scene_pass_index(material.pass_index, packet.key),
         key=packet.key,
         depth=depth,
-        texture_names=tuple(name for name in texture_names if name is not None),
+        texture_names=texture_names,
         units=material.units,
         sampler_keys=tuple(sampler_key(sampler) for sampler in material.samplers),
         uniforms=material.uniforms,

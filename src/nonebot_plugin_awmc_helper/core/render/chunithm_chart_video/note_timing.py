@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import math
-from typing import Protocol
-from dataclasses import dataclass
+from typing import Any, Protocol
+from dataclasses import field, dataclass
 from collections.abc import Mapping, Sequence
 
 import numpy as np
@@ -40,6 +40,13 @@ class NoteTimelineScore:
     records: Sequence[NoteTimingRecord]
     timeline: Mapping[int, Sequence[tuple[float, float, float]]]
     scroll: ScrollTable
+    _immutable: bool = field(default=False, init=False, repr=False, compare=False)
+    _indexed: dict[int, tuple[tuple[float, float, float], ...] | None] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
 
 @dataclass(slots=True)
@@ -89,6 +96,42 @@ def map_find(
     return score.timeline.get(_int32(int(key)))
 
 
+def register_immutable_timeline(score: Any) -> None:
+    """把不变 score 的 SFL 行登记为可缓存索引。"""
+    object.__setattr__(score, "_immutable", True)
+
+
+def _indexed_timeline(
+    score: NoteTimelineScore,
+    key: int,
+    rows: Sequence[tuple[float, float, float]],
+) -> tuple[tuple[float, float, float], ...] | None:
+    if not getattr(score, "_immutable", False):
+        return None
+    cache = score._indexed
+    if key in cache:
+        return cache[key]
+    indexed: tuple[tuple[float, float, float], ...] | None = None
+    try:
+        output: list[tuple[float, float, float]] = []
+        previous_end = -math.inf
+        for raw in rows:
+            if len(raw) != 3:
+                raise ValueError("A timeline row carries start, end and value")
+            start = _checked(float(raw[0]))
+            end = _checked(float(raw[1]))
+            value = _checked(float(raw[2]))
+            if start < previous_end or end < start:
+                raise ValueError("Timeline rows must be ordered")
+            output.append((start, end, value))
+            previous_end = end
+        indexed = tuple(output)
+    except (TypeError, ValueError):
+        indexed = None
+    cache[key] = indexed
+    return indexed
+
+
 def timeline_integral(
     score: NoteTimelineScore,
     key: int,
@@ -103,15 +146,43 @@ def timeline_integral(
     if rows is None:
         return to_value
     accumulator = to_value
-    for start_value, end_value, multiplier in rows:
+    indexed = _indexed_timeline(score, _int32(int(key)), rows)
+    if indexed is not None:
+        lo = 0
+        hi = len(indexed)
+        while lo < hi:
+            middle = (lo + hi) >> 1
+            if indexed[middle][1] <= from_value:
+                lo = middle + 1
+            else:
+                hi = middle
+        for row_start, row_end, row_value in indexed[lo:]:
+            if row_start >= to_value:
+                break
+            start = max(row_start, from_value)
+            end = min(row_end, to_value)
+            if start > end:
+                continue
+            accumulator = _f32(
+                _f32(_f32(end - start) * _f32(row_value - 1.0)) + accumulator
+            )
+        return accumulator
+    for raw in rows:
+        if len(raw) != 3:
+            raise ValueError("Incomplete timeline rows")
+        start_value = _checked(float(raw[0]))
         if start_value >= to_value:
             break
-        start = max(_checked(start_value), from_value)
-        end = min(_checked(end_value), to_value)
+        end_value = _checked(float(raw[1]))
+        if from_value >= end_value:
+            continue
+        start = max(start_value, from_value)
+        end = min(end_value, to_value)
         if start > end:
             continue
+        multiplier = _checked(float(raw[2]))
         accumulator = _f32(
-            _f32(_f32(end - start) * _f32(_checked(multiplier) - 1.0)) + accumulator
+            _f32(_f32(end - start) * _f32(multiplier - 1.0)) + accumulator
         )
     return accumulator
 
@@ -333,6 +404,7 @@ __all__ = [
     "is_long_note",
     "map_find",
     "passed_line",
+    "register_immutable_timeline",
     "scroll_query",
     "spawn_predicate",
     "timeline_integral",

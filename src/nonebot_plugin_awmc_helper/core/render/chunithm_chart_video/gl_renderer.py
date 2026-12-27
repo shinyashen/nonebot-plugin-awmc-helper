@@ -87,7 +87,13 @@ from .gpu_mesh_binding import (
     bind_mesh,
     mesh_binding_of,
 )
-from .note_gl_bindings import NoteGlBinding, build_note_gl_binding
+from .note_gl_bindings import NoteGlBinding
+from .note_gpu_bridge import (
+    build_note_frame_input,
+    create_production_note_renderer,
+    prepared_scene_draws,
+)
+from .note_layer import NoteFrameOrder
 from .gpu_color_snapshot import ColorSnapshot, create_color_snapshot
 from .gpu_depth_snapshot import DepthSnapshot, create_depth_snapshot
 from ...games.chunithm.chart_preview.lxchu_events import (
@@ -969,6 +975,18 @@ class ChunithmGlRenderer:
                 sort_depth_camera=self._field_sort_depth,
                 motion_tracks=self._note_runtime.motion_tracks,
             )
+            note_textures_by_name: dict[str, Any] = {}
+            for name, texture in self._textures.items():
+                if name.startswith("tex/") and name.endswith("/rgba8"):
+                    note_textures_by_name[name[4:-6]] = texture
+            self._note_textures_by_name = note_textures_by_name
+            self._note_band_depths: dict[str, float] = {}
+            self._note_renderer = create_production_note_renderer(
+                self.ctx,
+                assets.main,
+                view_projection=self._vp,
+                textures_by_name=note_textures_by_name,
+            )
             self._effect_scene = effect_scene
             if effect_scene is not None:
                 self._effect_gl = EffectGlRenderer(
@@ -991,6 +1009,14 @@ class ChunithmGlRenderer:
             raise
 
     def close(self) -> None:
+        note_renderer = getattr(self, "_note_renderer", None)
+        if note_renderer is not None:
+            try:
+                note_renderer.dispose()
+            except Exception:
+                pass
+            self._note_renderer = None
+        self._last_note_prepared = None
         field_resources = getattr(self, "_field_resources", None)
         if field_resources is not None:
             field_resources.dispose()
@@ -2463,36 +2489,19 @@ class ChunithmGlRenderer:
                     "中二谱面正式渲染存在未覆盖语义："
                     + "；".join(dict.fromkeys(unsupported))
                 )
-            entries: list[SceneDraw] = []
-            for band in (*result.bands, *air.bands):
+            bands = (*result.bands, *air.bands)
+            for band in bands:
                 if band.pass_index is None or band.key is None or band.depth is None:
                     raise RuntimeError(f"band {band.profile} 缺少最终排序字段")
                 if band.pass_index == 0:
                     raise RuntimeError(
                         f"band {band.profile} 位于按 depth 排序的 pass 0"
                     )
-                entries.append(
-                    scene_draw(
-                        pass_index=_scene_note_pass(band.pass_index, band.key),
-                        key=band.key,
-                        depth=band.depth,
-                        action=lambda band=band: self._render_band_draw(band),
-                    )
-                )
+            prepared_instances: list[NoteInstance] = []
             for packet in (*result.instances, *air.instances):
                 material = self._note_runtime.material_for(
                     packet.model,
                     packet.mesh,
-                )
-                packet = replace(
-                    packet,
-                    pass_index=material.pass_index,
-                    depth=self._field_sort_depth.model(
-                        packet.sort_joint,
-                        cast(float, material.sort_distance_offset),
-                    ),
-                    sort_distance_offset=material.sort_distance_offset,
-                    material_order=material.order,
                 )
                 if material.uv is not None and packet.frame is None:
                     packet = replace(
@@ -2503,20 +2512,59 @@ class ChunithmGlRenderer:
                             self._frame_ms / 1000.0,
                         ),
                     )
-                binding = build_note_gl_binding(packet, material)
-                entries.append(
-                    scene_draw(
-                        pass_index=binding.scene_pass,
-                        key=packet.key,
-                        depth=packet.depth,
-                        action=lambda packet=packet, binding=binding: (
-                            self._render_note_instance(packet, binding)
-                        ),
+                prepared_instances.append(packet)
+            renderer = getattr(self, "_note_renderer", None)
+            if renderer is None:
+                raise RuntimeError("Notes renderer 已关闭")
+            frame_input = build_note_frame_input(
+                renderer,
+                instances=prepared_instances,
+                bands=bands,
+            )
+
+            def model_depth(joint: Any, offset: float) -> float:
+                return float(self._field_sort_depth.model(joint, offset))
+
+            def band_depth(profile: str) -> float:
+                known = self._note_band_depths.get(profile)
+                if known is not None:
+                    return known
+                entry = self.assets.main.entries.get(profile)
+                meta = getattr(entry, "meta", {}) if entry is not None else {}
+                position = meta.get("sortPosition")
+                offset = meta.get("sortDistanceOffset")
+                if (
+                    not isinstance(position, (list, tuple))
+                    or len(position) != 3
+                    or not isinstance(offset, (int, float))
+                ):
+                    raise ValueError(
+                        f"Band {profile} has no primitive sort inputs; "
+                        "rebuild the note pack"
                     )
+                value = float(
+                    self._field_sort_depth.primitive(position, float(offset))
                 )
+                self._note_band_depths[profile] = value
+                return value
+
+            prepared = renderer.prepare(
+                frame_input,
+                NoteFrameOrder(
+                    camera_position=self._field_camera.eye,
+                    model_depth=model_depth,
+                    band_depth=band_depth,
+                ),
+            )
+            self._last_note_prepared = prepared
             self.note_unsupported = ()
             self.air_unsupported = ()
-            return entries
+            return list(
+                prepared_scene_draws(
+                    prepared.entries,
+                    scene_pass_of=_scene_note_pass,
+                )
+            )
         self._render_approximate_notes()
         return []
 

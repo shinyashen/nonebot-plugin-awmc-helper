@@ -81,6 +81,13 @@ class NoteScoreView:
     ladders: Mapping[int, Any] = field(default_factory=dict)
     ticks: Mapping[int, Sequence[EventTable]] = field(default_factory=dict)
     secondary_ticks: Mapping[int, Sequence[EventTable]] = field(default_factory=dict)
+    _immutable: bool = field(default=False, init=False, repr=False, compare=False)
+    _indexed: dict[int, tuple[tuple[float, float, float], ...] | None] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
 
 def _value(item: Any, name: str, default: Any = None) -> Any:
@@ -206,7 +213,7 @@ def note_score_of(bound: Any) -> NoteScoreView:
     bar_times = tuple(
         float(item.get_float32(8, True)) for item in _value(measure_line, "items", ())
     )
-    return NoteScoreView(
+    score = NoteScoreView(
         records=records,
         timeline=keyed,
         scroll=scroll,
@@ -219,6 +226,10 @@ def note_score_of(bound: Any) -> NoteScoreView:
         ticks=ticks,
         secondary_ticks=secondary_ticks,
     )
+    from .note_timing import register_immutable_timeline
+
+    register_immutable_timeline(score)
+    return score
 
 
 __all__ = [

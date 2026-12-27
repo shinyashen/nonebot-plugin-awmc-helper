@@ -250,7 +250,7 @@ class NoteInstance:
     depth: float
     world: tuple[float, ...]
     sort_joint: tuple[float, ...]
-    sort_distance_offset: float = 0.0
+    sort_distance_offset: float | None = 0.0
     material_order: int = 0
     uv_clocked: bool = False
     uv_bytes: bool = False

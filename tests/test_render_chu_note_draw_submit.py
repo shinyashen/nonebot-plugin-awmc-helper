@@ -45,9 +45,12 @@ class _FakeDrawContext:
         )
         return 1
 
-    def draw_band(self, profile, vertices, scalar, view_projection):
+    def upload_bands(self, data):
+        self.band_uploads = [*getattr(self, "band_uploads", []), len(data)]
+
+    def draw_band(self, profile, first, vertices, scalar, view_projection):
         self.band_draws.append(
-            (profile, len(vertices), scalar, np.asarray(view_projection).tolist())
+            (profile, first, vertices, scalar, np.asarray(view_projection).tolist())
         )
         return 1
 
