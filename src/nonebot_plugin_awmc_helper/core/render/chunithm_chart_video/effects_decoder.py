@@ -356,6 +356,14 @@ class EffectTextureSpec:
     resource_index: int
     levels: tuple[EffectTextureLevel, ...]
     tiers: Mapping[str, str]
+    mobile: "EffectTextureMobile | None" = None
+
+
+@dataclass(frozen=True, slots=True)
+class EffectTextureMobile:
+    width: int
+    height: int
+    tiers: Mapping[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -470,6 +478,37 @@ def parse_effect_texture_manifest(
             if not isinstance(url, str):
                 raise EffectFormatError(f"texture tier {name} URL 缺失")
             tiers[name] = urljoin(manifest_url, url)
+        mobile_value = texture.get("mobile")
+        mobile = None
+        if mobile_value is not None:
+            mobile_raw = _object(mobile_value, "texture.mobile")
+            mobile_width = _integer(
+                mobile_raw.get("width"),
+                "texture.mobile.width",
+            )
+            mobile_height = _integer(
+                mobile_raw.get("height"),
+                "texture.mobile.height",
+            )
+            mobile_tiers_raw = _object(
+                mobile_raw.get("tiers"),
+                "texture.mobile.tiers",
+            )
+            mobile_tiers: dict[str, str] = {}
+            for name in ("astc", "etc2", "bc"):
+                item = mobile_tiers_raw.get(name)
+                if item is None:
+                    continue
+                tier = _object(item, f"texture.mobile.tiers.{name}")
+                url = tier.get("url")
+                if not isinstance(url, str):
+                    raise EffectFormatError(f"texture mobile tier {name} URL 缺失")
+                mobile_tiers[name] = urljoin(manifest_url, url)
+            mobile = EffectTextureMobile(
+                mobile_width,
+                mobile_height,
+                mobile_tiers,
+            )
         textures.append(
             EffectTextureSpec(
                 resource_index=_integer(
@@ -478,6 +517,7 @@ def parse_effect_texture_manifest(
                 ),
                 levels=tuple(levels),
                 tiers=tiers,
+                mobile=mobile,
             )
         )
     return EffectTextureManifest(tuple(textures))
@@ -605,6 +645,7 @@ __all__ = [
     "EffectState",
     "EffectTextureLevel",
     "EffectTextureManifest",
+    "EffectTextureMobile",
     "EffectTextureSpec",
     "decode_bundle",
     "effect_id_for_graph",
