@@ -386,6 +386,7 @@ class PagePreviewSession:
         self._play: Any = None
         self._light_writer: Callable[[Any], None] | None = None
         self._slider_lights: Any = None
+        self._browser_controls: Any = None
         self._live_input: dict[str, Any] | None = None
         self._clock = {
             "performance": 0.0,
@@ -531,7 +532,7 @@ class PagePreviewSession:
     def _request_frame_default(
         self,
         callback: Callable[[float], None],
-    ) -> asyncio.TimerHandle:
+    ) -> asyncio.Handle:
         return asyncio.get_running_loop().call_soon(lambda: callback(self._now()))
 
     def _cancel_frame_default(self, frame: Any) -> None:
@@ -2145,11 +2146,12 @@ class PagePreviewSession:
         if value and self._notes is not None and self._effect_host is not None:
             ensure = _attr(self._effect_host, "ensure_effects")
             if callable(ensure):
-                self._start_task(
-                    ensure(_attr(self._notes, "effects"), True).then(
-                        lambda *_: self._request()
-                    )
-                )
+
+                async def ensure_loaded() -> None:
+                    await _maybe_await(ensure(_attr(self._notes, "effects"), True))
+                    self._request()
+
+                self._start_task(ensure_loaded())
         _call(
             self._notes,
             "set_live_slack",

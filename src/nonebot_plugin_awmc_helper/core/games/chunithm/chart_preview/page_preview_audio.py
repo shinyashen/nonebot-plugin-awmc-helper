@@ -9,7 +9,7 @@ from __future__ import annotations
 import inspect
 from typing import Any
 from dataclasses import dataclass
-from collections.abc import Callable
+from collections.abc import Callable, Awaitable
 
 from ....render.chunithm_chart_video.audio_music import (
     MusicPoll,
@@ -33,6 +33,10 @@ def _attr(value: Any, *names: str, default: Any = None) -> Any:
         if hasattr(value, name):
             return getattr(value, name)
     return default
+
+
+async def _await_disposer(awaitable: Awaitable[Any]) -> None:
+    await awaitable
 
 
 @dataclass(slots=True)
@@ -345,7 +349,10 @@ class PreviewAudio:
                 import asyncio
 
                 try:
-                    asyncio.get_running_loop().create_task(result)
+                    if inspect.iscoroutine(result):
+                        asyncio.get_running_loop().create_task(result)
+                    else:
+                        asyncio.get_running_loop().create_task(_await_disposer(result))
                 except RuntimeError:
                     pass
 
