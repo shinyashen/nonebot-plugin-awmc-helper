@@ -19,12 +19,14 @@ from .play_chart import adapt_play_score, play_note_objects
 from .parse_chart import parse_chart
 from .judge_timing import JUDGE_TIMING_SIZE, JudgeTimingConfig
 from .lxchu_events import LxchuScore
+from .chart_timeline import timeline_from_baked
 from .lxchu_lifecycle import (
     LxchuJudgePart,
     LxchuLifecycle,
     LxchuRenderSettings,
 )
 from .judge_timing_config import compile_judge_timing_ini
+from .chart_worker_effects import EffectSweepResult, sweep_autoplay_effects
 
 MAX_BIND_DIFFICULTY = 3
 DEFAULT_SPEED_ROW = 0
@@ -347,7 +349,7 @@ def _runs(
         judges = [
             WorkerJudge(
                 step=judgment.step,
-                phase=0,
+                phase=int(judgment.phase),
                 result=4,
                 judge_phase=int(judgment.phase),
                 part=2 if secondary else 1,
@@ -372,90 +374,54 @@ def _runs(
     return tuple(runs)
 
 
-def _effects(
-    play_score: Any,
-    lifecycle: LxchuLifecycle,
-) -> WorkerChartEffects:
-    from ....render.chunithm_chart_video.effect_requests import (
-        build_effect_requests,
-    )
-    from ....render.chunithm_chart_video.effects_schedule import effect_sweep
-
-    plan = build_effect_requests(play_score.source, lifecycle)
-    schedule = effect_sweep(plan.requests, play_score.steps)
-    specs = schedule.specs
+def _wrap_effects(result: EffectSweepResult) -> WorkerChartEffects:
+    source = result.instances
     instances = WorkerEffectInstances(
-        ids=tuple(item.creation.instance_id for item in specs),
-        resource=tuple(item.resource_id for item in specs),
-        group=tuple(0 for _ in specs),
-        created=tuple(item.created_step for item in specs),
-        start=tuple(
-            item.reveal if item.resource_id != 44 else item.created_step + 2
-            for item in specs
-        ),
-        end=tuple(item.end_step for item in specs),
-        end_reason=tuple(item.end_reason for item in specs),
-        display_state=tuple(item.creation.display_state for item in specs),
-        animation=tuple(item.creation.animation for item in specs),
-        flags=tuple(int(item.creation.mirror) for item in specs),
-        scale_x=tuple(item.creation.scale[0] for item in specs),
-        scale_y=tuple(item.creation.scale[1] for item in specs),
-        scale_z=tuple(item.creation.scale[2] for item in specs),
-        reveal=tuple(item.reveal for item in specs),
-        pos_x=tuple(item.creation.position[0] for item in specs),
-        pos_y=tuple(item.creation.position[1] for item in specs),
-        pos_z=tuple(item.creation.position[2] for item in specs),
-        kind=tuple(255 for _ in specs),
-    )
-    consumptions = [
-        (index, entry, spec.created_step)
-        for index, spec in enumerate(specs)
-        for entry in range(max(1, len(_effect_draws(spec.resource_id))))
-    ]
-    consumption = WorkerEffectConsumption(
-        instance=tuple(item[0] for item in consumptions),
-        entry=tuple(item[1] for item in consumptions),
-        step=tuple(item[2] for item in consumptions),
-        low=tuple(1 for _ in consumptions),
-        high=tuple(0 for _ in consumptions),
-        crt=tuple(1 for _ in consumptions),
+        ids=(),
+        resource=source.resource,
+        group=source.group,
+        created=source.created,
+        start=source.start,
+        end=source.end,
+        end_reason=source.end_reason,
+        display_state=source.display_state,
+        animation=source.animation,
+        flags=source.flags,
+        scale_x=source.scale_x,
+        scale_y=source.scale_y,
+        scale_z=source.scale_z,
+        reveal=source.reveal,
+        pos_x=source.pos_x,
+        pos_y=source.pos_y,
+        pos_z=source.pos_z,
+        kind=source.kind,
     )
     return WorkerChartEffects(
-        possible_resources=schedule.possible_resources,
+        possible_resources=result.possible_resources,
         instances=instances,
-        consumption=consumption,
+        consumption=WorkerEffectConsumption(
+            instance=result.consumption.instance,
+            entry=result.consumption.entry,
+            step=result.consumption.step,
+            low=result.consumption.low,
+            high=result.consumption.high,
+            crt=result.consumption.crt,
+        ),
         moves=WorkerEffectMoves(
-            paths=tuple(None for _ in specs),
+            paths=(),
+            instance=result.moves.instance,
+            step=result.moves.step,
+            x=result.moves.x,
+            y=result.moves.y,
+            z=result.moves.z,
         ),
         sequence=object(),
         keyBeams=None,
     )
 
 
-def _effect_draws(resource: int) -> tuple[tuple[int, int, int], ...]:
-    from .play_effects import EFFECT_DRAWS
-
-    return EFFECT_DRAWS.get(resource, ())
-
-
-def _effect_events(effects: WorkerChartEffects) -> list[dict[str, Any]]:
-    events: list[dict[str, Any]] = []
-    for index, resource in enumerate(effects.instances.resource):
-        created = effects.instances.created[index]
-        events.append(
-            {
-                "kind": "effect",
-                "time": created * _STEP_SECONDS,
-                "resource": resource,
-                "note": 0xFFFFFFFF,
-                "lane": 0,
-                "width": 0,
-                "rngLow": 1,
-                "rngHigh": 0,
-                "crt": 1,
-            }
-        )
-    return events
+def _effect_events(result: EffectSweepResult) -> list[dict[str, Any]]:
+    return [{"kind": "effect", **event} for event in result.events]
 
 
 def _measure_times(lifecycle: LxchuLifecycle) -> tuple[float, ...]:
@@ -501,11 +467,18 @@ def _build_loaded(
     )
     objects = play_note_objects(play_score, spawns)
     runs = _runs(play_score, lifecycle, objects)
-    effects = _effects(play_score, lifecycle) if include_score else None
+    sweep = sweep_autoplay_effects(
+        play_score,
+        lifecycle,
+        objects,
+        runs,
+        play_score.steps,
+    )
+    effects = _wrap_effects(sweep)
     all_events = [
         *_judge_events(lifecycle),
         *_cue_events(lifecycle, bound.difficulty),
-        *(_effect_events(effects) if effects is not None else ()),
+        *_effect_events(sweep),
     ]
     records = tuple(BakeRecord(type=record.type_code) for record in play_score.records)
     context = BakeContext(
@@ -513,17 +486,19 @@ def _build_loaded(
         default_speed_row=speed_row,
         measure_times_ms=_measure_times(lifecycle),
     )
-    timeline = bake_events(records, all_events, context)
+    timeline = timeline_from_baked(bake_events(records, all_events, context))
     if not include_score:
         return timeline
     live_events = _lifecycle_events(lifecycle)
-    live_timeline = bake_events(
-        records,
-        live_events,
-        BakeContext(
-            music_id=bound.music_id,
-            default_speed_row=speed_row,
-        ),
+    live_timeline = timeline_from_baked(
+        bake_events(
+            records,
+            live_events,
+            BakeContext(
+                music_id=bound.music_id,
+                default_speed_row=speed_row,
+            ),
+        )
     )
     lifetimes = WorkerLifetimes(
         records=tuple(int(_get(run.object, "record")) for run in runs),
@@ -562,7 +537,6 @@ def _build_loaded(
             score=mirrored_loaded.score,
             effects=mirrored_loaded.effects,
         )
-    assert effects is not None
     return WorkerLoaded(
         timeline=timeline,
         score=play_score,

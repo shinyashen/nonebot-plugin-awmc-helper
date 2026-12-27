@@ -12,6 +12,8 @@ from typing import Any, Protocol
 from dataclasses import dataclass
 from collections.abc import Mapping, Callable
 
+from .chart_timeline import Timeline
+
 DEFAULT_TIMEOUT_MS = 30_000
 MAX_TIMEOUT_MS = 0x7FFF_FFFF
 _MAX_SAFE_INTEGER = (1 << 53) - 1
@@ -400,8 +402,14 @@ def _reply_error(message: Any) -> WorkerLoadError:
     )
 
 
-def _render_fields(message: Any) -> tuple[Any, Any, Any, Any, Any, Any, Any]:
-    timeline = _get(message, "timeline")
+def _parse_timeline_payload(message: Any) -> Timeline:
+    raw = _get(message, "timeline")
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise ChartLoadRangeError("Timeline.from requires a buffer")
+    return Timeline.from_bytes(raw)
+
+
+def _render_fields(message: Any) -> tuple[Any, Any, Any, Any, Any, Any]:
     score = _get(message, "score", "score_obj")
     motion = _get(message, "motion")
     lifetimes = _get(message, "lifetimes")
@@ -419,7 +427,6 @@ def _render_fields(message: Any) -> tuple[Any, Any, Any, Any, Any, Any, Any]:
             "Chart worker returned no render score, motion, lifetimes or effects"
         )
     return (
-        timeline,
         score,
         motion,
         lifetimes,
@@ -559,9 +566,9 @@ async def load_chart(
 
         def finish_reply() -> None:
             try:
+                parsed_timeline = _parse_timeline_payload(message)
                 if options.normalized_include_score():
                     (
-                        timeline,
                         score,
                         motion,
                         lifetimes,
@@ -571,7 +578,7 @@ async def load_chart(
                     ) = _render_fields(message)
                     resolve(
                         LoadedChart(
-                            timeline=timeline,
+                            timeline=parsed_timeline,
                             score=score,
                             motion=motion,
                             lifetimes=lifetimes,
@@ -581,7 +588,7 @@ async def load_chart(
                         )
                     )
                 else:
-                    resolve(_get(message, "timeline"))
+                    resolve(parsed_timeline)
             except BaseException as exc:
                 reject(exc)
 
@@ -708,10 +715,10 @@ class ChartSession:
                     entry.removal()
                     entry.removal = None
                 try:
+                    parsed_timeline = _parse_timeline_payload(message)
                     if not bool(_get(message, "ok", default=False)):
                         raise _reply_error(message)
                     (
-                        timeline,
                         score,
                         motion,
                         lifetimes,
@@ -720,7 +727,7 @@ class ChartSession:
                         mirrored,
                     ) = _render_fields(message)
                     loaded = LoadedChart(
-                        timeline=timeline,
+                        timeline=parsed_timeline,
                         score=score,
                         motion=motion,
                         lifetimes=lifetimes,

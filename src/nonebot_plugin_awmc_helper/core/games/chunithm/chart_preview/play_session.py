@@ -26,6 +26,7 @@ from .play_player import (
     create_player,
 )
 from .play_effects import create_play_effects
+from .chart_timeline import Timeline
 from .lxchu_note_states import (
     BandKind,
     LxchuPlayStates,
@@ -108,10 +109,24 @@ def _timeline_states(
     score: PlayScore,
     timeline: Any,
 ) -> LxchuPlayStates:
+    if isinstance(timeline, (bytes, bytearray, memoryview)):
+        timeline = Timeline.from_bytes(timeline)
     if isinstance(timeline, LxchuPlayStates):
         return timeline
     if isinstance(timeline, LxchuPlayTimeline):
         return create_play_states(timeline)
+    if isinstance(timeline, Timeline):
+        return create_play_states(
+            LxchuPlayTimeline(
+                score=score.source,
+                judge=LxchuJudgeVisibilityColumns(
+                    time=timeline.column("judge", "time"),
+                    note=timeline.column("judge", "note"),
+                    phase=timeline.column("judge", "kind"),
+                    part=timeline.column("judge", "part"),
+                ),
+            )
+        )
     events = _attr(timeline, "events")
     if isinstance(events, Mapping):
         judge_events = events.get("judge", ())
@@ -124,7 +139,7 @@ def _timeline_states(
         return create_play_states(LxchuPlayTimeline(score=score.source, judge=columns))
     raise TypeError(
         "livePlayback.timeline must be LxchuPlayTimeline, "
-        "LxchuPlayStates or BakedTimeline"
+        "LxchuPlayStates, BakedTimeline or binary Timeline"
     )
 
 

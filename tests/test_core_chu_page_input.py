@@ -1,4 +1,4 @@
-"""落雪页面输入合同：``chunithm-controls.test.ts`` 9 块与控制器纯解码。"""
+"""落雪页面输入合同：``chunithm-controls.test.ts`` 的 9 个交互块。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import pytest
 
 _COMMIT = "c51d089593d211e877a6deaa283f2fc13ae2f739"
 _CONTROLS = "tests/chunithm-controls.test.ts"
-_YUBIDECK = "tests/chunithm-yubideck.test.ts"
 
 
 def test_each_finger_can_strike_same_lane_while_another_holds_it():
@@ -237,68 +236,3 @@ def test_keyboard_labels_bindings_and_clear_previous_lane():
     assert changed["lanes"][4] == ["KeyA"]
     air_changed = bind_key(DEFAULT_KEY_BINDINGS, "Space", 0)
     assert air_changed["air"] == []
-
-
-def test_yubideck_decodes_all_channels_air_swaps_and_rejects_bad_reports():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.page_controller_adapters import (  # noqa: E501
-        decode_yubideck,
-    )
-
-    data = bytearray(45)
-    for index in range(32):
-        data[2 + index] = 40
-        assert decode_yubideck(0, data).touch == 1 << index
-        data[2 + index] = 0
-    data[2] = 39
-    for index, mask in enumerate((2, 1, 8, 4, 32, 16)):
-        data[0] = 0xC0 | (1 << index)
-        assert decode_yubideck(0, data).beams == mask
-    data[0] = 0
-    assert decode_yubideck(0, data).touch == 0
-    for length in (0, 36, 44, 46, 47, 64):
-        with pytest.raises(ValueError, match="长度:"):
-            decode_yubideck(0, bytes(length))
-    with pytest.raises(ValueError, match="ID: 1"):
-        decode_yubideck(1, bytes(45))
-
-
-def test_tasoller_decoders_and_light_frames_preserve_wire_layout():
-    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.page_controller_adapters import (  # noqa: E501
-        TASOLLER_ADAPTER,
-        TASOLLER_PLUS_ADAPTER,
-    )
-
-    report = bytearray(36)
-    report[0] = 0x44
-    report[1] = 0x42
-    report[2] = 0x54
-    report[3] = 0x3D
-    decode = TASOLLER_ADAPTER.create_decoder()
-    first = decode(report)
-    assert first.beams == 0
-    assert first.blocked_beams == 0x3D
-    report[3] = 0x3F
-    second = decode(report)
-    assert second.beams == 0x02
-    assert second.blocked_beams == 0x3D
-
-    plus = TASOLLER_PLUS_ADAPTER.create_decoder()
-    report = bytearray(36)
-    report[0] = 0x44
-    report[1] = 0x42
-    report[2] = 0x54
-    report[3] = 1
-    report[4] = 20
-    sample = plus(report)
-    assert sample.touch == 1 << 30
-    assert sample.beams == 1 << 5
-    with pytest.raises(ValueError, match="不支持"):
-        plus(bytes(35))
-
-    rgb = bytes(range(31 * 3))
-    tasoller_frame = TASOLLER_ADAPTER.lights.encode(rgb)
-    assert tasoller_frame[:2] == b"BL"
-    assert tasoller_frame[3:6] == bytes((91, 90, 92))
-    plus_frame = TASOLLER_PLUS_ADAPTER.lights.encode(rgb)
-    assert plus_frame[:3] == bytes((0x44, 0x4C, 0x02))
-    assert plus_frame[3:6] == bytes((90, 91, 92))

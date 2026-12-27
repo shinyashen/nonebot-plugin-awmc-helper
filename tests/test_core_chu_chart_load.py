@@ -21,14 +21,35 @@ def _render():
 
 
 def _ok_reply(request):
-    return {"id": request.id, "ok": True, "timeline": "timeline"}
+    return {
+        "id": request.id,
+        "ok": True,
+        "timeline": _timeline_bytes(),
+    }
+
+
+def _timeline_bytes():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_timeline import (  # noqa: E501
+        TimelineMeta,
+        TimelineWriter,
+    )
+
+    return TimelineWriter().finish(
+        TimelineMeta(
+            duration_seconds=1,
+            note_count=0,
+            unsupported=(),
+            default_speed_row=0,
+            appear_is_placeholder=True,
+        )
+    )
 
 
 def _ok_score_reply(request):
     return {
         "id": request.id,
         "ok": True,
-        "timeline": "timeline",
+        "timeline": _timeline_bytes(),
         **_render(),
     }
 
@@ -104,7 +125,7 @@ async def test_load_chart_resolves_timeline_and_terminates_worker():
 
     worker = FakeWorker()
     result = await load_chart(b"\x01\x02\x03\x04", _options(worker))
-    assert result == "timeline"
+    assert result.duration == 1
     assert worker.terminated
 
 
@@ -283,7 +304,7 @@ async def test_load_chart_rejects_render_score_when_missing():
         b"\x01",
         _options(FakeWorker(_ok_score_reply), include_score=True),
     )
-    assert loaded.timeline == "timeline"
+    assert loaded.timeline.duration == 1
     assert loaded.livePlayback is not None
 
 

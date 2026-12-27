@@ -198,11 +198,17 @@ def test_b_timing_retimes_judges_sounds_and_removals_but_not_chart_positions():
         return message
 
     zero = compute(20, True)
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_timeline import (  # noqa: E501
+        Timeline,
+    )
+
+    zero_timeline = Timeline.from_bytes(zero.timeline)
     for row, expected_substeps in ((0, -4), (40, 4)):
         next_message = compute(row)
         shift = (-2 if row == 0 else 2) / 60.0
-        zero_times = zero.timeline.column("judge", "time")
-        next_times = next_message.timeline.column("judge", "time")
+        next_timeline = Timeline.from_bytes(next_message.timeline)
+        zero_times = zero_timeline.column("judge", "time")
+        next_times = next_timeline.column("judge", "time")
         assert len(next_times) == len(zero_times)
         for current, base in zip(next_times, zero_times, strict=True):
             assert current - base == pytest.approx(shift, abs=1e-6)
@@ -218,8 +224,9 @@ def test_b_timing_retimes_judges_sounds_and_removals_but_not_chart_positions():
             assert current_run.removal - base_run.removal == expected_substeps
 
         def cues(message, cue_id):
-            times = message.timeline.column("cue", "time")
-            ids = message.timeline.column("cue", "cue")
+            timeline = Timeline.from_bytes(message.timeline)
+            times = timeline.column("cue", "time")
+            ids = timeline.column("cue", "cue")
             return tuple(
                 time for time, value in zip(times, ids, strict=True) if value == cue_id
             )
