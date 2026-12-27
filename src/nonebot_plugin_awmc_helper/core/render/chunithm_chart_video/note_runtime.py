@@ -966,8 +966,31 @@ class NoteRuntime:
             )
         return []
 
-    def _crush_samples(self, note: LxchuNote) -> tuple[CrushSample, ...]:
+    def _crush_samples(
+        self,
+        note: LxchuNote,
+        note_index: int | None = None,
+    ) -> tuple[CrushSample, ...]:
         """复刻 ``sampleJoints`` 的 tick、lane、width、height 插值。"""
+        binding = getattr(self.score, "c2s", None)
+        if (
+            binding is not None
+            and note_index is not None
+            and 0 <= note_index < len(binding.raw_notes)
+            and note.kind is LxchuObjectKind.CRUSH
+        ):
+            from ...games.chunithm.chart_preview.c2s.bridge import position_tick
+
+            raw_note = binding.raw_notes[note_index]
+            return tuple(
+                CrushSample(
+                    tick=position_tick(sample.position),
+                    lane=sample.lane,
+                    width=sample.width,
+                    height=sample.height,
+                )
+                for sample in raw_note.samples
+            )
         if note.crush_every <= 0 or not note.segments:
             return ()
         start = note.start_tick
@@ -1266,7 +1289,7 @@ class NoteRuntime:
                         )
                     )
             elif note.kind is LxchuObjectKind.CRUSH:
-                for point_index, sample in enumerate(self._crush_samples(note)):
+                for point_index, sample in enumerate(self._crush_samples(note, index)):
                     if not self.ground_states.shown_at(index, point_index, step):
                         continue
                     end_ms = self.score.timeline.ms_at_tick(sample.tick)

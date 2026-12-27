@@ -140,6 +140,17 @@ class LxchuJudgePart(int, Enum):
     SECONDARY = 2
 
 
+class UnsupportedNoteClassError(ValueError):
+    """上游 ``runs.ts`` 对无生命周期实现的音符类型显式失败。"""
+
+    def __init__(self, class_name: str, record: int) -> None:
+        self.class_name = class_name
+        self.record = record
+        super().__init__(
+            f"Record {record} builds a {class_name}, which has no lifecycle"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class LxchuRenderSettings:
     """默认视频预览语义。"""
@@ -225,7 +236,7 @@ class _BakeRows:
     """生命周期一次重建得到的全部 event 列。"""
 
     judgments: list[LxchuJudgment]
-    air_models: list[tuple[int, int, int, bool, int]]
+    air_models: list[tuple[int, int, int, bool, int, int]]
     bands: list[tuple[int, int, int, int]]
     slides: list[tuple[int, int, int, int]]
     air_bands: list[tuple[int, int, int, int]]
@@ -239,9 +250,16 @@ class _BakeRows:
         self.air_bands = []
         self._sequence = 0
 
-    def model(self, step: int, note: int, part: int, shown: bool) -> None:
+    def model(
+        self,
+        step: int,
+        note: int,
+        part: int,
+        shown: bool,
+        phase: int = 0,
+    ) -> None:
         self._sequence += 1
-        self.air_models.append((step, note, part, shown, self._sequence))
+        self.air_models.append((step, note, part, shown, self._sequence, phase))
 
     def band(self, step: int, note: int, state: int) -> None:
         self._sequence += 1
@@ -358,6 +376,35 @@ class LxchuLifecycle:
             difficulty=score.document.difficulty.value,
             judge_timing_offset=self._judge_timing_offset(),
         )
+        self.c2s = getattr(self.score, "c2s", None)
+        if self.c2s is not None:
+            for index, raw_note in enumerate(self.c2s.raw_notes):
+                if raw_note.type_code == 10:
+                    raise UnsupportedNoteClassError("AirSolidNote", index)
+                if raw_note.secondary_type == 5 and raw_note.type_code not in {
+                    0,
+                    1,
+                    2,
+                    4,
+                    6,
+                    11,
+                }:
+                    raise ValueError(
+                        f"AIR HOLD record {index} sits on unsupported parent type "
+                        f"{raw_note.type_code}"
+                    )
+                if raw_note.secondary_type == 8 and raw_note.type_code not in {
+                    0,
+                    1,
+                    2,
+                    4,
+                    6,
+                    11,
+                }:
+                    raise ValueError(
+                        f"AIR slide record {index} sits on unsupported parent type "
+                        f"{raw_note.type_code}"
+                    )
         bound_spawns = spawn_steps(self.score, speed=self.settings.speed)
         self.timed = tuple(
             self._timed_note(index, note, bound_spawns[index])
@@ -368,7 +415,9 @@ class LxchuLifecycle:
             spawn = self.timed[index].spawn_step
             if note.kind is not LxchuObjectKind.SLA:
                 objects.append((spawn, index, -8, index, 8))
-            if note.attachments:
+            if note.attachments and not (
+                self.c2s is not None and note.kind is LxchuObjectKind.SLA
+            ):
                 objects.append((spawn, index, -9, index, 9))
         objects.sort()
         self._object_ranks = {
@@ -751,8 +800,8 @@ class LxchuLifecycle:
             control=control,
         )
 
-    def _tick_step(self, tick: int, note_index: int) -> int:
-        frames = _f32(_f32(self.score.timeline.ms_at_tick(tick)) * _f32(0.06))
+    def _tick_step_ms(self, time_ms: float, note_index: int) -> int:
+        frames = _f32(_f32(time_ms) * _f32(0.06))
         due = _f32(frames + self._judge_timing_offset())
         from_step = self.timed[note_index].spawn_step + ACTIVE_AFTER
         return self._first_step_from(
@@ -761,10 +810,15 @@ class LxchuLifecycle:
             lambda step: _f32(step * 0.5) >= due,
         )
 
-    def _air_tick_step(self, tick: int, note_index: int) -> int:
-        """复刻 AIR-HOLD/SLIDE 以 ``now-centre`` 消费 tick 的判据。"""
+    def _tick_step(self, tick: int, note_index: int) -> int:
+        return self._tick_step_ms(
+            self.score.timeline.ms_at_tick(tick),
+            note_index,
+        )
+
+    def _air_tick_step_ms(self, time_ms: float, note_index: int) -> int:
         config = self.settings.judge_config
-        frames = _f32(_f32(self.score.timeline.ms_at_tick(tick)) * _f32(0.06))
+        frames = _f32(_f32(time_ms) * _f32(0.06))
         due = _f32(frames + self._judge_timing_offset())
         centre = _f32(self._config_float(0x87C)) if config is not None else 0.0
         from_step = self.timed[note_index].spawn_step + ACTIVE_AFTER
@@ -772,6 +826,13 @@ class LxchuLifecycle:
             from_step,
             math.floor(2 * _f32(due + centre)) - 2,
             lambda step: _f32(_f32(step * 0.5) - centre) >= due,
+        )
+
+    def _air_tick_step(self, tick: int, note_index: int) -> int:
+        """复刻 AIR-HOLD/SLIDE 以 ``now-centre`` 消费 tick 的判据。"""
+        return self._air_tick_step_ms(
+            self.score.timeline.ms_at_tick(tick),
+            note_index,
         )
 
     def _air_hold_mode(
@@ -954,7 +1015,7 @@ class LxchuLifecycle:
         active: int,
         hide: int | None,
     ) -> None:
-        rows.model(spawn, note, part, False)
+        rows.model(spawn, note, part, False, phase=2)
         if hide is not None and active >= hide:
             rows.model(hide, note, part, False)
             return
@@ -966,6 +1027,7 @@ class LxchuLifecycle:
     def _autoplay_events(self) -> _BakeRows:
         rows = _BakeRows()
         tutorial = self.score.document.tutorial
+        binding = self.c2s
 
         def tutorial_hidden(tick: int) -> bool:
             return is_speed_stop_at(
@@ -974,6 +1036,9 @@ class LxchuLifecycle:
             )
 
         for index, note in enumerate(self.score.notes):
+            raw_note = binding.raw_notes[index] if binding is not None else None
+            if raw_note is not None and note.kind is LxchuObjectKind.SLA:
+                continue
             timed = self.timed[index]
             spawn = timed.spawn_step
             active = spawn + ACTIVE_AFTER
@@ -1045,7 +1110,7 @@ class LxchuLifecycle:
                         )
                 elif kind is LxchuObjectKind.MINE:
                     # 上游 mineRun 在 spawn 即显示，不经过 ActiveAfter 才显形。
-                    rows.model(spawn, index, GROUND_MAIN_PART, True)
+                    rows.model(spawn, index, GROUND_MAIN_PART, True, phase=2)
                     rows.model(head_step, index, GROUND_MAIN_PART, False)
                 else:
                     self._model_visibility(
@@ -1059,80 +1124,121 @@ class LxchuLifecycle:
             if kind is LxchuObjectKind.HOLD:
                 head_step = self._primary_head_step(note, index)
                 band_end = head_step
-                hold_ticks = self._hold_ticks(note)
-                if tutorial:
-                    if note.attachments:
-                        hold_ticks = []
-                    else:
+                if raw_note is not None:
+                    for tick in raw_note.primary_ticks:
+                        tick_step = self._tick_step_ms(
+                            tick.position.time_ms,
+                            index,
+                        )
+                        band_end = max(band_end, tick_step)
+                        if not tick.judged:
+                            continue
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=tick_step,
+                                note_index=index,
+                                component=LxchuJudgeComponent.NOTE,
+                                phase=1 if tick.kind == 0 else 2,
+                            )
+                        )
+                else:
+                    hold_ticks = self._hold_ticks(note)
+                    if tutorial:
+                        if note.attachments:
+                            hold_ticks = []
+                        else:
+                            hold_ticks = [
+                                item
+                                for item in hold_ticks
+                                if item[1] != 1 or not tutorial_hidden(item[0])
+                            ]
+                    elif note.attachments:
+                        terminal = self._body_end_tick(note)
                         hold_ticks = [
                             item
                             for item in hold_ticks
-                            if item[1] != 1 or not tutorial_hidden(item[0])
+                            if not self._late_tick_suppressed(item[0], terminal)
                         ]
-                elif note.attachments:
-                    terminal = self._body_end_tick(note)
-                    hold_ticks = [
-                        item
-                        for item in hold_ticks
-                        if not self._late_tick_suppressed(item[0], terminal)
-                    ]
-                for tick, tick_kind in hold_ticks:
-                    tick_step = self._tick_step(tick, index)
-                    band_end = max(band_end, tick_step)
-                    rows.judgments.append(
-                        self._judge_at(
-                            step=tick_step,
-                            note_index=index,
-                            component=LxchuJudgeComponent.NOTE,
-                            phase=1 if tick_kind == 1 else 2,
+                    for tick, tick_kind in hold_ticks:
+                        tick_step = self._tick_step(tick, index)
+                        band_end = max(band_end, tick_step)
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=tick_step,
+                                note_index=index,
+                                component=LxchuJudgeComponent.NOTE,
+                                phase=1 if tick_kind == 1 else 2,
+                            )
                         )
-                    )
                 rows.band(head_step, index, 1)
                 rows.band(
-                    max(band_end, plain_air_step or 0),
+                    band_end
+                    if raw_note is not None
+                    else max(band_end, plain_air_step or 0),
                     index,
                     BAND_ENDED,
                 )
             elif kind is LxchuObjectKind.SLIDE:
                 head_step = self._primary_head_step(note, index)
                 band_end = head_step
-                slide_ticks = self._slide_ticks(note)
-                if tutorial:
-                    if note.attachments:
-                        slide_ticks = []
-                    else:
+                if raw_note is not None:
+                    for tick in raw_note.primary_ticks:
+                        tick_step = self._tick_step_ms(
+                            tick.position.time_ms,
+                            index,
+                        )
+                        band_end = max(band_end, tick_step)
+                        if not tick.judged:
+                            continue
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=tick_step,
+                                note_index=index,
+                                component=LxchuJudgeComponent.NOTE,
+                                phase=2 if tick.kind == 4 else 1,
+                                control=tick.kind == 3,
+                            )
+                        )
+                else:
+                    slide_ticks = self._slide_ticks(note)
+                    if tutorial:
+                        if note.attachments:
+                            slide_ticks = []
+                        else:
+                            slide_ticks = [
+                                item
+                                for item in slide_ticks
+                                if not (
+                                    item[1] == 1
+                                    and not item[2]
+                                    and tutorial_hidden(item[0])
+                                )
+                            ]
+                    elif note.attachments:
+                        terminal = self._body_end_tick(note)
                         slide_ticks = [
                             item
                             for item in slide_ticks
-                            if not (
-                                item[1] == 1
-                                and not item[2]
-                                and tutorial_hidden(item[0])
-                            )
+                            if not self._late_tick_suppressed(item[0], terminal)
                         ]
-                elif note.attachments:
-                    terminal = self._body_end_tick(note)
-                    slide_ticks = [
-                        item
-                        for item in slide_ticks
-                        if not self._late_tick_suppressed(item[0], terminal)
-                    ]
-                for tick, phase, control in slide_ticks:
-                    tick_step = self._tick_step(tick, index)
-                    band_end = max(band_end, tick_step)
-                    rows.judgments.append(
-                        self._judge_at(
-                            step=tick_step,
-                            note_index=index,
-                            component=LxchuJudgeComponent.NOTE,
-                            phase=phase,
-                            control=control,
+                    for tick, phase, control in slide_ticks:
+                        tick_step = self._tick_step(tick, index)
+                        band_end = max(band_end, tick_step)
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=tick_step,
+                                note_index=index,
+                                component=LxchuJudgeComponent.NOTE,
+                                phase=phase,
+                                control=control,
+                            )
                         )
-                    )
                 rows.slide(active, index, 0)
                 rows.slide(head_step, index, 1)
                 rows.slide(
-                    max(
+                    band_end
+                    if raw_note is not None
+                    else max(
                         band_end,
                         plain_air_step or 0,
                         self._tick_step(self._body_end_tick(note), index),
@@ -1141,47 +1247,81 @@ class LxchuLifecycle:
                     BAND_ENDED,
                 )
             elif kind is LxchuObjectKind.CRUSH:
-                samples = self._crush_sample_ticks(note)
-                for sample in samples:
-                    step = self._air_step(
-                        self.score.timeline.ms_at_tick(sample),
-                        7,
-                        from_step=active,
-                    )
-                    rows.judgments.append(
-                        self._judge_at(
-                            step=step,
-                            note_index=index,
-                            component=LxchuJudgeComponent.NOTE,
-                            phase=1,
-                            element=True,
+                if raw_note is not None:
+                    sample_steps: list[int] = []
+                    for part, sample in enumerate(raw_note.samples):
+                        step = self._air_step(
+                            sample.position.time_ms,
+                            7,
+                            from_step=active,
                         )
-                    )
-                    part = samples.index(sample)
-                    self._model_visibility(
-                        rows,
-                        note=index,
-                        part=part,
-                        spawn=spawn,
-                        active=active,
-                        hide=step,
-                    )
-                rows.air_band(active, index, 0)
-                raw_end = self._ladder_end_step(index, note)
-                end = max(
-                    [
-                        raw_end,
-                        *(
-                            self._air_step(
-                                self.score.timeline.ms_at_tick(sample),
-                                7,
-                                from_step=active,
+                        sample_steps.append(step)
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=step,
+                                note_index=index,
+                                component=LxchuJudgeComponent.NOTE,
+                                phase=1,
+                                element=True,
                             )
-                            for sample in samples
-                        ),
-                    ]
-                )
-                rows.air_band(end, index, BAND_ENDED)
+                        )
+                        self._model_visibility(
+                            rows,
+                            note=index,
+                            part=part,
+                            spawn=spawn,
+                            active=active,
+                            hide=step,
+                        )
+                    rows.air_band(active, index, 0)
+                    raw_end = self._ladder_end_step(index, note)
+                    rows.air_band(
+                        max([raw_end, *sample_steps]),
+                        index,
+                        BAND_ENDED,
+                    )
+                else:
+                    samples = self._crush_sample_ticks(note)
+                    for sample in samples:
+                        step = self._air_step(
+                            self.score.timeline.ms_at_tick(sample),
+                            7,
+                            from_step=active,
+                        )
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=step,
+                                note_index=index,
+                                component=LxchuJudgeComponent.NOTE,
+                                phase=1,
+                                element=True,
+                            )
+                        )
+                        part = samples.index(sample)
+                        self._model_visibility(
+                            rows,
+                            note=index,
+                            part=part,
+                            spawn=spawn,
+                            active=active,
+                            hide=step,
+                        )
+                    rows.air_band(active, index, 0)
+                    raw_end = self._ladder_end_step(index, note)
+                    end = max(
+                        [
+                            raw_end,
+                            *(
+                                self._air_step(
+                                    self.score.timeline.ms_at_tick(sample),
+                                    7,
+                                    from_step=active,
+                                )
+                                for sample in samples
+                            ),
+                        ]
+                    )
+                    rows.air_band(end, index, BAND_ENDED)
 
             air_slide = next(
                 (item for item in note.attachments if isinstance(item, LxchuAirSlide)),
@@ -1235,60 +1375,125 @@ class LxchuLifecycle:
                     hide=head,
                 )
                 element_steps: list[int] = []
-                for seg_index, segment in enumerate(air_slide.segments):
-                    if not segment.shown:
-                        continue
-                    step = self._air_step(
-                        self.score.timeline.ms_at_tick(segment.end_tick),
-                        6,
-                        from_step=active,
-                    )
-                    element_steps.append(step)
-                    final = seg_index == len(air_slide.segments) - 1
-                    rows.judgments.append(
-                        self._judge_at(
-                            step=step,
-                            note_index=index,
-                            component=LxchuJudgeComponent.AIR_SLIDE,
-                            phase=2 if final else 1,
-                            part=LxchuJudgePart.SECONDARY,
-                            element=True,
+                if raw_note is not None:
+                    for seg_index, joint in enumerate(raw_note.secondary_joints):
+                        if not joint.flag:
+                            continue
+                        step = self._air_step(
+                            joint.position.time_ms,
+                            6,
+                            from_step=active,
                         )
-                    )
-                    for model in (seg_index * 2, seg_index * 2 + 1):
-                        self._model_visibility(
-                            rows,
-                            note=index,
-                            part=model,
-                            spawn=spawn,
-                            active=active,
-                            hide=step,
+                        element_steps.append(step)
+                        final = seg_index == len(raw_note.secondary_joints) - 1
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=step,
+                                note_index=index,
+                                component=LxchuJudgeComponent.AIR_SLIDE,
+                                phase=2 if final else 1,
+                                part=LxchuJudgePart.SECONDARY,
+                                element=True,
+                            )
                         )
+                        for model in (seg_index * 2, seg_index * 2 + 1):
+                            self._model_visibility(
+                                rows,
+                                note=index,
+                                part=model,
+                                spawn=spawn,
+                                active=active,
+                                hide=step,
+                            )
+                else:
+                    for seg_index, segment in enumerate(air_slide.segments):
+                        if not segment.shown:
+                            continue
+                        step = self._air_step(
+                            self.score.timeline.ms_at_tick(segment.end_tick),
+                            6,
+                            from_step=active,
+                        )
+                        element_steps.append(step)
+                        final = seg_index == len(air_slide.segments) - 1
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=step,
+                                note_index=index,
+                                component=LxchuJudgeComponent.AIR_SLIDE,
+                                phase=2 if final else 1,
+                                part=LxchuJudgePart.SECONDARY,
+                                element=True,
+                            )
+                        )
+                        for model in (seg_index * 2, seg_index * 2 + 1):
+                            self._model_visibility(
+                                rows,
+                                note=index,
+                                part=model,
+                                spawn=spawn,
+                                active=active,
+                                hide=step,
+                            )
                 air_slide_terminal = air_slide.segments[-1].end_tick
                 air_slide_open = not air_slide.segments[-1].shown
-                for tick, _flag in self._air_slide_ticks(air_slide):
-                    if air_slide_open and self._late_tick_suppressed(
-                        tick,
-                        air_slide_terminal,
-                    ):
-                        continue
-                    if tutorial and tutorial_hidden(tick):
-                        continue
-                    rows.judgments.append(
-                        self._judge_at(
-                            step=self._air_tick_step(tick, index),
-                            note_index=index,
-                            component=LxchuJudgeComponent.AIR_SLIDE,
-                            phase=1,
-                            part=LxchuJudgePart.SECONDARY,
-                            element=False,
+                if raw_note is not None:
+                    for tick in raw_note.secondary_ticks:
+                        if not tick.judged:
+                            continue
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=self._air_tick_step_ms(
+                                    tick.position.time_ms,
+                                    index,
+                                ),
+                                note_index=index,
+                                component=LxchuJudgeComponent.AIR_SLIDE,
+                                phase=1,
+                                part=LxchuJudgePart.SECONDARY,
+                                element=False,
+                            )
                         )
-                    )
+                else:
+                    for tick, _flag in self._air_slide_ticks(air_slide):
+                        if air_slide_open and self._late_tick_suppressed(
+                            tick,
+                            air_slide_terminal,
+                        ):
+                            continue
+                        if tutorial and tutorial_hidden(tick):
+                            continue
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=self._air_tick_step(tick, index),
+                                note_index=index,
+                                component=LxchuJudgeComponent.AIR_SLIDE,
+                                phase=1,
+                                part=LxchuJudgePart.SECONDARY,
+                                element=False,
+                            )
+                        )
                 rows.air_band(active, index, 0)
-                end = max(
-                    [head, timed.end_step + 1, *element_steps],
-                    default=head,
-                )
+                if raw_note is not None:
+                    end = max(
+                        [
+                            head,
+                            *(
+                                self._air_tick_step_ms(
+                                    tick.position.time_ms,
+                                    index,
+                                )
+                                for tick in raw_note.secondary_ticks
+                            ),
+                            *element_steps,
+                        ],
+                        default=head,
+                    )
+                else:
+                    end = max(
+                        [head, timed.end_step + 1, *element_steps],
+                        default=head,
+                    )
                 row = self._air_row(note)
                 head_frames = _f32(_f32(parent_ms) * _f32(0.06))
                 tail_frames = _f32(
@@ -1323,8 +1528,41 @@ class LxchuLifecycle:
                     from_step=active,
                 )
                 hold_elements = air_hold_element_ticks(tuple(air_holds))
+                raw_element_times = (
+                    tuple(joint.position.time_ms for joint in raw_note.secondary_joints)
+                    + ((raw_note.air_end.time_ms,) if raw_note.flag_24 else ())
+                    if raw_note is not None
+                    else None
+                )
                 final_ms = self.score.timeline.ms_at_tick(air_holds[-1].end_tick)
                 final_step = self._air_step(final_ms, 6, from_step=active)
+                raw_tick_steps = (
+                    tuple(
+                        self._air_tick_step_ms(
+                            tick.position.time_ms,
+                            index,
+                        )
+                        for tick in raw_note.secondary_ticks
+                    )
+                    if raw_note is not None
+                    else ()
+                )
+                raw_element_steps = (
+                    tuple(
+                        self._air_step(time_ms, 6, from_step=active)
+                        for time_ms in raw_element_times
+                    )
+                    if raw_element_times is not None
+                    else ()
+                )
+                hold_end_step = (
+                    max(
+                        [head, *raw_tick_steps, *raw_element_steps],
+                        default=head,
+                    )
+                    if raw_note is not None
+                    else final_step
+                )
                 rows.judgments.append(
                     self._judge_at(
                         step=head,
@@ -1353,34 +1591,61 @@ class LxchuLifecycle:
                         part=part,
                         spawn=spawn,
                         active=active,
-                        hide=final_step,
+                        hide=hold_end_step,
                     )
                 air_hold_terminal = air_holds[-1].end_tick
                 air_hold_open = not air_holds[-1].shown
-                for tick, _flag in self._air_hold_ticks(note.attachments):
-                    if air_hold_open and self._late_tick_suppressed(
-                        tick,
-                        air_hold_terminal,
-                    ):
-                        continue
-                    if tutorial and tutorial_hidden(tick):
-                        continue
-                    rows.judgments.append(
-                        self._judge_at(
-                            step=self._air_tick_step(tick, index),
-                            note_index=index,
-                            component=LxchuJudgeComponent.AIR_HOLD,
-                            phase=1,
-                            part=LxchuJudgePart.SECONDARY,
+                if raw_note is not None:
+                    for tick in raw_note.secondary_ticks:
+                        if not tick.judged:
+                            continue
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=self._air_tick_step_ms(
+                                    tick.position.time_ms,
+                                    index,
+                                ),
+                                note_index=index,
+                                component=LxchuJudgeComponent.AIR_HOLD,
+                                phase=1,
+                                part=LxchuJudgePart.SECONDARY,
+                            )
                         )
-                    )
-                for element_index, tick in enumerate(hold_elements):
-                    step = self._air_step(
-                        self.score.timeline.ms_at_tick(tick),
-                        6,
-                        from_step=active,
-                    )
-                    final = element_index == len(hold_elements) - 1
+                else:
+                    for tick, _flag in self._air_hold_ticks(note.attachments):
+                        if air_hold_open and self._late_tick_suppressed(
+                            tick,
+                            air_hold_terminal,
+                        ):
+                            continue
+                        if tutorial and tutorial_hidden(tick):
+                            continue
+                        rows.judgments.append(
+                            self._judge_at(
+                                step=self._air_tick_step(tick, index),
+                                note_index=index,
+                                component=LxchuJudgeComponent.AIR_HOLD,
+                                phase=1,
+                                part=LxchuJudgePart.SECONDARY,
+                            )
+                        )
+                for element_index in range(
+                    len(raw_element_times)
+                    if raw_element_times is not None
+                    else len(hold_elements)
+                ):
+                    if raw_element_times is not None:
+                        step = raw_element_steps[element_index]
+                        final = element_index == len(raw_element_times) - 1
+                    else:
+                        step = self._air_step(
+                            self.score.timeline.ms_at_tick(
+                                hold_elements[element_index]
+                            ),
+                            6,
+                            from_step=active,
+                        )
+                        final = element_index == len(hold_elements) - 1
                     rows.judgments.append(
                         self._judge_at(
                             step=step,
@@ -1417,7 +1682,7 @@ class LxchuLifecycle:
                 hold_start = _f32(head_frames + self._judge_timing_offset())
                 hold_end = _f32(_f32(tail_frames - head_frames) + centre)
                 head_early = self._air_early(row)
-                for step in range(active, final_step):
+                for step in range(active, hold_end_step):
                     mode = self._air_hold_mode(
                         held_frames=_f32(_f32(step * 0.5) - centre),
                         hold_start=hold_start,
@@ -1426,7 +1691,7 @@ class LxchuLifecycle:
                         hold_end=hold_end,
                     )
                     rows.air_band(step, index, mode)
-                rows.air_band(final_step, index, BAND_ENDED)
+                rows.air_band(hold_end_step, index, BAND_ENDED)
 
         return rows
 
@@ -1459,8 +1724,67 @@ class LxchuLifecycle:
         self,
         rows: _BakeRows,
     ) -> tuple[LxchuAirModelEvent, ...]:
+        if self.c2s is not None:
+
+            def model_slot(note_index: int, part: int) -> int:
+                note = self.score.notes[note_index]
+                if note.kind is LxchuObjectKind.CRUSH and part < SLIDE_JOINT_PART_BASE:
+                    return 8
+                if part in {GROUND_MAIN_PART, GROUND_TAIL_PART} or (
+                    SLIDE_JOINT_PART_BASE <= part < SLIDE_JOINT_PART_BASE + 0x1000
+                ):
+                    return 8
+                return 9
+
+            ordered: list[tuple[int, int, int, bool, int, int, int]] = []
+            for event in rows.air_models:
+                step, note, part, shown, sequence, phase = event
+                kind = self.score.notes[note].kind
+                if phase == 2 and kind is LxchuObjectKind.FLICK:
+                    continue
+                if (
+                    phase == 2
+                    and kind is LxchuObjectKind.SLIDE
+                    and SLIDE_JOINT_PART_BASE <= part < SLIDE_JOINT_PART_BASE + 0x1000
+                ):
+                    continue
+                rank = self._object_ranks[(note, model_slot(note, part))]
+                order = sequence
+                if self.c2s.raw_notes[note].secondary_type == 5:
+                    if phase == 2 or not shown:
+                        order = {
+                            AIR_HOLD_HEAD_PART: 0,
+                            AIR_HOLD_PLAIN_PART: 1,
+                            AIR_HOLD_BODY_PART: 2,
+                            AIR_HOLD_TAIL_PART: 3,
+                        }.get(part, 4 + part)
+                    else:
+                        if part == AIR_HOLD_PLAIN_PART:
+                            order = 0
+                        elif part == AIR_HOLD_HEAD_PART:
+                            order = 1
+                        elif part < GROUND_TAIL_PART:
+                            order = 2 + part
+                        elif part == AIR_HOLD_TAIL_PART:
+                            order = 20_000
+                        elif part == AIR_HOLD_BODY_PART:
+                            order = 20_001
+                ordered.append((step, phase, rank, shown, note, part, order))
+            ordered.sort(key=lambda item: (item[0], item[1], item[2], item[6]))
+            c2s_states: dict[tuple[int, int], bool] = {}
+            c2s_events: list[LxchuAirModelEvent] = []
+            for step, _phase, _rank, shown, note, part, _sequence in ordered:
+                key = (note, part)
+                if key in c2s_states and c2s_states[key] == shown:
+                    continue
+                c2s_states[key] = shown
+                c2s_events.append(
+                    LxchuAirModelEvent(step * STEP_SECONDS, note, part, shown)
+                )
+            return tuple(c2s_events)
+
         by_key: dict[tuple[int, int], list[tuple[int, int, bool]]] = {}
-        for step, note, part, shown, sequence in rows.air_models:
+        for step, note, part, shown, sequence, _phase in rows.air_models:
             by_key.setdefault((note, part), []).append((step, sequence, shown))
         events: list[LxchuAirModelEvent] = []
         for (note, part), states in sorted(by_key.items()):
@@ -1733,6 +2057,7 @@ __all__ = [
     "LxchuSnapshot",
     "LxchuTimedNote",
     "LxchuVisibleNote",
+    "UnsupportedNoteClassError",
     "air_hold_element_ticks",
     "air_hold_tint_mode",
     "ms_for_step",

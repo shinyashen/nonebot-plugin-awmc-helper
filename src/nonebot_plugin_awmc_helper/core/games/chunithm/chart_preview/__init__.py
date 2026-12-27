@@ -21,6 +21,7 @@ from .lxchu import (
     parse_lxchu_bytes,
     parse_lxchu_header,
 )
+from .hex_byte import hex_byte
 from .lxchu_bind import (
     spawn_steps,
     bind_lxchu_score,
@@ -29,6 +30,7 @@ from .lxchu_bind import (
     tighten_judge_windows,
     chart_spawn_step_count,
 )
+from .parse_chart import parse_chart, chart_format
 from .judge_timing import (
     FRAMES_PER_SECOND,
     JUDGE_TIMING_SIZE,
@@ -67,11 +69,13 @@ from .lxchu_lifecycle import (
     LxchuHudState,
     LxchuJudgment,
     LxchuSnapshot,
+    LxchuJudgePart,
     LxchuLifecycle,
     LxchuTimedNote,
     LxchuVisibleNote,
     LxchuJudgeComponent,
     LxchuRenderSettings,
+    UnsupportedNoteClassError,
     ms_for_step,
     step_for_ms,
 )
@@ -154,6 +158,7 @@ __all__ = [
     "LxchuHeader",
     "LxchuHudState",
     "LxchuJudgeComponent",
+    "LxchuJudgePart",
     "LxchuJudgeVisibility",
     "LxchuJudgeVisibilityColumns",
     "LxchuJudgment",
@@ -180,10 +185,12 @@ __all__ = [
     "ModelStates",
     "RecordedBandStates",
     "RecordedModelStates",
+    "UnsupportedNoteClassError",
     "air_band_columns_of",
     "band_columns_of",
     "barline_ticks",
     "bind_lxchu_score",
+    "chart_format",
     "chart_last_tick",
     "chart_spawn_step_count",
     "compute_end",
@@ -195,9 +202,11 @@ __all__ = [
     "create_play_states",
     "first_appear_times",
     "ground_runs_of",
+    "hex_byte",
     "is_lxchu",
     "lifetime_intervals",
     "ms_for_step",
+    "parse_chart",
     "parse_lxchu",
     "parse_lxchu_bytes",
     "parse_lxchu_header",

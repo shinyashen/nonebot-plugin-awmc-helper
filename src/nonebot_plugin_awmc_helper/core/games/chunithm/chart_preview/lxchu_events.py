@@ -9,10 +9,14 @@ from __future__ import annotations
 import re
 import struct
 from enum import Enum
-from typing import NoReturn
-from dataclasses import replace, dataclass
+from typing import TYPE_CHECKING, NoReturn
+from dataclasses import field, replace, dataclass
+from collections.abc import Callable
 
 from .lxchu import LxchuLine, LxchuDocument, LxchuFormatError
+
+if TYPE_CHECKING:
+    from .c2s.bridge import C2sScoreBinding
 
 RESOLUTION = 384
 _METER_RE = re.compile(r"^(-?\d+)/(-?\d+)$")
@@ -147,6 +151,18 @@ class LxchuTimeline:
     meters: tuple[LxchuMeterEvent, ...]
     speeds: tuple[LxchuSpeedEvent, ...]
     scrolls: tuple[LxchuScrollEvent, ...]
+    # C2S raw score 可按规范 tick 精确复原上游 binary32 时间；lxchu 输入保持 None。
+    time_lookup: Callable[[int], float] | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+    )
+    # C2S postProcess ``lines[2]`` 的小节线原始位置；lxchu 输入继续按 meters 展开。
+    canonical_barline_ticks: tuple[int, ...] | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+    )
 
     def ms_at_tick(self, tick: int) -> float:
         """按 BPM 事件累计 tick 对应的毫秒时间。
@@ -156,6 +172,8 @@ class LxchuTimeline:
         """
         if tick < 0:
             raise ValueError("tick 不能为负")
+        if self.time_lookup is not None:
+            return _f32(self.time_lookup(tick))
         if not self.bpms:
             return 0.0
         first = self.bpms[0]
@@ -304,6 +322,12 @@ class LxchuScore:
     air_band_events: tuple[LxchuAirBandEvent, ...] = ()
     band_events: tuple[LxchuBandEvent, ...] = ()
     slide_events: tuple[LxchuSlideEvent, ...] = ()
+    # C2S 完整 raw score / canonical 绑定；lxchu/1 不设置，继续走原有纯领域路径。
+    c2s: "C2sScoreBinding | None" = field(
+        default=None,
+        compare=False,
+        repr=False,
+    )
 
 
 def region_key_at(
@@ -431,6 +455,11 @@ def is_speed_stop_at(timeline: LxchuTimeline, time_ms: float) -> bool:
 
 def chart_last_tick(score: LxchuScore) -> int:
     """规范表最后一个事件的 tick，供小节网格生成终点。"""
+    binding = getattr(score, "c2s", None)
+    if binding is not None and binding.last_event is not None:
+        from .c2s.bridge import position_tick
+
+        return position_tick(binding.last_event)
     candidates = [note.end_tick for note in score.notes]
     candidates.extend(event.tick for event in score.timeline.bpms)
     candidates.extend(event.tick for event in score.timeline.meters)
@@ -447,6 +476,8 @@ def barline_ticks(timeline: LxchuTimeline, last_tick: int) -> tuple[int, ...]:
     """
     if last_tick < 0:
         raise ValueError("last_tick 不能为负")
+    if timeline.canonical_barline_ticks is not None:
+        return timeline.canonical_barline_ticks
     deduped: list[LxchuMeterEvent] = []
     for event in sorted(timeline.meters, key=lambda item: item.tick):
         if deduped and deduped[-1].tick == event.tick:

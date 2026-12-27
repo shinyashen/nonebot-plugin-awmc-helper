@@ -219,6 +219,13 @@ class MotionTrackSet:
         *,
         speed: float = 6.4,
     ) -> "MotionTrackSet":
+        binding = getattr(score, "c2s", None)
+        if binding is not None:
+            for index, raw_note in enumerate(binding.raw_notes):
+                if raw_note.secondary_type == 3 and raw_note.type_code == 9:
+                    raise ValueError(
+                        f"An AIR part on a parent of type {raw_note.type_code}"
+                    )
         steps = chart_spawn_step_count(score)
         parts = cls._parts(score, lifecycle, steps)
         return cls._simulate(
