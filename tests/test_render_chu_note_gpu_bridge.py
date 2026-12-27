@@ -6,6 +6,7 @@ import struct
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from chu_note_draw_harness import (
     RecordingGl,
     pack_with,
@@ -131,3 +132,74 @@ def test_prepared_scene_draws_maps_pass_key_depth_and_action():
     )
     draws[0].draw()
     assert called == ["drawn"]
+
+
+@pytest.mark.parametrize(
+    ("layout", "stride", "color_offset", "uv1_enabled"),
+    [
+        ("pos_uv0_color", 24, 20, False),
+        ("pos_uv0_uv1_color", 32, 28, True),
+    ],
+)
+def test_color_mesh_uses_normalized_ubyte_native_attributes(
+    layout,
+    stride,
+    color_offset,
+    uv1_enabled,
+):
+    """packed RGBA8 必须按 normalized ubyte 绑定，不能误作 4 个 float。"""
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
+        Pack,
+        PackEntry,
+    )
+
+    gl = RecordingGl()
+    if uv1_enabled:
+        gl.attribute_locations["aUv1"] = 7
+    source = pack_with(1)
+    shader_entry = source.entries["shader/test"]
+    shader_bytes = source.read(shader_entry.name)
+    mesh_size = stride + 6
+    data = bytes(mesh_size) + shader_bytes
+    entries = dict(source.entries)
+    entries["mesh/m0"] = PackEntry(
+        "mesh/m0",
+        "mesh",
+        0,
+        mesh_size,
+        {
+            "layout": layout,
+            "stride": stride,
+            "vertexCount": 1,
+            "indexCount": 3,
+            "indexType": "u16",
+        },
+    )
+    entries["shader/test"] = PackEntry(
+        "shader/test",
+        "shader",
+        mesh_size,
+        len(shader_bytes),
+        {},
+    )
+    renderer = create_renderer(gl, Pack(1, "chunithm", entries, data))
+    try:
+        calls = {
+            index: (size, kind, normalized, call_stride, offset)
+            for index, size, kind, normalized, call_stride, offset in (
+                gl.native_attrib_calls
+            )
+        }
+        assert calls[0] == (3, 0x1406, False, stride, 0)
+        assert calls[1] == (2, 0x1406, False, stride, 12)
+        assert calls[2] == (
+            4,
+            0x1401,
+            True,
+            stride,
+            color_offset,
+        )
+        if uv1_enabled:
+            assert calls[7] == (2, 0x1406, False, stride, 20)
+    finally:
+        renderer.dispose()

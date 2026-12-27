@@ -73,7 +73,7 @@ from .gpu_device_state import (
     compile_device_state,
     assert_device_uniforms,
 )
-from .gpu_mesh_binding import MeshBindingFields, mesh_binding_of
+from .gpu_mesh_binding import MESH_LAYOUTS, MeshBindingFields, mesh_binding_of
 from .note_gl_bindings import NoteGlBinding, build_note_gl_binding
 from .note_binding_adapter import (
     selected_frame,
@@ -86,14 +86,6 @@ DEFAULT_INSTANCE_CAPACITY = 32768
 DEFAULT_BAND_VERTEX_CAPACITY = 65536
 # GPU 缓冲按 four vec3 分开上传；这是现代 GL 的布局，和 packed buffer stride 一致。
 _INSTANCE_FORMAT = "3f 3f 3f 3f/i"
-_MESH_FORMATS = {
-    "pos_uv0": (("3f", "2f"), ("aPosition", "aUv0")),
-    "pos_uv0_color": (("3f", "2f", "4f"), ("aPosition", "aUv0", "aColor")),
-    "pos_uv0_uv1_color": (
-        ("3f", "2f", "2f", "4f"),
-        ("aPosition", "aUv0", "aUv1", "aColor"),
-    ),
-}
 _BAND_FORMAT = "3f 4f 2f"
 _BAND_ATTRIBUTES = ("aPosition", "aColor", "aUv0")
 
@@ -1245,10 +1237,14 @@ class ModernglNoteDrawContext:
         if known is not None:
             return known
         fields: MeshBindingFields = mesh_binding_of(self.pack, mesh_name)
-        layout = _MESH_FORMATS.get(fields.layout)
+        layout = MESH_LAYOUTS.get(fields.layout)
         if layout is None:
             raise NoteRendererError(f"Unknown packed mesh layout {fields.layout}")
-        tokens, attributes = layout
+        if layout.stride != fields.stride:
+            raise NoteRendererError(
+                f"Mesh {mesh_name} records stride {fields.stride} but layout "
+                f"{fields.layout} is {layout.stride}"
+            )
         locations = _attribute_locations(program)
         missing_instanced = [
             name for name in INSTANCED_ATTRIBUTES if name not in locations
@@ -1260,6 +1256,11 @@ class ModernglNoteDrawContext:
         known_geometry = self._geometry.get(mesh_name)
         if known_geometry is None:
             vertex_bytes, index_bytes = _split_mesh(fields)
+            if len(vertex_bytes) != fields.vertex_count * layout.stride:
+                raise NoteRendererError(
+                    f"Mesh {mesh_name} vertex run is {len(vertex_bytes)} bytes, "
+                    f"expected {fields.vertex_count * layout.stride}"
+                )
             vertex_buffer = self.context.buffer(vertex_bytes)
             if vertex_buffer is None:
                 raise NoteRendererError("A mesh vertex buffer is required")
@@ -1272,27 +1273,13 @@ class ModernglNoteDrawContext:
             self._geometry[mesh_name] = known_geometry
         else:
             fields, (vertex_buffer, index_buffer) = known_geometry
-        active_mesh = tuple(
-            (token, name)
-            for token, name in zip(tokens, attributes, strict=True)
-            if name in locations
-        )
-        content: list[tuple[Any, ...]] = []
-        if active_mesh:
-            content.append(
-                (
-                    vertex_buffer,
-                    " ".join(token for token, _name in active_mesh),
-                    *(name for _token, name in active_mesh),
-                )
-            )
-        content.append(
+        content = [
             (
                 self._instance_buffer,
                 _INSTANCE_FORMAT,
                 *INSTANCED_ATTRIBUTES,
             )
-        )
+        ]
         try:
             vao = self.context.vertex_array(
                 program,
@@ -1306,9 +1293,38 @@ class ModernglNoteDrawContext:
             ) from exc
         if vao is None:
             raise NoteRendererError(f"A vertex array is required for mesh {mesh_name}")
+        self._bind_mesh_attributes(vao, layout, vertex_buffer, locations)
         self._meshes[cache_key] = vao
         self._vaos.append(vao)
         return vao
+
+    def _bind_mesh_attributes(
+        self,
+        vao: Any,
+        layout: Any,
+        vertex_buffer: Any,
+        locations: Mapping[str, int],
+    ) -> None:
+        """按 packed layout 原生设置 mesh 属性，保留 normalized RGBA8 语义。"""
+        native = self._runtime._native.get()
+        native.bind_vertex_array(int(getattr(vao, "glo", 0)))
+        native.bind_buffer(0x8892, int(getattr(vertex_buffer, "glo", 0)))
+        try:
+            for name, attribute in layout.attributes.items():
+                location = locations.get(name)
+                if location is None or location < 0:
+                    continue
+                native.vertex_attrib_pointer(
+                    location,
+                    attribute.size,
+                    0x1401 if attribute.normalized else 0x1406,
+                    attribute.normalized,
+                    layout.stride,
+                    attribute.offset,
+                )
+                native.enable_vertex_attrib_array(location)
+        finally:
+            native.bind_vertex_array(0)
 
     def _binding_state(
         self,

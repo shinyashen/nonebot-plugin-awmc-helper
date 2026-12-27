@@ -240,7 +240,7 @@ class FakeVAO:
                 ),
                 "sampler": self.context.sampler_bindings.get(0),
             }
-            if len(self.content) > 1 and self.index_buffer is not None:
+            if self.index_buffer is not None:
                 record["instanceData"] = self.context.next_instance_base
                 self.context.next_instance_base += int(instances)
                 record["instance_data"] = (
@@ -306,8 +306,25 @@ class _NativeGl:
     def bind_buffer(self, _target: int, _value: int) -> None:
         pass
 
-    def vertex_attrib_pointer(self, *_args: Any) -> None:
-        pass
+    def vertex_attrib_pointer(
+        self,
+        index: int,
+        size: int,
+        kind: int,
+        normalized: bool,
+        stride: int,
+        offset: int,
+    ) -> None:
+        self.context.native_attrib_calls.append(
+            (
+                int(index),
+                int(size),
+                int(kind),
+                bool(normalized),
+                int(stride),
+                int(offset),
+            )
+        )
 
     def enable_vertex_attrib_array(self, _value: int) -> None:
         pass
@@ -342,6 +359,7 @@ class RecordingGl:
         self.sampler_bindings: dict[int, Any] = {}
         self.bound_sampler_calls: list[tuple[int, Any]] = []
         self.sampler_calls: list[tuple[Any, int, Any]] = []
+        self.native_attrib_calls: list[tuple[int, int, int, bool, int, int]] = []
         self.last_upload: tuple[FakeBuffer, bytes] | None = None
         self.current_vao: FakeVAO | None = None
         self.draw_attempt = 0
