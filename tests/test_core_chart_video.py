@@ -452,6 +452,7 @@ def test_chu_source_revision_combines_release_and_conditional_chart(
                 200,
                 content=json.dumps(
                     {
+                        "version": 1,
                         "base": "https://assets.test/releases/r1/",
                         "stages": "https://assets.test/stages/",
                     }
