@@ -20,7 +20,17 @@ def _particle(resource_id=23, instance_id=0, key="0", **overrides):
         "node": SimpleNamespace(offset=0),
         "draw": SimpleNamespace(
             feature_word144=0,
-            binding=SimpleNamespace(resource_index=0),
+            binding=SimpleNamespace(
+                resource_index=0,
+                sampler={
+                    "wrap_u": 2,
+                    "wrap_v": 2,
+                    "min_filter": 0,
+                    "mag_filter": 0,
+                    "mip_filter": 0,
+                    "aniso_number": 1,
+                },
+            ),
         ),
         "world_matrix": tuple(np.eye(4, dtype="f4").reshape(-1)),
         "parameters": (0.0,) * 236,
@@ -173,3 +183,65 @@ def test_effect_publisher_rejects_a_truncated_birth_slice():
                 births=(0.0,) * 7,
             )
         )
+
+
+def test_effect_publisher_caches_live_texture_conversions_and_rejects_unknown_player():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_program import (  # noqa: E501
+        Sampler,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_publish import (  # noqa: E501
+        create_effect_publisher,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_runtime import (  # noqa: E501
+        EffectBinding,
+        effect_player_layer,
+    )
+
+    publisher = create_effect_publisher({"maximum_particles": 1})
+    binding = SimpleNamespace(
+        resource_index=7,
+        sampler={
+            "wrap_u": 0,
+            "wrap_v": 2,
+            "min_filter": 1,
+            "mag_filter": 1,
+            "mip_filter": 0,
+            "aniso_number": 1,
+        },
+    )
+    packet = _primitive()
+    packet.bindings = (binding,)
+    publisher.sink.primitive(packet)
+    converted = publisher.packets[0].bindings[0]
+    assert converted == EffectBinding(
+        7,
+        converted.sampler,
+    )
+    assert converted.sampler.address_u == 1
+    assert converted.sampler.address_v == 3
+    assert converted.sampler.min_filter == 2
+    assert converted.sampler.mag_filter == 2
+    assert converted.sampler.mip_filter == 1
+    publisher.reset()
+    publisher.sink.primitive(packet)
+    assert publisher.packets[0].bindings[0] is converted
+
+    packet.bindings = (
+        SimpleNamespace(
+            resource_index=9,
+            sampler=Sampler(
+                wrap_u=2,
+                wrap_v=2,
+                min_filter=0,
+                mag_filter=0,
+                mip_filter=0,
+                aniso_number=1,
+            ),
+        ),
+    )
+    publisher.sink.primitive(packet)
+    second = publisher.packets[1].bindings[0]
+    assert second.resource_index == 9
+    assert second.sampler.mag_filter == 1
+    with pytest.raises(ValueError, match="player layer"):
+        effect_player_layer(1)

@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from typing import Any
 from dataclasses import field, dataclass
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Callable, Sequence
 
 from .effects_math import f32, identity, request_matrix
 from .effects_decoder import EffectNode, EffectResource
@@ -26,6 +26,7 @@ from .effects_program import (
     read_effect_program,
     effects_draw_programs,
 )
+from .gpu_device_state import DeviceStateSet
 from .effects_animation import (
     EffectCamera,
     EffectStreams,
@@ -271,6 +272,27 @@ EffectDeviceState = EffectMaterialState
 
 
 @dataclass(frozen=True, slots=True)
+class EffectSamplerState:
+    """publish 后供 effect renderer 使用的规范化 sampler 状态。"""
+
+    address_u: int
+    address_v: int
+    min_filter: int
+    mag_filter: int
+    mip_filter: int
+    max_mip_level: int = 0
+    max_anisotropy: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class EffectBinding:
+    """publish 后的一次纹理引用与 sampler 状态。"""
+
+    resource_index: int
+    sampler: EffectSamplerState
+
+
+@dataclass(frozen=True, slots=True)
 class EffectCreation:
     instance_id: int
     animation: int
@@ -291,6 +313,7 @@ class EffectInstanceSpec:
     reveal_step: int | None = None
     moves: tuple[EffectMove, ...] = ()
     end_reason: int = 0
+    group: int = 0
 
     @property
     def reveal(self) -> int:
@@ -312,7 +335,7 @@ class PrimitivePacket:
     vertices: tuple[float | int, ...]
     texture_offsets: tuple[float, ...]
     secondary_uv: tuple[float, ...]
-    bindings: tuple[TextureBinding, ...]
+    bindings: tuple[TextureBinding | EffectBinding, ...]
     layer: int
     priority: int
     order_key: int
@@ -327,7 +350,7 @@ class PrimitivePacket:
     topology: str | None = None
     point_size: float | None = None
     normal_lights: tuple[ParallelLight, ...] | None = None
-    state: EffectMaterialState | None = None
+    state: EffectMaterialState | DeviceStateSet | None = None
     indices: tuple[int, ...] | None = None
 
     @property
@@ -360,10 +383,12 @@ class ParticlePacket:
     refraction_mode: int | None = None
     refraction_parameter: float = 0.0
     material_fog: bool | None = None
-    state: EffectMaterialState | None = None
+    state: EffectMaterialState | DeviceStateSet | None = None
     # 公开 packet 可直接提供上游 aTangent 展开流（每粒子 16 float）；缺省时
     # 使用 renderer 由 ring_index/start 取出确定性 ring。
     tangents: Any | None = None
+    # publish 后的规范化绑定；缺省时 renderer 从 draw.binding 取 raw 状态。
+    bindings: tuple[TextureBinding | EffectBinding, ...] | None = None
 
     @property
     def kind(self) -> str:
@@ -393,7 +418,7 @@ class BillboardPacket:
     shadow: bool = False
     scene_mask: int = 1
     interpolated_material_context: bytes | None = None
-    state: EffectMaterialState | None = None
+    state: EffectMaterialState | DeviceStateSet | None = None
 
     @property
     def kind(self) -> str:
@@ -461,11 +486,15 @@ class EffectRuntime:
         maximum_particles: int = 10_000,
         camera: EffectCamera | None = None,
         layer_parameters: Mapping[int, int | None] | None = None,
+        scene_mask: int = 1,
     ) -> None:
         self.resources = dict(resources)
         self.maximum_particles = maximum_particles
         self.camera = camera or EffectCamera()
         self.layer_parameters = dict(layer_parameters or {})
+        if type(scene_mask) is not int or scene_mask < 0:
+            raise ValueError("effect sceneMask 必须是非负整数")
+        self.scene_mask = scene_mask
         self._programs: dict[int, tuple[EffectProgram, EffectDrawPrograms]] = {}
         for resource_id, resource in self.resources.items():
             program = read_effect_program(resource)
@@ -529,9 +558,19 @@ class _ScheduleSimulation:
         self,
         runtime: EffectRuntime,
         specs: Sequence[EffectInstanceSpec],
+        *,
+        delta: float = _STEP_DELTA,
+        activate: Callable[[EffectInstanceSpec], _RuntimeInstance] | None = None,
+        update_spec: Callable[
+            [EffectInstanceSpec, EffectInstanceSpec], EffectInstanceSpec
+        ]
+        | None = None,
     ) -> None:
         self.runtime = runtime
         self.specs = tuple(specs)
+        self.delta = delta
+        self._activate_spec = activate
+        self._update_spec = update_spec
         self.live: dict[int, _RuntimeInstance] = {}
         self.streams = EffectStreams()
         # 上游 scheduler 的 current 从 -1 开始；首个 effect 创建较晚时，渲染仍必须
@@ -543,7 +582,8 @@ class _ScheduleSimulation:
             raise ValueError("EffectPlayback 不能直接后退，请重建 simulation")
         packets: list[EffectPacket] = []
         for step in range(self.step + 1, target + 1):
-            packets = self._run_step(step)
+            packets = []
+            self._run_step(step, packets.extend)
         self.step = target
         packets.sort(
             key=lambda packet: (
@@ -556,34 +596,159 @@ class _ScheduleSimulation:
         self.runtime.last_step = target
         return packets
 
-    def _run_step(self, step: int) -> list[EffectPacket]:
-        for instance_id, instance in list(self.live.items()):
-            if instance.spec.end_step <= step:
-                del self.live[instance_id]
-        for spec in self.specs:
-            if (
-                spec.created_step == step
-                and spec.end_step > step
-                and spec.creation.instance_id not in self.live
-            ):
-                self.live[spec.creation.instance_id] = self.runtime._create_instance(
-                    spec
-                )
-        packets: list[EffectPacket] = []
-        for instance in sorted(
-            self.live.values(),
-            key=lambda item: (
-                item.order,
-                item.spec.created_step,
-                item.instance_id,
-            ),
-        ):
+    @staticmethod
+    def _is_live(instance: _RuntimeInstance) -> bool:
+        return not instance.built or instance.root >= 0
+
+    def _activate(self, spec: EffectInstanceSpec) -> _RuntimeInstance:
+        if self._activate_spec is not None:
+            return self._activate_spec(spec)
+        return self.runtime._create_instance(spec)
+
+    def _settle(
+        self,
+        instance: _RuntimeInstance,
+        step: int,
+        sink: Callable[[EffectPacket], None] | None,
+    ) -> bool:
+        self._prepare(instance, step)
+        self._build(instance)
+        self._animate(instance)
+        if sink is not None:
+            for packet in self._collect(instance):
+                sink(packet)
+        self._finish(instance)
+        return instance.spec.end_step > step + 1 and self._is_live(instance)
+
+    def _creation_order(
+        self,
+        specs: Sequence[EffectInstanceSpec],
+    ) -> list[EffectInstanceSpec]:
+        indexed = list(enumerate(specs))
+        indexed.sort(key=lambda item: (item[1].created_step, item[0]))
+        return [spec for _index, spec in indexed]
+
+    def _sort_live(self) -> None:
+        order = {
+            spec.creation.instance_id: rank
+            for rank, spec in enumerate(self._creation_order(self.specs))
+        }
+        self.live = dict(
+            sorted(
+                self.live.items(),
+                key=lambda item: (
+                    item[1].order,
+                    order.get(item[0], 0xFFFF),
+                ),
+            )
+        )
+
+    def _run_step(
+        self,
+        step: int,
+        sink: Callable[[EffectPacket], None] | None = None,
+        *,
+        activate: bool = True,
+    ) -> list[EffectPacket]:
+        collected: list[EffectPacket] = []
+        emit = sink if sink is not None else collected.append
+        if activate:
+            existing = set(self.live)
+            for spec in self._creation_order(self.specs):
+                instance_id = spec.creation.instance_id
+                if (
+                    spec.created_step <= step
+                    and spec.end_step > step
+                    and instance_id not in existing
+                ):
+                    self.live[instance_id] = self._activate(spec)
+                    existing.add(instance_id)
+        kept: dict[int, _RuntimeInstance] = {}
+        # 上游 prepare（含 build）覆盖全部 live 实例后，再逐实例 settle。
+        instances = list(self.live.values())
+        for instance in instances:
             self._prepare(instance, step)
             self._build(instance)
+        for instance in instances:
+            if instance.spec.end_step <= step:
+                continue
             self._animate(instance)
-            packets.extend(self._collect(instance))
+            if sink is not None:
+                for packet in self._collect(instance):
+                    emit(packet)
             self._finish(instance)
-        return packets
+            if instance.spec.end_step > step + 1 and self._is_live(instance):
+                kept[instance.instance_id] = instance
+        self.live = kept
+        self._sort_live()
+        return collected
+
+    def rebuild(self, target: int) -> None:
+        """重建到 ``target - 1``；目标步由后续 ``_run_step`` 统一提交。"""
+        last = target - 1
+        self.live = {}
+        self.step = last
+        if last < 0:
+            return
+        for spec in self._creation_order(self.specs):
+            if spec.created_step > last or spec.end_step <= last:
+                continue
+            instance = self._activate(spec)
+            alive = True
+            for step in range(spec.created_step, last + 1):
+                self._prepare(instance, step)
+                self._build(instance)
+                self._animate(instance)
+                self._finish(instance)
+                alive = instance.spec.end_step > step + 1 and self._is_live(instance)
+                if not alive:
+                    break
+            if alive:
+                self.live[instance.instance_id] = instance
+        self._sort_live()
+
+    def update_specs(
+        self,
+        specs: Sequence[EffectInstanceSpec],
+        current: int,
+        sink_at_step: Callable[[int], Callable[[EffectPacket], None] | None],
+    ) -> None:
+        """保留 live tree、迁移 move 游标，并只把新增实例补发到当前步。"""
+        previous_ids = {spec.creation.instance_id for spec in self.specs}
+        self.specs = tuple(specs)
+        by_id = {spec.creation.instance_id: spec for spec in self.specs}
+        for instance_id, instance in self.live.items():
+            following = by_id.get(instance_id)
+            if following is not None:
+                # move_cursor 是 consume 游标而不是行号；重排谱面行不重置它。
+                instance.spec = (
+                    self._update_spec(instance.spec, following)
+                    if self._update_spec is not None
+                    else following
+                )
+        self._sort_live()
+        additions = [
+            spec
+            for spec in self._creation_order(self.specs)
+            if spec.creation.instance_id not in previous_ids
+            and spec.created_step <= current
+            and spec.end_step > spec.created_step
+        ]
+        for spec in additions:
+            instance = self._activate(spec)
+            alive = True
+            for step in range(spec.created_step, current + 1):
+                sink = sink_at_step(step)
+                alive = self._settle(instance, step, sink)
+                if not alive:
+                    break
+            if alive:
+                self.live[instance.instance_id] = instance
+        self._sort_live()
+
+    @property
+    def live_count(self) -> int:
+        return len(self.live)
 
     def _prepare(self, instance: _RuntimeInstance, step: int) -> None:
         spec = instance.spec
@@ -645,7 +810,7 @@ class _ScheduleSimulation:
             instance.root = self._new_node(
                 instance,
                 instance.display.root,
-                delta=_STEP_DELTA,
+                delta=self.delta,
                 ordinal=0,
             )
             instance.built = True
@@ -723,7 +888,7 @@ class _ScheduleSimulation:
                     self._new_node(
                         instance,
                         child,
-                        delta=_STEP_DELTA,
+                        delta=self.delta,
                         ordinal=ordinal,
                     )
                 )
@@ -823,7 +988,7 @@ class _ScheduleSimulation:
                 node.state, matrix, vertices = advance_animation(
                     node.animation_program,
                     node.state,
-                    delta=_STEP_DELTA,
+                    delta=self.delta,
                     parent_matrix=source,
                     parent_color=parent_color,
                     camera=self.runtime.camera,
@@ -983,6 +1148,7 @@ class _ScheduleSimulation:
             layer=layer,
             priority=priority,
             order_key=order,
+            scene_mask=self.runtime.scene_mask,
             pass_index=_pass(
                 draw.material.feature_word96,
                 draw.material.feature_word100,
@@ -1034,6 +1200,7 @@ class _ScheduleSimulation:
             layer=layer,
             priority=priority,
             order_key=order,
+            scene_mask=self.runtime.scene_mask,
             pass_index=_particle_pass(draw.feature_word144, order),
             soft_edge_distance=draw.soft_edge_distance,
             rgb_scale=draw.rgb_scale,
@@ -1052,7 +1219,7 @@ class _ScheduleSimulation:
                 node = instance.nodes[slot]
                 if node.killed:
                     continue
-                node.age = f32(node.age + _STEP_DELTA)
+                node.age = f32(node.age + self.delta)
                 if node.program.life >= 0 and node.age >= node.program.life:
                     node.killed = True
                 stack.extend(node.children)
@@ -1113,6 +1280,7 @@ __all__ = [
     "EFFECT_PLAYER_LAYERS",
     "PLAYER_ORDER",
     "BillboardPacket",
+    "EffectBinding",
     "EffectCreation",
     "EffectDeviceState",
     "EffectInstanceSpec",
@@ -1121,6 +1289,7 @@ __all__ = [
     "EffectPacket",
     "EffectPlayback",
     "EffectRuntime",
+    "EffectSamplerState",
     "ParallelLight",
     "ParticlePacket",
     "PrimitivePacket",

@@ -651,6 +651,34 @@ def test_explicit_device_state_validates_upstream_legal_ranges():
         EffectDeviceState(True, alpha_reference=256)
 
 
+def test_packet_accepts_compiled_device_state_set_as_source_override():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_gl import (
+        EffectGlRenderer,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_device_state import (  # noqa: E501
+        ALPHA_REF,
+        DST_BLEND,
+        DeviceStateSet,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_render_state import (  # noqa: E501
+        primitive_effect_state,
+    )
+
+    state = primitive_effect_state(0x2DE003, 0x4020)
+    packet = _primitive(
+        (0.0, 0.0, 0.0, 0xFFFFFFFF, 0.0, 0.0) * 3,
+        state=state,
+    )
+    resolved, additive, alpha_reference = EffectGlRenderer._resolved_material_state(
+        packet
+    )
+    assert resolved is state
+    assert isinstance(resolved, DeviceStateSet)
+    assert additive is (state.values[DST_BLEND] == 2)
+    assert alpha_reference == state.values[ALPHA_REF]
+    assert len(EffectGlRenderer(None).prepare((packet,), _frame())) == 1
+
+
 def test_depth_particle_and_primitive_blend_rows_match_render_state_table():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_gl import (
         depth_particle_effect_state,

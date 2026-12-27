@@ -8,17 +8,54 @@
 from __future__ import annotations
 
 from typing import Any
-from dataclasses import fields, replace, dataclass
+from dataclasses import field, fields, replace, dataclass
 from collections.abc import Mapping, MutableSequence
 
 import numpy as np
 
 from .effects_runtime import (
     EffectPacket,
+    EffectBinding,
     ParticlePacket,
     PrimitivePacket,
+    EffectSamplerState,
     effect_player_rank,
 )
+
+_ADDRESS = (1, 2, 3, 4)
+_FILTER = (1, 2, 3, 0)
+
+
+def _value(record: Any, snake: str, camel: str) -> Any:
+    if isinstance(record, Mapping):
+        return record.get(snake, record.get(camel))
+    return getattr(record, snake, getattr(record, camel, None))
+
+
+def _sampler_state(sampler: Any) -> EffectSamplerState:
+    """复刻 ``publish.ts::samplerState`` 的 live texture 参数规范化。"""
+
+    def filter_index(value: Any) -> int:
+        if type(value) is not int:
+            raise TypeError("effect sampler filter must be an integer")
+        return 1 if value == 1 else 2 if value == 2 else 0
+
+    wrap_u = int(_value(sampler, "wrap_u", "wrapU"))
+    wrap_v = int(_value(sampler, "wrap_v", "wrapV"))
+    min_index = filter_index(_value(sampler, "min_filter", "minFilter"))
+    mag_index = filter_index(_value(sampler, "mag_filter", "magFilter"))
+    mip_index = filter_index(_value(sampler, "mip_filter", "mipFilter"))
+    if mag_index == 2:
+        raise ValueError("A magnification filter that repeats the previous one")
+    return EffectSamplerState(
+        address_u=_ADDRESS[wrap_u if 0 <= wrap_u <= 3 else 2],
+        address_v=_ADDRESS[wrap_v if 0 <= wrap_v <= 3 else 2],
+        min_filter=_FILTER[min_index],
+        mag_filter=_FILTER[mag_index],
+        mip_filter=_FILTER[1 if mip_index == 2 else mip_index],
+        max_mip_level=0,
+        max_anisotropy=int(_value(sampler, "aniso_number", "anisoNumber")),
+    )
 
 
 class ParticleRings:
@@ -91,6 +128,9 @@ class EffectPublisher:
     _particle_slots: MutableSequence[ParticlePacket]
     _primitives_used: int = 0
     _particles_used: int = 0
+    _binding_cache: dict[int, tuple[object, EffectBinding]] = field(
+        default_factory=dict
+    )
 
     @property
     def sink(self) -> EffectPublisherSink:
@@ -122,6 +162,7 @@ class EffectPublisher:
 
     def _publish_primitive(self, source: PrimitivePacket) -> None:
         slot = self._primitive_slot(source)
+        slot.bindings = tuple(self._binding_of(binding) for binding in source.bindings)
         self._packets.append(slot)
 
     def _publish_particle(self, source: ParticlePacket) -> None:
@@ -129,6 +170,7 @@ class EffectPublisher:
             raise ValueError("particle range must be nonnegative")
         slot = self._particle_slot(source)
         slot.tangents = self.particle_rings.get(source.ring_index)
+        slot.bindings = (self._binding_of(source.draw.binding),)
         births = source.births
         if births is None:
             slot.births = None
@@ -145,8 +187,25 @@ class EffectPublisher:
         slot.material_fog = (source.draw.feature_word144 & 0x4000) == 0
         self._packets.append(slot)
 
+    def _binding_of(self, binding: Any) -> EffectBinding:
+        if isinstance(binding, EffectBinding):
+            return binding
+        key = id(binding)
+        cached = self._binding_cache.get(key)
+        if cached is not None and cached[0] is binding:
+            return cached[1]
+        result = EffectBinding(
+            resource_index=int(_value(binding, "resource_index", "resourceIndex")),
+            sampler=_sampler_state(_value(binding, "sampler", "sampler")),
+        )
+        self._binding_cache[key] = (binding, result)
+        return result
+
     def particle(self, packet: ParticlePacket) -> None:
         self._publish_particle(packet)
+
+    def primitive(self, packet: PrimitivePacket) -> None:
+        self._publish_primitive(packet)
 
     def sort(self) -> None:
         self._packets.sort(

@@ -54,12 +54,29 @@ from .effects_runtime import (
     ParticlePacket,
     BillboardPacket,
     PrimitivePacket,
+    EffectSamplerState,
     EffectMaterialState,
 )
 from .gpu_device_state import (
+    CULL,
+    BLEND,
+    BLEND_OP,
     ALPHA_REF,
     DST_BLEND,
+    SRC_BLEND,
+    ALPHA_FUNC,
+    ALPHA_TEST,
+    COLOR_MASK,
+    DEPTH_BIAS,
+    DEPTH_FUNC,
+    DEPTH_TEST,
+    BLEND_COLOR,
+    DEPTH_WRITE,
+    BLEND_OP_ALPHA,
+    SEPARATE_ALPHA,
     DEVICE_UNIFORMS,
+    DST_BLEND_ALPHA,
+    SRC_BLEND_ALPHA,
     DeviceState,
     DeviceStateSet,
     mirror_device_state,
@@ -1469,6 +1486,26 @@ def _effect_sampler_state(sampler: Any) -> tuple[int, int, str, str, float]:
     publish 对 raw filter 0/1/2 的映射不能简化成“仅支持无 mip”。
     """
 
+    if isinstance(sampler, EffectSamplerState):
+        linear = sampler.min_filter in {2, 3}
+        gl_min = (
+            ("LINEAR_MIPMAP_LINEAR" if linear else "NEAREST_MIPMAP_LINEAR")
+            if sampler.mip_filter == 2
+            else ("LINEAR_MIPMAP_NEAREST" if linear else "NEAREST_MIPMAP_NEAREST")
+            if sampler.mip_filter == 1
+            else "LINEAR"
+            if linear
+            else "NEAREST"
+        )
+        gl_mag = "LINEAR" if sampler.mag_filter == 2 else "NEAREST"
+        return (
+            sampler.address_u,
+            sampler.address_v,
+            gl_min,
+            gl_mag,
+            float(sampler.max_anisotropy) if sampler.min_filter == 3 else 1.0,
+        )
+
     def address(value: int) -> int:
         if value in {0, 1, 2}:
             return value + 1
@@ -1509,6 +1546,16 @@ def _effect_sampler_state(sampler: Any) -> tuple[int, int, str, str, float]:
 
 def _effect_sampler_record(sampler: Any) -> dict[str, int]:
     """把 effect pack 的 raw sampler 先还原成 ``publish.ts::samplerState`` 记录。"""
+    if isinstance(sampler, EffectSamplerState):
+        return {
+            "addressU": sampler.address_u,
+            "addressV": sampler.address_v,
+            "minFilter": sampler.min_filter,
+            "magFilter": sampler.mag_filter,
+            "mipFilter": sampler.mip_filter,
+            "maxMipLevel": sampler.max_mip_level,
+            "maxAnisotropy": sampler.max_anisotropy,
+        }
 
     def filter_index(value: int) -> int:
         return 1 if value == 1 else 2 if value == 2 else 0
@@ -2177,6 +2224,13 @@ class EffectGlRenderer:
     def _resolved_material_state(
         packet: EffectPacket,
     ) -> tuple[DeviceStateSet | None, bool, int]:
+        if isinstance(packet.state, DeviceStateSet):
+            values = packet.state.values
+            return (
+                packet.state,
+                int(values[DST_BLEND]) == ADDITIVE_DESTINATION,
+                int(values[ALPHA_REF]),
+            )
         if isinstance(packet.state, EffectMaterialState):
             return (
                 None,
@@ -2184,7 +2238,9 @@ class EffectGlRenderer:
                 packet.state.alpha_reference,
             )
         if packet.state is not None:
-            raise TypeError("effect packet.state 必须是 EffectMaterialState")
+            raise TypeError(
+                "effect packet.state 必须是 EffectMaterialState 或 DeviceStateSet"
+            )
         if isinstance(packet, (PrimitivePacket, BillboardPacket)):
             context = (
                 packet.interpolated_material_context
@@ -2231,6 +2287,33 @@ class EffectGlRenderer:
             packet
         )
         return additive, alpha_reference
+
+    @staticmethod
+    def _material_state_from_device_state(
+        state: DeviceStateSet,
+    ) -> EffectMaterialState:
+        values = state.values
+        return EffectMaterialState(
+            additive=int(values[DST_BLEND]) == ADDITIVE_DESTINATION,
+            alpha_reference=int(values[ALPHA_REF]),
+            depth_test=bool(values[DEPTH_TEST]),
+            depth_write=bool(values[DEPTH_WRITE]),
+            alpha_test=bool(values[ALPHA_TEST]),
+            depth_func=int(values[DEPTH_FUNC]),
+            blend=bool(values[BLEND]),
+            source_rgb=int(values[SRC_BLEND]),
+            destination_rgb=int(values[DST_BLEND]),
+            separate_alpha=bool(values[SEPARATE_ALPHA]),
+            source_alpha=int(values[SRC_BLEND_ALPHA]),
+            destination_alpha=int(values[DST_BLEND_ALPHA]),
+            blend_equation_rgb=int(values[BLEND_OP]),
+            blend_equation_alpha=int(values[BLEND_OP_ALPHA]),
+            blend_color=int(values[BLEND_COLOR]),
+            cull=int(values[CULL]),
+            color_mask=int(values[COLOR_MASK]),
+            alpha_func=int(values[ALPHA_FUNC]),
+            depth_bias_bits=int(values[DEPTH_BIAS]),
+        )
 
     def _device_state_set(
         self,
@@ -2292,25 +2375,34 @@ class EffectGlRenderer:
         additive: bool,
         alpha_reference: int,
         program: Any,
-        explicit: EffectMaterialState | None = None,
+        explicit: EffectMaterialState | DeviceStateSet | None = None,
         *,
         class_state: DeviceStateSet | None = None,
         mirror: bool = False,
     ) -> None:
         ctx = self.ctx
-        state = explicit or EffectMaterialState(
-            additive=additive,
-            alpha_reference=alpha_reference,
-        )
+        if isinstance(explicit, DeviceStateSet):
+            compiled_explicit = explicit
+            state = self._material_state_from_device_state(explicit)
+        elif isinstance(explicit, EffectMaterialState):
+            compiled_explicit = None
+            state = explicit
+        else:
+            compiled_explicit = None
+            state = EffectMaterialState(
+                additive=additive,
+                alpha_reference=alpha_reference,
+            )
         device_state = getattr(self, "_device_state", None)
         gpu_gl = getattr(self, "_gpu_gl", None)
         if device_state is not None and gpu_gl is not None:
             compiled = (
-                class_state
+                compiled_explicit
+                if compiled_explicit is not None
+                else class_state
                 if explicit is None and class_state is not None
                 else self._device_state_set(
-                    state,
-                    f"Effect material alpha {alpha_reference}",
+                    state, f"Effect material alpha {alpha_reference}"
                 )
             )
             locations = resolve_uniforms(
@@ -2764,11 +2856,8 @@ class EffectGlRenderer:
             if particle_uniform is None:
                 raise UnsupportedEffectProgram("particle shader 缺少 uParticles")
             particle_uniform.write(np.asarray(packet.parameters, dtype="f4").tobytes())
-            self._bind_textures(
-                program,
-                packet.resource_id,
-                (packet.draw.binding,),
-            )
+            bindings = packet.bindings or (packet.draw.binding,)
+            self._bind_textures(program, packet.resource_id, bindings)
             self._bind_scene_and_shadow(key, frame, context)
             self._apply_state(
                 additive,
@@ -2834,7 +2923,10 @@ class EffectGlRenderer:
             self._validate_frame(packet_frame)
             self._material_state(packet)
             if isinstance(packet, ParticlePacket):
-                self._validate_bindings(packet, (packet.draw.binding,))
+                self._validate_bindings(
+                    packet,
+                    packet.bindings or (packet.draw.binding,),
+                )
             else:
                 self._validate_bindings(packet, packet.bindings)
             if isinstance(packet, (PrimitivePacket, BillboardPacket)):

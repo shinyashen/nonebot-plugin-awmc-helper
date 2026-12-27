@@ -7,13 +7,19 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from typing import Any
+from dataclasses import replace, dataclass
+from collections.abc import Mapping, Callable, Sequence
 
 from .effects_math import f32
 from .effects_runtime import (
     EffectMove,
+    EffectPacket,
+    EffectRuntime,
     EffectCreation,
     EffectInstanceSpec,
+    _ScheduleSimulation,
+    effect_player_layer,
 )
 
 STEP_HZ = 120
@@ -73,6 +79,238 @@ class EffectRequest:
 class EffectSchedule:
     specs: tuple[EffectInstanceSpec, ...]
     possible_resources: tuple[int, ...]
+
+
+@dataclass(slots=True)
+class EffectSchedulerOptions:
+    """实时 effect scheduler 的资源、实例与相机输入。"""
+
+    resources: Mapping[int, Any] | Sequence[Any]
+    specs: Sequence[EffectInstanceSpec]
+    camera: Any | None = None
+    maximum_particles: int = 10_000
+    layer_parameters: Mapping[int, int | None] | None = None
+    delta: float = 0.5
+    scene_mask: int = 1
+    judge_position_offset: float = 0.0
+    critical_display_row: int = 0
+
+
+class EffectScheduler:
+    """实时 effect 生命周期调度器；模拟继续由 :class:`EffectRuntime` 执行。"""
+
+    def __init__(self, options: EffectSchedulerOptions) -> None:
+        if (
+            type(options.delta) is bool
+            or not isinstance(options.delta, (int, float))
+            or not math.isfinite(options.delta)
+        ):
+            raise ValueError("EffectScheduler delta 必须是有限数")
+        if not math.isfinite(options.judge_position_offset):
+            raise ValueError("Effect judge position must be finite")
+        if (
+            type(options.critical_display_row) is not int
+            or not 0 <= options.critical_display_row <= 3
+        ):
+            raise ValueError("Invalid critical display option")
+        if type(options.scene_mask) is not int or options.scene_mask < 0:
+            raise ValueError("effect sceneMask 必须是非负整数")
+        resources = (
+            {
+                index: resource
+                for index, resource in enumerate(options.resources)
+                if resource is not None
+            }
+            if not isinstance(options.resources, Mapping)
+            else dict(options.resources)
+        )
+        layer_parameters: dict[int, int | None]
+        if isinstance(options.layer_parameters, Mapping):
+            layer_parameters = {
+                int(resource_id): value
+                for resource_id, value in options.layer_parameters.items()
+            }
+        elif options.layer_parameters is not None:
+            layer_parameters = dict(enumerate(options.layer_parameters))
+        else:
+            layer_parameters = {}
+        self._resources = resources
+        self.specs = tuple(options.specs)
+        self._validate_players(self.specs)
+        self._judge_position_offset = float(options.judge_position_offset)
+        self._critical_display_row = options.critical_display_row
+        self.runtime = EffectRuntime(
+            resources,
+            maximum_particles=options.maximum_particles,
+            camera=options.camera,
+            layer_parameters=layer_parameters,
+            scene_mask=options.scene_mask,
+        )
+        self._simulation = _ScheduleSimulation(
+            self.runtime,
+            self.specs,
+            delta=float(options.delta),
+            activate=self._activate,
+            update_spec=self._updated_spec,
+        )
+        self._has_camera = options.camera is not None
+        self._current = -1
+        self._span = self._compute_span(self.specs)
+
+    @staticmethod
+    def _compute_span(specs: Sequence[EffectInstanceSpec]) -> int:
+        span = 1
+        for spec in specs:
+            if spec.reveal == spec.created_step:
+                span = max(span, spec.end_step - spec.created_step)
+        return span
+
+    @staticmethod
+    def _validate_players(specs: Sequence[EffectInstanceSpec]) -> None:
+        for spec in specs:
+            try:
+                effect_player_layer(spec.resource_id)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Effect resource {spec.resource_id} has no place in the "
+                    "update order"
+                ) from exc
+
+    def _active(self, step: int) -> tuple[EffectInstanceSpec, ...]:
+        return tuple(
+            spec for spec in self.specs if spec.created_step <= step < spec.end_step
+        )
+
+    def _activate(self, spec: EffectInstanceSpec):
+        creation = spec.creation
+        display_state = creation.display_state
+        if spec.group == 2 and display_state == 0 and self._critical_display_row >= 2:
+            display_state = 12
+        position = creation.position
+        if spec.group == 2:
+            position = (
+                position[0],
+                position[1],
+                f32(position[2] + self._judge_position_offset),
+            )
+        if display_state != creation.display_state or position != creation.position:
+            spec = replace(
+                spec,
+                creation=replace(
+                    creation,
+                    display_state=display_state,
+                    position=position,
+                ),
+            )
+        return self.runtime._create_instance(spec)
+
+    @staticmethod
+    def _updated_spec(
+        retained: EffectInstanceSpec,
+        following: EffectInstanceSpec,
+    ) -> EffectInstanceSpec:
+        # 上游保留 live tree 的 creation/resource；只替换每步读取的 end/reveal/move。
+        return replace(
+            retained,
+            end_step=following.end_step,
+            reveal_step=following.reveal_step,
+            moves=following.moves,
+            end_reason=following.end_reason,
+        )
+
+    @property
+    def step(self) -> int:
+        return self._current
+
+    @property
+    def live_count(self) -> int:
+        return len(self._active(self._current))
+
+    @staticmethod
+    def _emit_packet(sink: Any, packet: EffectPacket) -> None:
+        if sink is None:
+            return
+        if hasattr(packet, "vertices") or hasattr(packet, "instances"):
+            sink.primitive(packet)
+        else:
+            sink.particle(packet)
+
+    @classmethod
+    def _emit(cls, sink: Any, packets: Sequence[EffectPacket]) -> None:
+        if sink is None:
+            return
+        for packet in packets:
+            cls._emit_packet(sink, packet)
+
+    def update(
+        self,
+        specs: Sequence[EffectInstanceSpec],
+        camera: Any | None,
+        sink_at_step: Callable[[int], Any | None],
+    ) -> bool:
+        """合并新增/变化实例；活动实例被移除或回退 eviction 时拒绝且不改状态。"""
+        next_specs = tuple(specs)
+        next_by_id = {spec.creation.instance_id: spec for spec in next_specs}
+        if any(instance_id not in next_by_id for instance_id in self._simulation.live):
+            return False
+        for previous in self.specs:
+            instance_id = previous.creation.instance_id
+            following = next_by_id.get(instance_id)
+            if following is None:
+                continue
+            if (
+                following.end_step < previous.end_step
+                and following.end_step <= self._current
+                and previous.end_step > self._current - 1
+            ):
+                return False
+        self._validate_players(next_specs)
+        if camera is not None:
+            self.runtime.camera = camera
+            self._has_camera = True
+
+        def packet_sink(step: int):
+            target = sink_at_step(step)
+            if target is None:
+                return None
+            return lambda packet: self._emit_packet(target, packet)
+
+        self._simulation.update_specs(
+            next_specs,
+            self._current,
+            packet_sink,
+        )
+        self.specs = next_specs
+        self._span = self._compute_span(self.specs)
+        return True
+
+    def advance_to(
+        self,
+        step: int,
+        camera: Any | None,
+        sink: Any,
+    ) -> None:
+        """前进或重建到目标 step，并只把该 step 的 draws 写到 sink。"""
+        if camera is not None:
+            self.runtime.camera = camera
+            self._has_camera = True
+        elif not self._has_camera:
+            raise ValueError("No camera to advance the effects with")
+        self._validate_players(self.specs)
+        if step <= self._current or step - self._current > self._span:
+            self._simulation.rebuild(step)
+        for current in range(self._simulation.step + 1, step + 1):
+            stub = sink if current == step else None
+            self._simulation._run_step(
+                current,
+                (
+                    (lambda packet, target=stub: self._emit_packet(target, packet))
+                    if stub is not None
+                    else None
+                ),
+            )
+        self._current = step
+        self._simulation.step = step
 
 
 def effect_sweep(
@@ -222,6 +460,48 @@ __all__ = [
     "TAIL_SECONDS",
     "EffectRequest",
     "EffectSchedule",
+    "EffectScheduler",
+    "EffectSchedulerOptions",
     "chart_steps",
+    "create_effect_scheduler",
     "effect_sweep",
 ]
+
+
+def create_effect_scheduler(
+    options: EffectSchedulerOptions | Mapping[str, Any],
+) -> EffectScheduler:
+    """创建实时 scheduler；对外行为与 ``effects/schedule.ts`` 对齐。"""
+    if isinstance(options, Mapping):
+        normalized = EffectSchedulerOptions(
+            resources=options["resources"],
+            specs=options.get("specs", options.get("instances", ())),
+            camera=options.get("camera"),
+            maximum_particles=int(
+                options.get(
+                    "maximum_particles",
+                    options.get("maximumParticles", 10_000),
+                )
+            ),
+            layer_parameters=options.get(
+                "layer_parameters",
+                options.get("layerParameters"),
+            ),
+            delta=float(options.get("delta", 0.5)),
+            scene_mask=int(options.get("scene_mask", options.get("sceneMask", 1))),
+            judge_position_offset=float(
+                options.get(
+                    "judge_position_offset",
+                    options.get("judgePositionOffset", 0.0),
+                )
+            ),
+            critical_display_row=int(
+                options.get(
+                    "critical_display_row",
+                    options.get("criticalDisplayRow", 0),
+                )
+            ),
+        )
+    else:
+        normalized = options
+    return EffectScheduler(normalized)
