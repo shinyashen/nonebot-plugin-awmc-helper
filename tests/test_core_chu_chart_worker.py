@@ -335,3 +335,43 @@ def test_chart_handler_runs_lifecycles_at_requested_speed_row():
     ).message
     assert second.ok, second.error
     assert second.timeline
+
+    fresh = create_chart_handler()(
+        {
+            "id": 3,
+            "bytes": _TAP_CHART.encode(),
+            "config": _config_bytes(),
+            "difficulty": 3,
+            "mirror": False,
+            "musicId": 2999,
+            "speedRow": 12,
+            "includeScore": True,
+        }
+    ).message
+    assert fresh.ok, fresh.error
+    assert second.timeline == fresh.timeline
+    assert second.lifetimes == fresh.lifetimes
+    assert second.effects.instances == fresh.effects.instances
+
+
+def test_chart_handler_normalizes_parse_error_reply():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_worker import (  # noqa: E501
+        handle_chart_request,
+    )
+
+    malformed = _TAP_CHART.replace("BPM\t0\t0\t120", "BPM\t0\t0\tbad")
+    message = handle_chart_request(
+        {
+            "id": 9,
+            "bytes": malformed.encode(),
+            "config": _config_bytes(),
+            "difficulty": 3,
+            "mirror": False,
+            "musicId": 2999,
+        }
+    ).message
+    assert message.id == 9
+    assert not message.ok
+    assert message.error.name == "ChartParseError"
+    assert message.error.message
+    assert message.error.line is None

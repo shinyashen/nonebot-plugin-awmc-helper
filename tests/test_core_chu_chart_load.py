@@ -226,6 +226,27 @@ async def test_load_chart_timeout_terminates_worker():
     assert worker.terminated
 
 
+async def test_load_chart_uses_explicit_deadline_beyond_default(monkeypatch):
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_load import (  # noqa: E501
+        load_chart,
+    )
+
+    delays: list[float] = []
+    loop = asyncio.get_running_loop()
+    original = loop.call_later
+
+    def call_later(delay, *args, **kwargs):
+        delays.append(float(delay))
+        return original(delay, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "call_later", call_later)
+    await load_chart(
+        b"\x01",
+        _options(FakeWorker(), timeout_ms=60_000),
+    )
+    assert 60.0 in delays
+
+
 async def test_load_chart_builds_request_fields_and_copies_buffers():
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_load import (  # noqa: E501
         load_chart,
@@ -584,7 +605,8 @@ async def test_session_serves_concurrent_computations_in_order():
     )
 
     worker = ControlledWorker()
-    session = open_chart_session(b"\x01\x02\x03\x04", _session_factory(worker))
+    chart = bytearray(b"\x01\x02\x03\x04")
+    session = open_chart_session(chart, _session_factory(worker))
     first = session.compute(1)
     second = session.compute(2)
     assert [request.speedRow for request in worker.posted] == [1]
@@ -593,6 +615,7 @@ async def test_session_serves_concurrent_computations_in_order():
     worker.reply(1)
     loaded = await asyncio.gather(first, second)
     assert len(loaded) == 2
+    assert bytes(chart) == b"\x01\x02\x03\x04"
     session.dispose()
 
 
