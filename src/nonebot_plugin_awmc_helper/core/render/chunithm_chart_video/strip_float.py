@@ -41,7 +41,7 @@ def exact(value: float) -> ExactValue:
 def round(value: ExactValue, bits: int) -> ExactValue:
     """按 round-half-to-even 舍入到 ``bits`` 个有效位。"""
     if type(bits) is not int or bits <= 0:
-        raise ValueError("precesion bits must be a positive integer")
+        raise ValueError("precision bits must be a positive integer")
     if value.m == 0:
         return value
     negative = value.m < 0

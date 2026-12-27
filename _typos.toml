@@ -19,3 +19,4 @@ Ahd = "Ahd" # C2S 表键 idAhd
 ahd = "ahd" # C2S 指令小写匹配
 ASO = "ASO" # 落雪 C2S 的 AIR-SLIDE 指令助记符
 aso = "aso" # C2S 指令小写匹配
+ba = "ba" # MLAA GLSL 向量 z/w 分量的合法 swizzle
