@@ -248,3 +248,42 @@ def test_barline_ticks_follow_beat_changes_and_duplicate_last_wins():
         score.timeline,
         chart_last_tick(score),
     ) == (0, 384, 576, 768, 960, 1152, 1344, 1536, 1728, 1920)
+
+
+def test_bind_score_unknown_types_are_counted_and_note_widths_match_parser():
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.play_chart import (  # noqa: E501
+        NOTE_WIDTHS,
+        play_note_objects,
+        unsupported_note_type_counts,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.c2s.score.common import (  # noqa: E501
+        real_width,
+    )
+
+    assert unsupported_note_type_counts(
+        (
+            SimpleNamespace(type_code=0),
+            SimpleNamespace(type_code=77),
+            SimpleNamespace(type_code=77),
+        )
+    ) == ({"type": 77, "count": 2},)
+    assert (
+        play_note_objects(
+            SimpleNamespace(
+                records=(
+                    SimpleNamespace(
+                        type_code=77,
+                        secondary_type=-1,
+                        class_name="SLA",
+                    ),
+                )
+            ),
+            (0,),
+        )
+        == ()
+    )
+    for index in range(-1, len(NOTE_WIDTHS) + 1):
+        expected = 0 if index < 0 or index >= len(NOTE_WIDTHS) else NOTE_WIDTHS[index]
+        assert real_width(index) == expected

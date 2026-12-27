@@ -258,3 +258,80 @@ def test_unbound_session_request_reports_protocol_error():
     ).message
     assert message.id == 3
     assert not message.ok
+
+
+def test_chart_worker_carries_bind_unsupported_counts_to_timeline_meta(
+    monkeypatch,
+):
+    from dataclasses import replace
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        chart_worker,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_timeline import (  # noqa: E501
+        Timeline,
+    )
+
+    original = chart_worker.adapt_play_score
+
+    def adapt(*args, **kwargs):
+        return replace(
+            original(*args, **kwargs),
+            unsupported=({"type": 77, "count": 1},),
+        )
+
+    monkeypatch.setattr(chart_worker, "adapt_play_score", adapt)
+    answer = chart_worker.handle_chart_request(
+        {
+            "id": 1,
+            "bytes": _TAP_CHART.encode(),
+            "config": _config_bytes(),
+            "difficulty": 3,
+            "mirror": False,
+            "musicId": 2999,
+            "includeScore": False,
+        }
+    )
+    assert answer.message.ok, answer.message.error
+    timeline = Timeline.from_bytes(answer.message.timeline)
+    assert timeline.meta.unsupported == ({"type": 77, "count": 1},)
+
+
+def test_chart_handler_runs_lifecycles_at_requested_speed_row():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_worker import (  # noqa: E501
+        create_chart_handler,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_timeline import (  # noqa: E501
+        Timeline,
+    )
+
+    handle = create_chart_handler()
+    first = handle(
+        {
+            "id": 1,
+            "bytes": _TAP_CHART.encode(),
+            "config": _config_bytes(),
+            "difficulty": 3,
+            "mirror": False,
+            "musicId": 2999,
+            "speedRow": 6,
+            "includeScore": True,
+        }
+    ).message
+    assert first.ok, first.error
+    timeline = Timeline.from_bytes(first.timeline)
+    assert timeline.meta.default_speed_row == 6
+    assert first.motion.speedRow == 6
+
+    second = handle(
+        {
+            "id": 2,
+            "difficulty": 3,
+            "mirror": False,
+            "musicId": 2999,
+            "speedRow": 12,
+            "includeScore": True,
+        }
+    ).message
+    assert second.ok, second.error
+    assert second.timeline

@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def _bytes(lines: tuple[str, ...], *, crlf: bool = False) -> bytes:
     return ("\r\n" if crlf else "\n").join(lines).encode() + (
@@ -530,3 +532,127 @@ def test_c2s_postprocess_fits_note_heads_and_chain_joints():
     assert any(
         item.startswith("note-position-fixed:-20>0:4>1") for item in parsed.diagnostics
     )
+
+
+def test_lxchu_format_line_contract():
+    """迁移 ``lxchu.test.ts`` 的 format 行识别与兼容版本块。"""
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu import (
+        LxchuFormatError,
+        is_lxchu,
+        parse_lxchu,
+    )
+
+    assert is_lxchu(b"&format=lxchu/1\n&chart_3=\n")
+    assert not is_lxchu(b"BPM\t0\t0\t120.000\n")
+    for text in (
+        "&id=1\n&chart_3=\n",
+        "&format=lxchu/2\n&chart_3=\n",
+    ):
+        with pytest.raises(LxchuFormatError, match=r"line 1|首行"):
+            parse_lxchu(text, ChuDifficulty.MASTER)
+    minor = parse_lxchu(
+        "&format=lxchu/1.4\n&chart_3=\nbpm 0 120\n",
+        ChuDifficulty.MASTER,
+    )
+    assert minor.header.format_version == "1.4"
+    assert minor.lines
+
+
+def test_lxchu_extensions_crlf_and_body_error_lines_match_upstream():
+    """迁移 ``lxchu.test.ts`` 的未知键/扩展行、CRLF 与正文错误行号块。"""
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu import (
+        LxchuFormatError,
+    )
+
+    def text(body: tuple[str, ...], keys: tuple[str, ...] = ()) -> str:
+        return "\n".join(
+            (
+                "&format=lxchu/1",
+                "&id=1",
+                *keys,
+                "",
+                "&chart_3=",
+                *body,
+                "",
+            )
+        )
+
+    plain_text = text(("bpm 0 120", "tap 384 0-3", "  air up"))
+    plain = parse_lxchu_score(parse_lxchu(plain_text, ChuDifficulty.MASTER))
+    extended_text = text(
+        (
+            "# opening",
+            "bpm 0 120",
+            "",
+            "x-marker 0 intro",
+            "  x-detail 1",
+            "  air down",
+            "tap 384 0-3",
+            "  x-glow",
+            "  air up",
+        ),
+        ("&x-editor=1", "&lv_3=13", "&unknown=value"),
+    )
+    for mirror in (False, True):
+        plain_mirrored = parse_lxchu_score(
+            parse_lxchu(plain_text, ChuDifficulty.MASTER),
+            mirror=mirror,
+        )
+        extended = parse_lxchu_score(
+            parse_lxchu(extended_text, ChuDifficulty.MASTER),
+            mirror=mirror,
+        )
+        assert extended.timeline == plain_mirrored.timeline
+        assert extended.notes == plain_mirrored.notes
+    assert plain.notes
+
+    crlf = parse_lxchu_score(
+        parse_lxchu(
+            text(("bpm 0 120", "hold 384..768 0-3", "  airhold -> 1152")).replace(
+                "\n",
+                "\r\n",
+            ),
+            ChuDifficulty.MASTER,
+        )
+    )
+    lf = parse_lxchu_score(
+        parse_lxchu(
+            text(("bpm 0 120", "hold 384..768 0-3", "  airhold -> 1152")),
+            ChuDifficulty.MASTER,
+        )
+    )
+    assert crlf.timeline == lf.timeline
+    assert crlf.notes == lf.notes
+
+    cases = (
+        (("drag 384 0-3",), 6),
+        (("  air up",), 6),
+        (("tap 384 0-3", "  air up", "  airhold -> 480"), 8),
+        (
+            ("tap 384 0-3", "  airhold -> 480", "  airhold pink -> 576"),
+            8,
+        ),
+        (("tap 384 0-3", "  spin"), 7),
+        (("crush 384 0-3 h1 ~> 480 0-3 h1",), 6),
+        (("tap 384 0-3", "bpm 480 150"), 7),
+        (("tap 384 0-16",), 6),
+        (("hold 480..384 0-3",), 6),
+        (("slide 384 0-3",), 6),
+        (("tap 384 0-3 extra",), 6),
+    )
+    for body, line in cases:
+        with pytest.raises(LxchuFormatError, match=f"line {line}"):
+            parse_lxchu_score(
+                parse_lxchu(
+                    text(("bpm 0 120", *body)),
+                    ChuDifficulty.MASTER,
+                )
+            )
+    with pytest.raises(LxchuFormatError, match=r"line 3|combo_bpm"):
+        parse_lxchu(text(("bpm 0 120",), ("&combo_bpm_3=0",)), ChuDifficulty.MASTER)

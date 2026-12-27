@@ -576,3 +576,95 @@ async def test_session_dispose_rejects_pending_and_refuses_future_compute():
     assert worker.terminated
     with pytest.raises(Exception, match="disposed"):
         await session.compute(1)
+
+
+async def test_session_serves_concurrent_computations_in_order():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_load import (  # noqa: E501
+        open_chart_session,
+    )
+
+    worker = ControlledWorker()
+    session = open_chart_session(b"\x01\x02\x03\x04", _session_factory(worker))
+    first = session.compute(1)
+    second = session.compute(2)
+    assert [request.speedRow for request in worker.posted] == [1]
+    worker.reply(0)
+    assert [request.speedRow for request in worker.posted] == [1, 2]
+    worker.reply(1)
+    loaded = await asyncio.gather(first, second)
+    assert len(loaded) == 2
+    session.dispose()
+
+
+async def test_session_active_row_failure_keeps_queued_computation():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_load import (  # noqa: E501
+        WorkerLoadError,
+        open_chart_session,
+    )
+
+    worker = ControlledWorker()
+    session = open_chart_session(b"\x01\x02\x03\x04", _session_factory(worker))
+    failed = session.compute(1)
+    queued = session.compute(2)
+    worker.onmessage(
+        {
+            "data": {
+                "id": worker.posted[0].id,
+                "ok": False,
+                "error": {
+                    "name": "RangeError",
+                    "message": "invalid row",
+                    "line": None,
+                },
+            }
+        }
+    )
+    with pytest.raises(WorkerLoadError) as error:
+        await failed
+    assert error.value.name == "RangeError"
+    assert [request.speedRow for request in worker.posted] == [1, 2]
+    worker.reply(1)
+    await queued
+    session.dispose()
+
+
+async def test_session_dispose_rejects_active_and_queued_computations():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_load import (  # noqa: E501
+        AbortError,
+        open_chart_session,
+    )
+
+    worker = ControlledWorker()
+    session = open_chart_session(b"\x01", _session_factory(worker))
+    active = session.compute(1)
+    queued = session.compute(2)
+    assert [request.speedRow for request in worker.posted] == [1]
+    session.dispose()
+    with pytest.raises(AbortError):
+        await active
+    with pytest.raises(AbortError):
+        await queued
+    assert worker.terminated
+
+
+async def test_session_active_deadline_terminates_worker():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_load import (  # noqa: E501
+        WorkerLoadError,
+        open_chart_session,
+    )
+
+    worker = ControlledWorker()
+    options = _session_factory(worker)
+    options = type(options)(
+        difficulty=3,
+        mirror=False,
+        music_id=2999,
+        config=b"\x00" * 0xB0C,
+        timeout_ms=50,
+        create_worker=lambda: worker,
+    )
+    session = open_chart_session(b"\x01", options)
+    pending = session.compute(0)
+    with pytest.raises(WorkerLoadError, match=r"0\.05s"):
+        await pending
+    assert worker.terminated

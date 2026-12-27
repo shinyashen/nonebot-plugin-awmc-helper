@@ -486,7 +486,14 @@ def _build_loaded(
         default_speed_row=speed_row,
         measure_times_ms=_measure_times(lifecycle),
     )
-    timeline = timeline_from_baked(bake_events(records, all_events, context))
+    timeline = timeline_from_baked(
+        bake_events(
+            records,
+            all_events,
+            context,
+            unsupported=play_score.unsupported,
+        )
+    )
     if not include_score:
         return timeline
     live_events = _lifecycle_events(lifecycle)

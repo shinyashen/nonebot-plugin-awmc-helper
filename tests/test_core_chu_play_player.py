@@ -234,6 +234,120 @@ def test_skipped_play_matches_automatic_lifecycle_for_every_note_family():
     assert sorted(actual) == sorted(expected)
 
 
+@pytest.mark.parametrize("fraction", [0, 0.375])
+def test_missed_notes_sample_within_uv_range_at_sub_step(fraction):
+    """迁移 ``player.test.ts`` 的 missed-note 子步 UV 采样块。
+
+    来源：maimai-prober-frontend commit
+    ``c51d089593d211e877a6deaa283f2fc13ae2f739``，
+    ``packages/chunithm-chart-engine/src/chart/play/player.test.ts``。
+    """
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuLifecycle,
+        LxchuRenderSettings,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_space import (
+        NoteSpaceState,
+    )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.play_player import (  # noqa: E501
+        PlayerOutput,
+        create_player,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.motion_parts import (  # noqa: E501
+        GROUND_MAIN_PART,
+        motion_parts,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.notes_tables import (  # noqa: E501
+        speed_for_row_index,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.live_playback import (  # noqa: E501
+        create_live_playback,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.note_score_adapter import (  # noqa: E501
+        adapt_note_chart,
+    )
+
+    chart = _load()
+    lifecycle = LxchuLifecycle(
+        chart["raw_score"],
+        LxchuRenderSettings(
+            difficulty=3,
+            speed=0.8,
+            speed_row=0,
+            judge_config=_config(),
+            judge_timing_row=20,
+        ),
+    )
+    adapted = adapt_note_chart(
+        chart["raw_score"],
+        lifecycle=lifecycle,
+    )
+    assert adapted.live_playback is not None
+    runs = adapted.live_playback.runs
+    player = create_player(
+        score=chart["score"],
+        objects=chart["objects"],
+        context=chart["context"],
+        output=PlayerOutput(
+            model=lambda *_args: None,
+            band=lambda *_args: None,
+            judge=lambda *_args: None,
+            sound=lambda *_args: None,
+            end_step=lambda *_args: None,
+        ),
+        options=None,
+    )
+    slack = 60
+    state = NoteSpaceState(
+        0.0,
+        float(speed_for_row_index(0)),
+        0.0,
+        1.5,
+    )
+    model_states = type(
+        "_ShownStates",
+        (),
+        {
+            "shown_at": lambda self, _record, _part, _step: True,
+            "has": lambda self, _record, _part=None: True,
+            "mode_at": lambda self, _record, _step: 3,
+        },
+    )()
+    playback = create_live_playback(
+        adapted.score,
+        runs,
+        state,
+        model_states,
+        slack,
+    )
+    parts = motion_parts(adapted.score, runs, 0)
+    late_samples = 0
+    for step in range(chart["steps"] + slack):
+        player.advance(step)
+        count = playback.update(step, 0, 1.0)
+        active = set(playback.records[:count])
+        for part in parts:
+            record = part.run.object.record
+            visible_part = GROUND_MAIN_PART if part.pool is None else part.part
+            if (
+                record not in active
+                or step >= part.release + slack
+                or not model_states.shown_at(record, visible_part, step)
+            ):
+                continue
+            frame = playback.at(
+                record,
+                part.part,
+                part.model,
+                step + fraction,
+            )
+            assert frame >= 0
+            assert frame <= part.clock.upper
+            if step >= part.release:
+                late_samples += 1
+    assert late_samples > 0
+
+
 def test_tap_grades_by_touch_time():
     hit = _play(_touch(4000, _lanes(0, 3))).at("TapNote")
     assert hit.grade == 4

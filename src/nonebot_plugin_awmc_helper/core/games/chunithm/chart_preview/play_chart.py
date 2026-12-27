@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import struct
+from typing import Any
 from itertools import pairwise
 from dataclasses import dataclass
 from collections.abc import Sequence
@@ -217,6 +218,7 @@ class PlayScore:
     steps: int
     mirror: bool
     context: PlayContext
+    unsupported: tuple[dict[str, int], ...] = ()
 
     def ticks(self, record: int) -> tuple[PlayTick, ...]:
         return self.records[record].primary_ticks
@@ -803,6 +805,20 @@ def _class_from_c2s(type_code: int, secondary_type: int) -> tuple[str, str | Non
     return primary, secondary
 
 
+def unsupported_note_type_counts(
+    records: Sequence[Any],
+) -> tuple[dict[str, int], ...]:
+    """对应 ``bindScore`` 对不可绘制 note type 的保序计数。"""
+    counts: dict[int, int] = {}
+    for record in records:
+        type_code = int(record.type_code)
+        if type_code not in {0, 1, 2, 4, 6, 9, 11, 12}:
+            counts[type_code] = counts.get(type_code, 0) + 1
+    return tuple(
+        {"type": type_code, "count": count} for type_code, count in counts.items()
+    )
+
+
 def _lxchu_joint(
     score: LxchuScore,
     tick: int,
@@ -1201,6 +1217,7 @@ def adapt_play_score(
         steps=_chart_steps(records),
         mirror=mirror,
         context=context,
+        unsupported=unsupported_note_type_counts(records),
     )
 
 
@@ -1214,7 +1231,7 @@ def play_note_objects(
         spawn = int(spawns[index])
         if spawn < 0:
             continue
-        if record.type_code == 12:
+        if record.type_code not in {0, 1, 2, 4, 6, 9, 10, 11}:
             continue
         secondary = {
             3: "AirNote",
@@ -1259,4 +1276,5 @@ __all__ = [
     "lane_mask",
     "play_note_objects",
     "step_frames",
+    "unsupported_note_type_counts",
 ]

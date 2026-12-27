@@ -276,6 +276,34 @@ def test_timeline_round_trips_every_segment_and_type_exactly():
             assert list(timeline.column(segment, name)) == expected
 
 
+def test_timeline_cuestop_rows_keep_cue_order_and_range():
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.chart_timeline import (  # noqa: E501
+        Timeline,
+        TimelineMeta,
+        TimelineWriter,
+    )
+
+    writer = TimelineWriter()
+    writer.push("cue", {"time": 1, "cue": 60, "channel": 6, "gain": 1})
+    writer.push("cue", {"time": 1, "cue": 54, "channel": 255, "gain": 1})
+    writer.push("cuestop", {"time": 1.05, "row": 1, "reason": 42})
+    writer.push("cuestop", {"time": 2, "row": 0, "reason": 54})
+    timeline = Timeline.from_bytes(
+        writer.finish(
+            TimelineMeta(
+                duration_seconds=3,
+                note_count=0,
+                unsupported=(),
+                default_speed_row=0,
+                appear_is_placeholder=True,
+            )
+        )
+    )
+    assert timeline.column("cuestop", "row") == (1, 0)
+    assert timeline.column("cuestop", "reason") == (42, 54)
+    assert timeline.range("cuestop", "time", 1, 1.5) == (0, 1)
+
+
 def _f32(value):
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
