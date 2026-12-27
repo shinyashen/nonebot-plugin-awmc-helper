@@ -303,6 +303,17 @@ class EffectCreation:
 
 
 @dataclass(frozen=True, slots=True)
+class EffectConsumption:
+    """一次节点出生前保存的 effect/particle 随机流状态。"""
+
+    entry: int
+    step: int
+    low: int
+    high: int
+    crt: int
+
+
+@dataclass(frozen=True, slots=True)
 class EffectInstanceSpec:
     """一个已通过 group admission 的 effect row。"""
 
@@ -314,6 +325,7 @@ class EffectInstanceSpec:
     moves: tuple[EffectMove, ...] = ()
     end_reason: int = 0
     group: int = 0
+    consumption: tuple[EffectConsumption, ...] = ()
 
     @property
     def reveal(self) -> int:
@@ -465,6 +477,7 @@ class _RuntimeInstance:
     built: bool = False
     hidden: bool = False
     move_cursor: int = 0
+    birth_cursor: int = 0
     position: tuple[float, float, float] | None = None
 
     @property
@@ -572,7 +585,9 @@ class _ScheduleSimulation:
         self._activate_spec = activate
         self._update_spec = update_spec
         self.live: dict[int, _RuntimeInstance] = {}
-        self.streams = EffectStreams()
+        # 落雪 ``effects/schedule.ts`` 的自动谱面 scheduler 从零开始；``1,0,1``
+        # 仅属于实时游玩 ``chart/play/effects.ts`` 的独立随机流。
+        self.streams = EffectStreams(0, 0, 0)
         # 上游 scheduler 的 current 从 -1 开始；首个 effect 创建较晚时，渲染仍必须
         # 能从 step 0 顺序推进到它，而不是把 min(created)-1 当作不可回退起点。
         self.step = -1
@@ -664,21 +679,34 @@ class _ScheduleSimulation:
                     self.live[instance_id] = self._activate(spec)
                     existing.add(instance_id)
         kept: dict[int, _RuntimeInstance] = {}
-        # 上游 prepare（含 build）覆盖全部 live 实例后，再逐实例 settle。
-        instances = list(self.live.values())
-        for instance in instances:
-            self._prepare(instance, step)
-            self._build(instance)
-        for instance in instances:
-            if instance.spec.end_step <= step:
-                continue
-            self._animate(instance)
-            if sink is not None:
-                for packet in self._collect(instance):
-                    emit(packet)
-            self._finish(instance)
-            if instance.spec.end_step > step + 1 and self._is_live(instance):
-                kept[instance.instance_id] = instance
+        creation_rank = {
+            spec.creation.instance_id: index
+            for index, spec in enumerate(self._creation_order(self.specs))
+        }
+        # 上游按 PLAYER_ORDER 分槽；每个槽先 prepare 全部 live，再逐实例 settle。
+        # prepare/build 与 animate 都可能推进共享随机流，这两个顺序不能互换。
+        by_player: dict[int, list[_RuntimeInstance]] = {}
+        for instance in self.live.values():
+            slot = _PLAYER_RANK.get(instance.spec.resource_id, 0xFFFF)
+            by_player.setdefault(slot, []).append(instance)
+        for slot in sorted(by_player):
+            instances = sorted(
+                by_player[slot],
+                key=lambda item: creation_rank.get(item.instance_id, 0xFFFF),
+            )
+            for instance in instances:
+                self._prepare(instance, step)
+                self._build(instance)
+            for instance in instances:
+                if instance.spec.end_step <= step:
+                    continue
+                self._animate(instance)
+                if sink is not None:
+                    for packet in self._collect(instance):
+                        emit(packet)
+                self._finish(instance)
+                if instance.spec.end_step > step + 1 and self._is_live(instance):
+                    kept[instance.instance_id] = instance
         self.live = kept
         self._sort_live()
         return collected
@@ -762,6 +790,15 @@ class _ScheduleSimulation:
         instance.hidden = step > spec.created_step and step < spec.reveal
         if step == spec.reveal and spec.reveal > spec.created_step:
             self._set_display_state(instance, 0)
+        cursor = int(getattr(instance, "birth_cursor", 0))
+        while cursor < len(spec.consumption) and spec.consumption[cursor].step < step:
+            cursor += 1
+        if cursor < len(spec.consumption) and spec.consumption[cursor].step == step:
+            consumption = spec.consumption[cursor]
+            self.streams.low = consumption.low
+            self.streams.high = consumption.high
+            self.streams.crt = consumption.crt
+        instance.birth_cursor = cursor
 
     def _set_display_state(
         self,
@@ -1281,6 +1318,7 @@ __all__ = [
     "PLAYER_ORDER",
     "BillboardPacket",
     "EffectBinding",
+    "EffectConsumption",
     "EffectCreation",
     "EffectDeviceState",
     "EffectInstanceSpec",

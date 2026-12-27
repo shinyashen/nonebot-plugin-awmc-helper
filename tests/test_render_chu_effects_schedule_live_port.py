@@ -53,6 +53,7 @@ class _FakeInstance:
         self.built = False
         self.hidden = False
         self.move_cursor = 0
+        self.birth_cursor = 0
         self.position = None
         self.rendered_position = None
         self.age = 0.0
@@ -269,3 +270,73 @@ def test_scheduler_rejects_active_removal_and_unknown_player_layer(monkeypatch):
                 "camera": object(),
             }
         )
+
+
+def test_effect_sweep_consumption_seeds_follow_player_order():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_schedule import (  # noqa: E501
+        EffectRequest,
+        effect_sweep,
+    )
+
+    requests = (
+        EffectRequest(0, 0, 0, 0, 0, 23),
+        EffectRequest(0, 0, 0, 1, 0, 24),
+    )
+    schedule = effect_sweep(requests, 10)
+    particle = schedule.specs[0].consumption[0]
+    effect = schedule.specs[1].consumption[0]
+    assert (
+        particle.entry,
+        particle.step,
+        particle.low,
+        particle.high,
+        particle.crt,
+    ) == (
+        0,
+        1,
+        1,
+        0,
+        1,
+    )
+    crt = 1
+    for _ in range(3):
+        crt = (crt * 0x343FD + 0x269EC3) & 0xFFFFFFFF
+    assert (effect.step, effect.low, effect.high, effect.crt) == (1, 1, 0, crt)
+
+
+def test_runtime_prepare_restores_cross_step_consumption_stream():
+    from dataclasses import replace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.effects_runtime import (  # noqa: E501
+        EffectConsumption,
+        _ScheduleSimulation,
+    )
+
+    spec = replace(
+        _spec(1, 0),
+        consumption=(EffectConsumption(0, 2, 0x1234, 0x5678, 0x9ABC),),
+    )
+    simulation = _ScheduleSimulation(SimpleNamespace(), (spec,))
+    instance = _FakeInstance(spec, spec.resource_id)
+    simulation._prepare(instance, 2)
+    assert (
+        simulation.streams.low,
+        simulation.streams.high,
+        simulation.streams.crt,
+    ) == (
+        0x1234,
+        0x5678,
+        0x9ABC,
+    )
+    assert instance.birth_cursor == 0
+    simulation._prepare(instance, 3)
+    assert instance.birth_cursor == 1
+    assert (
+        simulation.streams.low,
+        simulation.streams.high,
+        simulation.streams.crt,
+    ) == (
+        0x1234,
+        0x5678,
+        0x9ABC,
+    )

@@ -17,10 +17,13 @@ from .effects_runtime import (
     EffectPacket,
     EffectRuntime,
     EffectCreation,
+    EffectConsumption,
     EffectInstanceSpec,
+    effect_player_rank,
     _ScheduleSimulation,
     effect_player_layer,
 )
+from .effects_animation import EffectStreams, advance_effect_random
 
 STEP_HZ = 120
 TAIL_SECONDS = 2.0
@@ -30,6 +33,59 @@ _INTERVAL_MS = tuple(
     int(f32(f32(f32(1000 / STEP_HZ) * frames) + 0.5))
     for frames in GROUP_INTERVAL_FRAMES
 )
+
+_SECTION_DRAWS = ((0, 4, 0), (0, 4, 0))
+_AIR_BOMB_DRAWS = (
+    (1, 0, 3),
+    (1, 0, 3),
+    (1, 4, 0),
+    (1, 4, 0),
+    (7, 0, 3),
+)
+_EFFECT_DRAWS: dict[int, tuple[tuple[int, int, int], ...]] = {
+    **dict.fromkeys((2, 3, 4, 5, 6, 7, 8), _SECTION_DRAWS),
+    14: ((1, 8, 0),) * 6,
+    15: ((1, 8, 0),) * 6,
+    16: ((1, 8, 0),),
+    17: ((1, 8, 0),) * 3,
+    18: ((1, 8, 0),) * 3,
+    19: ((1, 8, 0),) * 6,
+    20: ((1, 8, 0),) * 6,
+    21: ((1, 8, 0),) * 6,
+    22: ((0, 4, 0),) * 6 + ((1, 4, 0),) * 6,
+    23: ((1, 0, 3),),
+    24: ((1, 4, 0),),
+    25: ((1, 4, 0),),
+    26: ((1, 4, 0),) * 2,
+    27: (),
+    28: ((1, 4, 0),),
+    **dict.fromkeys(range(29, 43), _AIR_BOMB_DRAWS),
+    44: ((0, 4, 0), (0, 5, 0), (0, 4, 0)),
+    45: ((1, 0, 3),) * 5,
+    48: ((0, 4, 0),),
+    60: (
+        (1, 21, 0),
+        (1, 21, 0),
+        (1, 4, 0),
+        (1, 0, 3),
+        (1, 0, 3),
+        (1, 5, 0),
+    ),
+}
+
+
+def _advance_consumption(
+    streams: EffectStreams,
+    effect_draws: int,
+    particle_draws: int,
+) -> None:
+    for _ in range(effect_draws):
+        advance_effect_random(streams)
+    crt = streams.crt & 0xFFFFFFFF
+    for _ in range(particle_draws):
+        crt = (crt * 0x343FD + 0x269EC3) & 0xFFFFFFFF
+    streams.crt = crt
+
 
 END_NATURAL = 0
 END_EVICTED = 1
@@ -216,6 +272,7 @@ class EffectScheduler:
             reveal_step=following.reveal_step,
             moves=following.moves,
             end_reason=following.end_reason,
+            consumption=following.consumption,
         )
 
     @property
@@ -414,6 +471,59 @@ def effect_sweep(
         for instance, reason in release.get(step, ()):
             release_instance(instance, step, reason)
 
+    consumption_by_instance: list[list[EffectConsumption]] = [[] for _ in accepted]
+    random_plan: list[tuple[int, int, int, int, int, int]] = []
+    for instance, request_item in enumerate(accepted):
+        draws = _EFFECT_DRAWS.get(request_item.resource_id)
+        if draws is None:
+            raise ValueError(f"Effect resource {request_item.resource_id} has no draws")
+        base = (
+            request_item.active_step
+            if request_item.resource_id == 44
+            else request_item.step
+        )
+        if base is None or base < 0:
+            continue
+        player = effect_player_rank(request_item.resource_id)
+        for entry, (dt, effect_draws, particle_draws) in enumerate(draws):
+            draw_step = base + dt
+            if (
+                (effect_draws == 0 and particle_draws == 0)
+                or draw_step >= steps
+                or endings[instance][0] <= draw_step
+            ):
+                continue
+            random_plan.append(
+                (
+                    draw_step,
+                    player,
+                    instance,
+                    entry,
+                    effect_draws,
+                    particle_draws,
+                )
+            )
+    random_plan.sort()
+    random = EffectStreams(1, 0, 1)
+    for (
+        draw_step,
+        _player,
+        instance,
+        entry,
+        effect_draws,
+        particle_draws,
+    ) in random_plan:
+        consumption_by_instance[instance].append(
+            EffectConsumption(
+                entry=entry,
+                step=draw_step,
+                low=random.low,
+                high=random.high,
+                crt=random.crt,
+            )
+        )
+        _advance_consumption(random, effect_draws, particle_draws)
+
     specs: list[EffectInstanceSpec] = []
     for instance, request_item in enumerate(accepted):
         end, reason = endings[instance]
@@ -441,6 +551,7 @@ def effect_sweep(
                 reveal_step=reveal,
                 moves=request_item.moves,
                 end_reason=reason,
+                consumption=tuple(consumption_by_instance[instance]),
             )
         )
     return EffectSchedule(
