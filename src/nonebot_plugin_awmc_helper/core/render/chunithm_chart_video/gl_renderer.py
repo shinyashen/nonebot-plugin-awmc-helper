@@ -33,9 +33,46 @@ from .gl_sampler import apply_sampler_address_modes
 from .air_runtime import AirRuntime
 from .effect_scene import EffectScene
 from .field_camera import read_field_camera_frame
+from .gpu_moderngl import ModernglGpuRuntime
+from .gpu_samplers import (
+    SamplerCache,
+    slot_samplers,
+    sampler_parameters,
+    create_sampler_cache,
+    stage_sampler_parameters,
+)
+from .gpu_uniforms import (
+    UniformScratch,
+    AppliedUniforms,
+    UniformLocations,
+    resolve_uniforms,
+    create_vec4_setter,
+    apply_packed_textures,
+    apply_program_uniforms,
+    create_uniform_scratch,
+    clear_packed_texture_cache,
+)
 from .note_runtime import NoteRuntime, NoteInstance, note_depth
 from .bands_runtime import BandDraw
+from .gpu_device_state import (
+    DEVICE_UNIFORMS,
+    DeviceState,
+    DeviceStateSet,
+    create_device_state,
+    compile_device_state,
+    assert_device_uniforms,
+)
+from .gpu_mesh_binding import (
+    MESH_LAYOUTS,
+    BoundMesh,
+    MeshCreation,
+    MeshGeometry,
+    bind_mesh,
+    mesh_binding_of,
+)
 from .note_gl_bindings import NoteGlBinding, build_note_gl_binding
+from .gpu_color_snapshot import ColorSnapshot, create_color_snapshot
+from .gpu_depth_snapshot import DepthSnapshot, create_depth_snapshot
 from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuAir,
     LxchuNote,
@@ -610,12 +647,17 @@ class _Drawable:
     texture: Any | None
     uniforms: Mapping[str, Any]
     world: np.ndarray
+    label: str = "GL draw"
     color: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     commands: Mapping[int, int] | None = None
     textures: tuple[Any, ...] = ()
     texture_units: tuple[int, ...] = ()
+    texture_names: tuple[str | None, ...] = ()
+    texture_by_name: Mapping[str, Any] | None = None
     samplers: tuple[Any, ...] = ()
+    scalar_uniform: tuple[str, float] | None = None
     uv_transform: tuple[float, float, float, float] | None = None
+    clear_samplers_after: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -738,22 +780,21 @@ class ChunithmGlRenderer:
                 depth_attachment=self._fbo_depth,
             )
             self._owned.append(self.fbo)
-            self._effect_snapshot_color = self.ctx.texture(
-                (width, height),
-                components=4,
+            self._effect_depth_snapshot: DepthSnapshot = create_depth_snapshot(self.ctx)
+            self._effect_color_snapshot: ColorSnapshot = create_color_snapshot(self.ctx)
+            self._gpu_gl = ModernglGpuRuntime(self.ctx, self.fbo)
+            self._device_state: DeviceState = create_device_state(self._gpu_gl.device)
+            self._sampler_cache: SamplerCache = create_sampler_cache(
+                self._gpu_gl.sampler
             )
-            self._effect_depth_snapshot = self.ctx.depth_texture((width, height))
-            self._owned.extend(
-                (self._effect_snapshot_color, self._effect_depth_snapshot)
-            )
-            self._effect_snapshot_fbo = self.ctx.framebuffer(
-                color_attachments=[self._effect_snapshot_color],
-                depth_attachment=self._effect_depth_snapshot,
-            )
-            self._owned.append(self._effect_snapshot_fbo)
+            self._uniform_scratch: UniformScratch = create_uniform_scratch()
+            self._vec4_setter = create_vec4_setter(self._gpu_gl.uniform)
+            self._applied_uniforms: AppliedUniforms = {}
+            self._device_states: dict[tuple[tuple[int, int], ...], DeviceStateSet] = {}
             self._programs: dict[str, Any] = {}
             self._textures: dict[str, Any] = {}
             self._samplers: dict[tuple[int, ...], Any] = {}
+            self._mesh_geometries: dict[str, MeshGeometry] = {}
             self._meshes: dict[tuple[str, str], _UploadedMesh] = {}
             self._upload_textures()
             self._field_programs()
@@ -837,7 +878,7 @@ class ChunithmGlRenderer:
                     self.ctx,
                     framebuffer=self.fbo,
                 )
-                self._effect_gl.set_scene_depth(self._effect_depth_snapshot)
+                self._effect_gl.set_scene_depth(self._effect_depth_snapshot.binding)
                 if effect_textures is not None:
                     upload_effect_texture_pngs(self._effect_gl, effect_textures)
             elif effect_textures is not None:
@@ -854,12 +895,40 @@ class ChunithmGlRenderer:
         if self._effect_gl is not None:
             self._effect_gl.close()
             self._effect_gl = None
+        if hasattr(self, "_effect_depth_snapshot"):
+            self._effect_depth_snapshot.dispose()
+        if hasattr(self, "_effect_color_snapshot"):
+            self._effect_color_snapshot.dispose()
+        sampler_cache = getattr(self, "_sampler_cache", None)
+        if sampler_cache is not None:
+            try:
+                sampler_cache.dispose()
+            except Exception:
+                pass
+            self._sampler_cache = None  # type: ignore[assignment]
+        device_state = getattr(self, "_device_state", None)
+        if device_state is not None:
+            device_state.invalidate()
+            self._device_state = None  # type: ignore[assignment]
+        for program in getattr(self, "_programs", {}).values():
+            clear_packed_texture_cache(program)
         for resource in reversed(self._owned):
             try:
                 resource.release()
             except Exception:
                 pass
         self._owned.clear()
+        for mapping in (
+            getattr(self, "_programs", None),
+            getattr(self, "_textures", None),
+            getattr(self, "_samplers", None),
+            getattr(self, "_meshes", None),
+            getattr(self, "_mesh_geometries", None),
+            getattr(self, "_applied_uniforms", None),
+            getattr(self, "_device_states", None),
+        ):
+            if isinstance(mapping, dict):
+                mapping.clear()
         try:
             self.ctx.release()
         except Exception:
@@ -921,7 +990,78 @@ class ChunithmGlRenderer:
         except KeyError as exc:
             raise RuntimeError(f"缺少纹理 {name}") from exc
 
-    def _sampler(self, key: tuple[int, ...], *, owner: str = "GL") -> Any:
+    def _recorded_sampler(
+        self,
+        raw: object,
+        *,
+        owner: str,
+        allow_anisotropy: bool,
+    ) -> Any:
+        gpu = getattr(self, "_gpu_gl", None)
+        cache = getattr(self, "_sampler_cache", None)
+        if gpu is not None and cache is not None:
+            converter = (
+                stage_sampler_parameters if allow_anisotropy else sampler_parameters
+            )
+            parameters = converter(gpu.sampler, raw, owner)
+            return cache.sampler_for(parameters, owner)
+        if not isinstance(raw, Mapping):
+            raise ChartVideoUnsupportedError(f"{owner} 缺少 sampler 状态")
+        values = tuple(
+            raw.get(key)
+            for key in (
+                "addressU",
+                "addressV",
+                "minFilter",
+                "magFilter",
+                "mipFilter",
+                "maxMipLevel",
+                "maxAnisotropy",
+            )
+        )
+        if not all(type(value) is int for value in values):
+            raise ChartVideoUnsupportedError(f"{owner} sampler 字段不合法")
+        return self._legacy_sampler(cast(tuple[int, ...], values), owner=owner)
+
+    @staticmethod
+    def _sampler_record(key: tuple[int, ...]) -> dict[str, int]:
+        (
+            address_u,
+            address_v,
+            min_filter,
+            mag_filter,
+            mip_filter,
+            max_mip_level,
+            max_anisotropy,
+        ) = key
+        return {
+            "addressU": address_u,
+            "addressV": address_v,
+            "minFilter": min_filter,
+            "magFilter": mag_filter,
+            "mipFilter": mip_filter,
+            "maxMipLevel": max_mip_level,
+            "maxAnisotropy": max_anisotropy,
+        }
+
+    def _sampler(
+        self,
+        key: tuple[int, ...],
+        *,
+        owner: str = "GL",
+        allow_anisotropy: bool = False,
+    ) -> Any:
+        gpu = getattr(self, "_gpu_gl", None)
+        cache = getattr(self, "_sampler_cache", None)
+        if gpu is not None and cache is not None:
+            return self._recorded_sampler(
+                self._sampler_record(key),
+                owner=owner,
+                allow_anisotropy=allow_anisotropy,
+            )
+        return self._legacy_sampler(key, owner=owner)
+
+    def _legacy_sampler(self, key: tuple[int, ...], *, owner: str) -> Any:
         known = self._samplers.get(key)
         if known is not None:
             return known
@@ -995,23 +1135,11 @@ class ChunithmGlRenderer:
         *,
         owner: str,
     ) -> Any:
-        if not isinstance(raw, Mapping):
-            raise ChartVideoUnsupportedError(f"{owner} 缺少 sampler 状态")
-        values = tuple(
-            raw.get(key)
-            for key in (
-                "addressU",
-                "addressV",
-                "minFilter",
-                "magFilter",
-                "mipFilter",
-                "maxMipLevel",
-                "maxAnisotropy",
-            )
+        return self._recorded_sampler(
+            raw,
+            owner=owner,
+            allow_anisotropy=True,
         )
-        if not all(type(value) is int for value in values):
-            raise ChartVideoUnsupportedError(f"{owner} sampler 字段不合法")
-        return self._sampler(cast(tuple[int, ...], values), owner=owner)
 
     def _program(self, name: str, pack: Pack | None = None) -> Any:
         if name in self._programs:
@@ -1041,11 +1169,66 @@ class ChunithmGlRenderer:
             if self.assets.main.entries.get(f"field/shader/{name}"):
                 self._program(name)
 
-    def _mesh(self, name: str, program: Any) -> _UploadedMesh:
-        key = (name, str(program))
-        known = self._meshes.get(key)
-        if known:
-            return known
+    def _packed_mesh(self, name: str, program: Any) -> _UploadedMesh:
+        fields = mesh_binding_of(self.assets.main, name)
+        layout = MESH_LAYOUTS.get(fields.layout)
+        locations = (
+            {
+                attribute: _attribute_location(program, attribute)
+                for attribute in layout.attributes
+            }
+            if layout is not None
+            else {}
+        )
+        index_element_size = 2 if fields.index_type == "u16" else 4
+        target = self._gpu_gl.mesh_target(
+            program,
+            index_element_size=index_element_size,
+        )
+        created = MeshCreation([], [])
+        try:
+            bound: BoundMesh = bind_mesh(
+                target,
+                {
+                    "name": name,
+                    "layout": fields.layout,
+                    "stride": fields.stride,
+                    "vertexCount": fields.vertex_count,
+                    "indexCount": fields.index_count,
+                    "indexType": fields.index_type,
+                },
+                fields.bytes,
+                locations,
+                created,
+                self._mesh_geometries.get(name),
+            )
+        except BaseException:
+            for vertex_array in reversed(created.vertex_arrays):
+                try:
+                    vertex_array.release()
+                except Exception:
+                    pass
+            for buffer in reversed(created.buffers):
+                try:
+                    buffer.release()
+                except Exception:
+                    pass
+            raise
+        if name not in self._mesh_geometries:
+            self._mesh_geometries[name] = bound.geometry
+        # 先登记 buffers、后登记 VAO；close() 逆序释放时先解绑 VAO 再释放 buffers。
+        self._owned.extend([*created.buffers, *created.vertex_arrays])
+        return _UploadedMesh(
+            vao=bound.vertex_array,
+            buffers=(
+                bound.geometry.vertex_buffer,
+                bound.geometry.index_buffer,
+            ),
+            index_count=fields.index_count,
+            index_type=fields.index_type,
+        )
+
+    def _field_mesh(self, name: str, program: Any) -> _UploadedMesh:
         mesh = read_mesh(self.assets.main, name)
         buffers: list[Any] = []
         content: list[tuple[Any, str, str]] = []
@@ -1082,19 +1265,37 @@ class ChunithmGlRenderer:
             index_buffer=index_buffer,
             index_element_size=2 if mesh.index_type == "u16" else 4,
         )
-        uploaded = _UploadedMesh(
+        self._owned.extend([*buffers, vao])
+        return _UploadedMesh(
             vao=vao,
             buffers=tuple(buffers),
             index_count=mesh.index_count,
             index_type=mesh.index_type,
         )
-        self._owned.extend([vao, *buffers])
+
+    def _mesh(self, name: str, program: Any) -> _UploadedMesh:
+        key = (name, str(program))
+        known = self._meshes.get(key)
+        if known:
+            return known
+        entry = self.assets.main.entries.get(name)
+        meta = entry.meta if entry is not None else None
+        if isinstance(meta, Mapping) and (
+            "attributes" not in meta or meta.get("layout") is not None
+        ):
+            uploaded = self._packed_mesh(name, program)
+        else:
+            uploaded = self._field_mesh(name, program)
         self._meshes[key] = uploaded
         return uploaded
 
     def _uniform_matrix(self, program: Any, name: str, matrix: np.ndarray) -> None:
         uniform = program.get(name, None)
         if uniform is None:
+            return
+        gpu = getattr(self, "_gpu_gl", None)
+        if gpu is not None:
+            gpu.uniform.uniform_matrix4fv(uniform, True, matrix.reshape(4, 4))
             return
         uniform.write(np.ascontiguousarray(matrix.reshape(4, 4).T).tobytes())
 
@@ -1112,138 +1313,70 @@ class ChunithmGlRenderer:
         self,
         program: Any,
         uniforms: Mapping[str, Any],
-        commands: Mapping[int, int] | None = None,
+        *,
+        locations: UniformLocations | None = None,
     ) -> None:
-        for name, raw in uniforms.items():
-            if not isinstance(raw, Mapping):
-                continue
-            value = raw.get("value")
-            if name in {"uTexture0", "uTexture1", "uTexture2"}:
-                continue
-            self._set_uniform(program, name, value)
-        if "uUvOffsetScale" not in uniforms:
-            self._set_uniform(program, "uUvOffsetScale", (0.0, 0.0, 1.0, 1.0))
-        enabled, alpha_func, alpha_ref = _alpha_test_state(
-            commands,
-            present=lambda name: program.get(name, None) is not None,
+        resolved = (
+            resolve_uniforms(
+                self._gpu_gl.uniform,
+                program,
+                uniforms,
+                ("uUvOffsetScale", *DEVICE_UNIFORMS),
+            )
+            if locations is None
+            else locations
         )
-        self._set_uniform(program, "uAlphaTestEnabled", enabled)
-        self._set_uniform(program, "uAlphaFunc", alpha_func)
-        self._set_uniform(program, "uAlphaRef", alpha_ref)
-        self._set_uniform(program, "uDepthBias", 0.0)
+        apply_program_uniforms(
+            self._gpu_gl.uniform,
+            self._applied_uniforms,
+            program,
+            resolved,
+            uniforms,
+            self._uniform_scratch,
+        )
+
+    def _device_state_for(
+        self,
+        commands: Mapping[int, int] | None,
+        label: str,
+    ) -> DeviceStateSet:
+        pairs = () if commands is None else tuple(commands.items())
+        known = self._device_states.get(pairs)
+        if known is None:
+            known = compile_device_state(pairs, label)
+            self._device_states[pairs] = known
+        return known
 
     def _apply_render_state(
         self,
         commands: Mapping[int, int] | None,
         *,
-        depth_test: bool,
-        depth_write: bool,
-        blending: bool,
-        additive: bool,
+        program: Any,
+        locations: UniformLocations,
+        label: str,
     ) -> None:
-        """按 pack 固定功能状态绘制，避免把任一单条命令当成整体语义。"""
-        values = commands or {}
-        self.ctx.color_mask = _color_mask_state(  # pyright: ignore[reportAttributeAccessIssue]
-            commands
-        )
-        depth_test = bool(values.get(_STATE_DEPTH_TEST, int(depth_test)))
-        depth_write = bool(values.get(_STATE_DEPTH_WRITE, int(depth_write)))
-        blending = bool(values.get(_STATE_BLEND, int(blending)))
-        if depth_test:
-            self.ctx.enable(self._mgl.DEPTH_TEST)
-        else:
-            self.ctx.disable(self._mgl.DEPTH_TEST)
-        self.fbo.depth_mask = depth_write
-        depth_functions = (
-            "never",
-            "<",
-            "==",
-            "<=",
-            ">",
-            "!=",
-            ">=",
-            "always",
-        )
-        depth_function = values.get(_STATE_DEPTH_FUNC, 4)
-        if 1 <= depth_function <= len(depth_functions):
-            self.ctx.depth_func = depth_functions[depth_function - 1]
-        if blending:
-            self.ctx.enable(self._mgl.BLEND)
-            factors = (
-                self._mgl.ZERO,
-                self._mgl.ONE,
-                self._mgl.SRC_COLOR,
-                self._mgl.ONE_MINUS_SRC_COLOR,
-                self._mgl.SRC_ALPHA,
-                self._mgl.ONE_MINUS_SRC_ALPHA,
-                self._mgl.DST_ALPHA,
-                self._mgl.ONE_MINUS_DST_ALPHA,
-                self._mgl.DST_COLOR,
-                self._mgl.ONE_MINUS_DST_COLOR,
-                0x0308,
-            )
-            src = values.get(_STATE_SRC_BLEND, 5)
-            dst = values.get(_STATE_DST_BLEND, 6 if not additive else 2)
-            if values.get(_STATE_SEPARATE_ALPHA, 0):
-                src_alpha = values.get(_STATE_SRC_BLEND_ALPHA, src)
-                dst_alpha = values.get(_STATE_DST_BLEND_ALPHA, dst)
-            else:
-                src_alpha, dst_alpha = src, dst
-            if all(
-                1 <= value <= len(factors) for value in (src, dst, src_alpha, dst_alpha)
-            ):
-                self.ctx.blend_func = (  # type: ignore[assignment]
-                    factors[src - 1],
-                    factors[dst - 1],
-                    factors[src_alpha - 1],
-                    factors[dst_alpha - 1],
-                )
-            equations = (
-                self._mgl.FUNC_ADD,
-                self._mgl.FUNC_SUBTRACT,
-                self._mgl.FUNC_REVERSE_SUBTRACT,
-                self._mgl.MIN,
-                self._mgl.MAX,
-            )
-            rgb_equation = values.get(_STATE_BLEND_OP, 1)
-            alpha_equation = (
-                values.get(_STATE_BLEND_OP_ALPHA, rgb_equation)
-                if values.get(_STATE_SEPARATE_ALPHA, 0)
-                else rgb_equation
-            )
-            if 1 <= rgb_equation <= len(equations) and 1 <= alpha_equation <= len(
-                equations
-            ):
-                self.ctx.blend_equation = (
-                    equations[rgb_equation - 1],
-                    equations[alpha_equation - 1],
-                )
-        else:
-            self.ctx.disable(self._mgl.BLEND)
-        cull = values.get(_STATE_CULL, 1)
-        if cull == 1:
-            self.ctx.disable(self._mgl.CULL_FACE)
-        elif cull in {2, 3}:
-            self.ctx.enable(self._mgl.CULL_FACE)
-            self.ctx.front_face = "ccw"
-            self.ctx.cull_face = "back" if cull == 2 else "front"
+        """编译并增量提交 pack 的完整 256 槽 fixed-function 状态。"""
+        state = self._device_state_for(commands, label)
+        assert_device_uniforms(state, locations, label)
+        self._device_state.apply(state, program, locations)
 
     def _draw_mesh(
         self,
         drawable: _Drawable,
         *,
-        blending: bool = True,
-        additive: bool = False,
-        depth_test: bool = True,
-        depth_write: bool = False,
         view_projection: np.ndarray | None = None,
     ) -> None:
+        locations = resolve_uniforms(
+            self._gpu_gl.uniform,
+            drawable.program,
+            drawable.uniforms,
+            ("uUvOffsetScale", *DEVICE_UNIFORMS),
+        )
         self._apply_render_state(
             drawable.commands,
-            depth_test=depth_test,
-            depth_write=depth_write,
-            blending=blending,
-            additive=additive,
+            program=drawable.program,
+            locations=locations,
+            label=drawable.label,
         )
         self._uniform_matrix(drawable.program, "uWorld", drawable.world)
         self._uniform_matrix(
@@ -1254,12 +1387,22 @@ class ChunithmGlRenderer:
         self._apply_material_uniforms(
             drawable.program,
             drawable.uniforms,
-            drawable.commands,
+            locations=locations,
         )
+        if drawable.scalar_uniform is not None:
+            name, value = drawable.scalar_uniform
+            self._gpu_gl.uniform.uniform1f(
+                locations.get(name),
+                value,
+            )
         if drawable.uv_transform is not None:
-            self._set_uniform(
-                drawable.program,
-                "uUvOffsetScale",
+            location = locations.get("uUvOffsetScale")
+            if location is None:
+                raise RuntimeError(
+                    f"{drawable.label} 的 UV 动画 shader 缺少 uUvOffsetScale"
+                )
+            self._vec4_setter(
+                location,
                 drawable.uv_transform,
             )
         textures = drawable.textures
@@ -1268,20 +1411,33 @@ class ChunithmGlRenderer:
         units = drawable.texture_units or tuple(range(len(textures)))
         if len(units) != len(textures):
             raise RuntimeError("纹理 unit 数量与纹理数量不一致")
-        for unit, texture in zip(units, textures, strict=True):
-            texture.use(unit)
-            self._set_uniform(drawable.program, f"uTexture{unit}", unit)
-        if drawable.samplers:
-            if len(drawable.samplers) != len(units):
-                raise RuntimeError("sampler 数量与纹理 unit 数量不一致")
-            for unit, sampler in zip(units, drawable.samplers, strict=True):
-                sampler.use(unit)
+        if len(drawable.samplers) not in {0, len(units)}:
+            raise RuntimeError("sampler 数量与纹理 unit 数量不一致")
+        if textures:
+            names = drawable.texture_names
+            by_name = drawable.texture_by_name
+            if names and by_name is None:
+                by_name = {
+                    name: texture
+                    for name, texture in zip(names, textures, strict=False)
+                    if name is not None
+                }
+            apply_packed_textures(
+                self._gpu_gl.uniform,
+                drawable.program,
+                units,
+                dict(zip(units, textures, strict=True)),
+                names,
+                by_name,
+                drawable.samplers,
+            )
         drawable.mesh.vao.render(
             self._mgl.TRIANGLES,
             vertices=drawable.mesh.index_count,
         )
-        if drawable.samplers:
-            self.ctx.clear_samplers(0, max(units, default=-1) + 1)
+        if drawable.clear_samplers_after:
+            for slot in range(len(drawable.samplers)):
+                self._gpu_gl.uniform.bind_sampler(slot, None)
 
     def _field_drawable(
         self,
@@ -1293,20 +1449,25 @@ class ChunithmGlRenderer:
         world: np.ndarray | None = None,
         commands: Mapping[int, int] | None = None,
         sampler: Mapping[str, Any] | None = None,
+        label: str | None = None,
+        scalar_uniform: tuple[str, float] | None = None,
     ) -> _Drawable:
         program = self._program(program_name)
         return _Drawable(
             program=program,
             mesh=self._mesh(mesh_name, program),
             texture=self._texture(texture_name) if texture_name else None,
-            uniforms=uniforms or {},
+            uniforms=uniforms if uniforms is not None else {},
             world=world if world is not None else np.eye(4, dtype="f4"),
+            label=label or f"Field {mesh_name}",
             commands=commands,
+            texture_names=(texture_name,) if texture_name else (),
             samplers=(
                 (self._field_sampler(sampler, owner=f"Field {mesh_name}"),)
                 if texture_name and sampler is not None
                 else ()
             ),
+            scalar_uniform=scalar_uniform,
         )
 
     def _wall_drawable(self) -> _Drawable:
@@ -1371,7 +1532,9 @@ class ChunithmGlRenderer:
             texture=self._texture(str(meta["textureId"])),
             uniforms={},
             world=np.eye(4, dtype="f4"),
+            label="field wall",
             commands=_commands(meta),
+            texture_names=(str(meta["textureId"]),),
             samplers=(self._field_sampler(meta.get("sampler"), owner="field wall"),),
         )
 
@@ -1421,15 +1584,17 @@ class ChunithmGlRenderer:
                         mesh_name=str(mask_meta["mesh"]),
                         program_name=str(mask_meta["program"]),
                         texture_name=None,
-                        uniforms={
-                            "uScalar": {"value": float(mask_meta.get("scalar", 1.0))}
-                        },
+                        scalar_uniform=(
+                            "uScalar",
+                            float(mask_meta.get("scalar", 1.0)),
+                        ),
                         world=_field_matrix4(
                             mask_meta,
                             "worldMatrix4x4",
                             "field mask",
                         ),
                         commands=_commands(mask_meta),
+                        label="field mask",
                     ),
                     mask_meta,
                 )
@@ -1492,9 +1657,6 @@ class ChunithmGlRenderer:
             depth=depth,
             action=lambda: self._draw_mesh(
                 drawable,
-                blending=True,
-                depth_test=True,
-                depth_write=False,
                 view_projection=self._field_vp,
             ),
         )
@@ -1518,9 +1680,6 @@ class ChunithmGlRenderer:
             depth=depth,
             action=lambda: self._draw_mesh(
                 drawable,
-                blending=True,
-                depth_test=True,
-                depth_write=False,
                 view_projection=self._field_vp,
             ),
         )
@@ -1585,7 +1744,9 @@ class ChunithmGlRenderer:
                         texture=texture,
                         uniforms=uniforms,
                         world=world,
+                        label="field barline",
                         commands=_commands(bar_meta),
+                        texture_names=(str(bar_meta["byColor"][color_index]),),
                         samplers=(
                             self._field_sampler(
                                 bar_meta.get("sampler"),
@@ -1630,10 +1791,33 @@ class ChunithmGlRenderer:
             )
             raw_texture_names = material.get("textureNames", ())
             textures: list[Any] = []
+            names: list[str] = []
             if isinstance(raw_texture_names, list):
                 for texture_name in raw_texture_names:
                     if isinstance(texture_name, str) and texture_name:
                         textures.append(self._texture(texture_name))
+                        names.append(texture_name)
+            raw_units = material.get("textures", ())
+            if (
+                isinstance(raw_units, list)
+                and len(raw_units) == len(textures)
+                and all(type(unit) is int for unit in raw_units)
+            ):
+                units = tuple(int(unit) for unit in raw_units)
+            else:
+                units = tuple(range(len(textures)))
+            raw_samplers = material.get("samplers", ())
+            samplers: tuple[Any, ...] = ()
+            if textures and isinstance(raw_samplers, list):
+                if len(raw_samplers) == len(textures):
+                    samplers = tuple(
+                        self._recorded_sampler(
+                            raw_sampler,
+                            owner=f"Model {model_id} mesh {mesh_id}",
+                            allow_anisotropy=False,
+                        )
+                        for raw_sampler in raw_samplers
+                    )
             mesh_matrix = _mesh_matrix(self.assets.main, mesh_id)
             composed = matrix @ mesh_matrix
             self._draw_mesh(
@@ -1643,12 +1827,15 @@ class ChunithmGlRenderer:
                     texture=textures[0] if textures else None,
                     uniforms=material.get("uniforms", {}),
                     world=composed,
+                    label=f"Note model {model_id} mesh {mesh_id}",
                     commands=_commands(material),
                     textures=tuple(textures),
+                    texture_units=units,
+                    texture_names=tuple(names),
+                    texture_by_name=dict(zip(names, textures, strict=True)),
+                    samplers=samplers,
+                    clear_samplers_after=True,
                 ),
-                blending=True,
-                depth_test=True,
-                depth_write=False,
             )
 
     def _note_depth(self, note_ms: float) -> float:
@@ -1998,23 +2185,46 @@ class ChunithmGlRenderer:
             ],
         )
         try:
-            texture.use(0)
-            self._uniform_matrix(program, "uViewProjection", self._vp)
-            self._set_uniform(program, "uTexture0", 0)
-            self._set_uniform(program, "uScalar1d4", 1.0)
-            self._apply_material_uniforms(
+            commands = _commands(meta)
+            uniforms = meta.get("uniforms", {})
+            locations = resolve_uniforms(
+                self._gpu_gl.uniform,
                 program,
-                meta.get("uniforms", {}),
-                _commands(meta),
+                uniforms,
+                ("uViewProjection", "uScalar1d4", *DEVICE_UNIFORMS),
             )
             self._apply_render_state(
-                _commands(meta),
-                depth_test=True,
-                depth_write=False,
-                blending=True,
-                additive=False,
+                commands,
+                program=program,
+                locations=locations,
+                label=f"band {profile}",
+            )
+            self._uniform_matrix(program, "uViewProjection", self._vp)
+            self._gpu_gl.uniform.uniform1f(locations.get("uScalar1d4"), 1.0)
+            self._apply_material_uniforms(
+                program,
+                uniforms,
+                locations=locations,
+            )
+            sampler_state = meta.get("sampler")
+            if not isinstance(sampler_state, Mapping):
+                raise RuntimeError(f"band {profile} 缺少 sampler")
+            sampler = self._recorded_sampler(
+                sampler_state,
+                owner=f"band {profile}",
+                allow_anisotropy=False,
+            )
+            apply_packed_textures(
+                self._gpu_gl.uniform,
+                program,
+                (0,),
+                {},
+                (texture_name,),
+                {texture_name: texture},
+                (sampler,),
             )
             vao.render(self._mgl.TRIANGLES, vertices=6)
+            self._gpu_gl.uniform.bind_sampler(0, None)
         finally:
             vao.release()
             position_buffer.release()
@@ -2063,7 +2273,30 @@ class ChunithmGlRenderer:
         del model
         program = self._program(binding.program)
         textures = tuple(self._texture(name) for name in binding.texture_names)
-        samplers = tuple(self._sampler(key) for key in binding.sampler_keys)
+        gpu = getattr(self, "_gpu_gl", None)
+        cache = getattr(self, "_sampler_cache", None)
+        if gpu is not None and cache is not None:
+            recorded_samplers = [
+                self._sampler_record(key) for key in binding.sampler_keys
+            ]
+            samplers = tuple(
+                slot_samplers(
+                    gpu.sampler,
+                    cache,
+                    recorded_samplers,
+                    len(binding.units),
+                    f"Model {binding.model} part {packet.mesh}",
+                )
+            )
+        else:
+            samplers = tuple(
+                self._sampler(
+                    key,
+                    owner=f"Model {binding.model} part {packet.mesh}",
+                    allow_anisotropy=False,
+                )
+                for key in binding.sampler_keys
+            )
         world = np.eye(4, dtype="f4")
         world[:3, :4] = np.asarray(packet.world, dtype="f4").reshape(3, 4)
         self._draw_mesh(
@@ -2073,15 +2306,16 @@ class ChunithmGlRenderer:
                 texture=textures[0] if textures else None,
                 uniforms=binding.uniforms,
                 world=world,
+                label=f"Note {binding.model} mesh {binding.mesh}",
                 commands=dict(binding.commands),
                 textures=tuple(textures),
                 texture_units=binding.units,
+                texture_names=binding.texture_names,
+                texture_by_name=dict(zip(binding.texture_names, textures, strict=True)),
                 samplers=samplers,
                 uv_transform=binding.uv_transform(),
+                clear_samplers_after=True,
             ),
-            blending=True,
-            depth_test=True,
-            depth_write=False,
             view_projection=self._field_vp,
         )
 
@@ -2097,19 +2331,11 @@ class ChunithmGlRenderer:
         sampler_state = meta.get("sampler")
         if not isinstance(sampler_state, Mapping):
             raise RuntimeError(f"band {band.profile} 缺少 sampler")
-        try:
-            sampler_key = (
-                int(sampler_state["addressU"]),
-                int(sampler_state["addressV"]),
-                int(sampler_state["minFilter"]),
-                int(sampler_state["magFilter"]),
-                int(sampler_state["mipFilter"]),
-                int(sampler_state["maxMipLevel"]),
-                int(sampler_state["maxAnisotropy"]),
-            )
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError(f"band {band.profile} sampler 不合法") from exc
-        sampler = self._sampler(sampler_key)
+        sampler = self._recorded_sampler(
+            sampler_state,
+            owner=f"band {band.profile}",
+            allow_anisotropy=False,
+        )
         positions = np.asarray(
             [(item.x, item.y, item.z) for item in band.vertices],
             dtype="f4",
@@ -2134,30 +2360,46 @@ class ChunithmGlRenderer:
             ],
         )
         try:
-            texture.use(0)
-            sampler.use(0)
-            self._uniform_matrix(program, "uViewProjection", self._field_vp)
-            self._set_uniform(program, "uTexture0", 0)
-            self._set_uniform(program, "uScalar1d4", band.scalar)
-            self._apply_material_uniforms(
+            commands = _commands(meta)
+            uniforms = meta.get("uniforms", {})
+            locations = resolve_uniforms(
+                self._gpu_gl.uniform,
                 program,
-                meta.get("uniforms", {}),
-                _commands(meta),
+                uniforms,
+                ("uViewProjection", "uScalar1d4", *DEVICE_UNIFORMS),
             )
             self._apply_render_state(
-                _commands(meta),
-                depth_test=True,
-                depth_write=False,
-                blending=True,
-                additive=False,
+                commands,
+                program=program,
+                locations=locations,
+                label=f"band {band.profile}",
+            )
+            self._uniform_matrix(program, "uViewProjection", self._field_vp)
+            self._gpu_gl.uniform.uniform1f(
+                locations.get("uScalar1d4"),
+                band.scalar,
+            )
+            self._apply_material_uniforms(
+                program,
+                uniforms,
+                locations=locations,
+            )
+            apply_packed_textures(
+                self._gpu_gl.uniform,
+                program,
+                (0,),
+                {},
+                (texture_name,),
+                {texture_name: texture},
+                (sampler,),
             )
             vao.render(self._mgl.TRIANGLES, vertices=len(band.vertices))
+            self._gpu_gl.uniform.bind_sampler(0, None)
         finally:
             vao.release()
             position_buffer.release()
             uv_buffer.release()
             color_buffer.release()
-            self.ctx.clear_samplers(0, 1)
 
     def _note_draws(self) -> list[SceneDraw]:
         if not self._approximate_effects:
@@ -2248,10 +2490,17 @@ class ChunithmGlRenderer:
                 pass_index=entry.pass_index,
                 key=entry.key,
                 depth=entry.depth,
-                action=lambda entry=entry: (entry.draw(), None)[1],
+                action=lambda entry=entry: self._draw_effect_entry(entry),
             )
             for entry in entries
         ]
+
+    def _draw_effect_entry(self, entry: Any) -> None:
+        """执行 effect packet 后使主 tracker 失效，避免沿用其外部状态写入。"""
+        try:
+            entry.draw()
+        finally:
+            self._device_state.invalidate()
 
     def _render_approximate_notes(self) -> None:
         """显式诊断模式；不得用于一比一产物。"""
@@ -2287,82 +2536,85 @@ class ChunithmGlRenderer:
         if program is None:
             return
         texture = self._texture("chu_notes_tap_01_v110")
-        for judgment in self._judgments:
-            age_ms = self._frame_ms - judgment.time_ms
-            if age_ms < -8.0 or age_ms > 240.0:
-                continue
-            progress = max(0.0, min(1.0, age_ms / 240.0))
-            note = self.score.notes[judgment.note_index]
-            x = lane_position(note.lane, note.width)
-            width = max(4.0, float(note.width) * 5.0 * (1.0 + progress * 1.6))
-            z = -55.0
-            alpha = 0.72 * (1.0 - progress)
-            vertices = np.array(
-                [
-                    x - width,
-                    -5.5,
-                    z,
-                    0.0,
-                    0.0,
-                    x + width,
-                    -5.5,
-                    z,
-                    1.0,
-                    0.0,
-                    x - width,
-                    5.5,
-                    z,
-                    0.0,
-                    1.0,
-                    x + width,
-                    -5.5,
-                    z,
-                    1.0,
-                    0.0,
-                    x + width,
-                    5.5,
-                    z,
-                    1.0,
-                    1.0,
-                    x - width,
-                    5.5,
-                    z,
-                    0.0,
-                    1.0,
-                ],
-                dtype="f4",
-            )
-            buffer = self.ctx.buffer(vertices.tobytes())
-            vao = self.ctx.vertex_array(
-                program,
-                [(buffer, "3f 2f", "aPosition", "aUv")],
-            )
-            try:
-                texture.use(0)
-                self._uniform_matrix(
-                    program,
-                    "uViewProjection",
-                    self._vp,
+        try:
+            for judgment in self._judgments:
+                age_ms = self._frame_ms - judgment.time_ms
+                if age_ms < -8.0 or age_ms > 240.0:
+                    continue
+                progress = max(0.0, min(1.0, age_ms / 240.0))
+                note = self.score.notes[judgment.note_index]
+                x = lane_position(note.lane, note.width)
+                width = max(4.0, float(note.width) * 5.0 * (1.0 + progress * 1.6))
+                z = -55.0
+                alpha = 0.72 * (1.0 - progress)
+                vertices = np.array(
+                    [
+                        x - width,
+                        -5.5,
+                        z,
+                        0.0,
+                        0.0,
+                        x + width,
+                        -5.5,
+                        z,
+                        1.0,
+                        0.0,
+                        x - width,
+                        5.5,
+                        z,
+                        0.0,
+                        1.0,
+                        x + width,
+                        -5.5,
+                        z,
+                        1.0,
+                        0.0,
+                        x + width,
+                        5.5,
+                        z,
+                        1.0,
+                        1.0,
+                        x - width,
+                        5.5,
+                        z,
+                        0.0,
+                        1.0,
+                    ],
+                    dtype="f4",
                 )
-                self._set_uniform(program, "uTexture0", 0)
-                self._set_uniform(
+                buffer = self.ctx.buffer(vertices.tobytes())
+                vao = self.ctx.vertex_array(
                     program,
-                    "uColorNear",
-                    (1.0, 0.86, 0.2, alpha),
+                    [(buffer, "3f 2f", "aPosition", "aUv")],
                 )
-                self._set_uniform(
-                    program,
-                    "uColorFar",
-                    (1.0, 0.86, 0.2, alpha),
-                )
-                self.ctx.enable(self._mgl.BLEND)
-                self.ctx.blend_func = self._mgl.SRC_ALPHA, self._mgl.ONE
-                self.ctx.enable(self._mgl.DEPTH_TEST)
-                self.fbo.depth_mask = False
-                vao.render(self._mgl.TRIANGLES, vertices=6)
-            finally:
-                vao.release()
-                buffer.release()
+                try:
+                    texture.use(0)
+                    self._uniform_matrix(
+                        program,
+                        "uViewProjection",
+                        self._vp,
+                    )
+                    self._set_uniform(program, "uTexture0", 0)
+                    self._set_uniform(
+                        program,
+                        "uColorNear",
+                        (1.0, 0.86, 0.2, alpha),
+                    )
+                    self._set_uniform(
+                        program,
+                        "uColorFar",
+                        (1.0, 0.86, 0.2, alpha),
+                    )
+                    self.ctx.enable(self._mgl.BLEND)
+                    self.ctx.blend_func = self._mgl.SRC_ALPHA, self._mgl.ONE
+                    self.ctx.enable(self._mgl.DEPTH_TEST)
+                    self.fbo.depth_mask = False
+                    vao.render(self._mgl.TRIANGLES, vertices=6)
+                finally:
+                    vao.release()
+                    buffer.release()
+        finally:
+            self._device_state.invalidate()
 
     def _compose_judgment_overlay(self, frame: np.ndarray) -> np.ndarray:
         """合成自动判定文字、火花与冲击环。
@@ -2513,8 +2765,16 @@ class ChunithmGlRenderer:
         self.ctx.enable(self._mgl.BLEND | self._mgl.DEPTH_TEST)
         self.ctx.depth_func = "<="
         self.fbo.depth_mask = True
-        self.fbo.color_mask = (True, True, True, True)
+        gpu = getattr(self, "_gpu_gl", None)
+        if gpu is not None:
+            gpu.device.color_mask(True, True, True, True)
+        else:
+            # 轻量合同测试只提供 Framebuffer 属性；真实 GL 路径走上方的原生调用。
+            self.fbo.color_mask = (True, True, True, True)
         self.ctx.scissor = None
+        device_state = getattr(self, "_device_state", None)
+        if device_state is not None:
+            device_state.invalidate()
         # 关闭背景并隐藏 Stage 后，画布基准仍是纯黑；轨道/墙体自己提供所有层次。
         self.ctx.clear(0.0, 0.0, 0.0, 1.0, depth=1.0)
 
@@ -2570,12 +2830,17 @@ class ChunithmGlRenderer:
 
     def _capture_effect_snapshot(self) -> None:
         """在首个 pass 16 snapshot effect 前冻结场景颜色与深度。"""
-        self._effect_snapshot_fbo.use()
-        self.ctx.copy_framebuffer(self._effect_snapshot_fbo, self.fbo)
+        self._effect_depth_snapshot.capture(
+            self.fbo,
+            self.width,
+            self.height,
+        )
+        self._effect_color_snapshot.capture()
         self.fbo.use()
+        self._device_state.invalidate()
         if self._effect_gl is not None:
-            self._effect_gl.set_scene_depth(self._effect_depth_snapshot)
-            self._effect_gl.set_scene_color(self._effect_snapshot_color)
+            self._effect_gl.set_scene_depth(self._effect_depth_snapshot.binding)
+            self._effect_gl.set_scene_color(self._effect_color_snapshot.binding)
 
     def set_hud(self, *, score: int, combo: int) -> None:
         """设置下一帧 HUD 的分数与连击。"""
@@ -2722,12 +2987,13 @@ def _commands(source: Mapping[str, Any]) -> dict[int, int]:
     result: dict[int, int] = {}
     for row in raw:
         if (
-            isinstance(row, list)
-            and len(row) == 2
-            and type(row[0]) is int
-            and type(row[1]) is int
+            not isinstance(row, (list, tuple))
+            or len(row) != 2
+            or type(row[0]) is not int
+            or type(row[1]) is not int
         ):
-            result[row[0]] = row[1]
+            raise RuntimeError("renderState.commands 包含非法二元组")
+        result[row[0]] = row[1]
     return result
 
 
