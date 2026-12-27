@@ -334,8 +334,18 @@ class StageShadowTargets:
             from .stage_post_runtime import create_post_program
 
             self._blur = create_post_program(self.gl, SHADOW_GAUSS_SHADER)
-            self._direction = self._blur.uniforms.get("direction")
-            self._weights = self._blur.uniforms.get("weights")
+            self._direction = _call(
+                self.gl,
+                "getUniformLocation",
+                self._blur.program,
+                "direction",
+            )
+            self._weights = _call(
+                self.gl,
+                "getUniformLocation",
+                self._blur.program,
+                "weights",
+            )
             self._vao = _call(self.gl, "createVertexArray")
         return self._blur
 

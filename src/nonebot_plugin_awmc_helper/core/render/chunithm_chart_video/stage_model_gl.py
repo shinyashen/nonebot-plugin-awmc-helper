@@ -271,7 +271,7 @@ class StageModelGl:
             self._set_integer(f"shadowImage{index}", unit)
         self._set_integer("rimMaskImage", 13)
         self._set_integer("shadowMomentImage", 15)
-        self._bindings: dict[int, tuple[Any, StageModelShapeBinding]] = {}
+        self._bindings: dict[Any, tuple[Any, StageModelShapeBinding]] = {}
         self._closed = False
 
     def _set_integer(self, name: str, value: int) -> None:
@@ -293,19 +293,34 @@ class StageModelGl:
         values = np.asarray(palette, dtype="f4").reshape(-1)
         if len(values) != STAGE_MAX_BONES * 12:
             raise ValueError("Stage skin palette 必须是 64 个 affine 关节")
-        self.uniform("skinRows").write(values.tobytes())
+        uniform = self.uniform("skinRows")
+        if uniform is None:
+            raise RuntimeError("Stage model shader 缺少 skinRows uniform")
+        uniform.write(values.tobytes())
 
-    def bind_shape(self, shape: Any, material: Any) -> StageModelShapeBinding:
+    def bind_shape(
+        self,
+        shape: Any,
+        material: Any,
+        *,
+        vertices: bytes | None = None,
+        cache_key: Any | None = None,
+    ) -> StageModelShapeBinding:
         if self._closed:
             raise RuntimeError("Stage model GL 资源已释放")
-        existing = self._bindings.get(id(shape))
-        if existing is not None and existing[0] is shape:
+        key = id(shape) if cache_key is None else cache_key
+        existing = self._bindings.get(key)
+        if existing is not None and (
+            existing[0] is shape if cache_key is None else True
+        ):
             return existing[1]
         attributes = stage_shape_attributes(shape, material)
         stride = int(shape.stride)
         if stride <= 0:
             raise ValueError(f"Stage shape {shape_name(shape)}: stride 非正")
-        vertex_buffer = self.context.buffer(bytes(shape.vertices))
+        vertex_buffer = self.context.buffer(
+            bytes(shape.vertices) if vertices is None else bytes(vertices)
+        )
         indices = np.ascontiguousarray(shape.indices)
         if indices.dtype not in (np.dtype("u2"), np.dtype("u4")):
             if len(indices) and (int(indices.min()) < 0 or int(indices.max()) > 0xFFFF):
@@ -352,7 +367,7 @@ class StageModelGl:
             has_weight1=_element(shape, _SECOND_BLEND_WEIGHTS, 0) is not None,
             texture_slot_count=len(shape.textures),
         )
-        self._bindings[id(shape)] = (shape, binding)
+        self._bindings[key] = (shape, binding)
         return binding
 
     def bind_instance_attributes(self, binding: StageModelShapeBinding) -> None:

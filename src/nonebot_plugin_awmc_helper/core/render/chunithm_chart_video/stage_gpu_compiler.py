@@ -143,6 +143,7 @@ from .stage_gpu_provider import (
     StageEvaluatedScene,
     StageReflectionRequest,
 )
+from .stage_model_shader import BLEND_TEXTURE_UNITS
 from .stage_nodes_ribbon import (
     RIBBON_TYPE,
     RIBBON_102_TYPE,
@@ -2957,7 +2958,13 @@ class _StagePlanBuilder:
             routes.append((5, int(material.incandescence_map.slot), False))
         if material.blend_maps:
             for index, blend_map in enumerate(material.blend_maps):
-                routes.append((6 + index, int(blend_map.slot), False))
+                routes.append(
+                    (
+                        BLEND_TEXTURE_UNITS[index],
+                        int(blend_map.slot),
+                        False,
+                    )
+                )
         result: list[StageTextureRequirement] = []
         cube_textures = request.resources.cube_textures
         textures = request.resources.textures
@@ -4314,6 +4321,7 @@ def _upload_stage_resources(context: Any) -> Any:
         textures.dispose()
         raise
     context.cleanup.push(textures.dispose)
+    context.cleanup.push(compiler.dispose)
     return StageUploadedPresentation(
         stage_compiler=compiler,
         uploaded_textures=textures.textures,

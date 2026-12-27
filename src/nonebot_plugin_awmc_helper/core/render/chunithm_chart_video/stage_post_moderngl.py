@@ -333,6 +333,11 @@ class _NativeLibrary:
             [ctypes.c_uint] * 1 + [ctypes.c_int] * 4 + [ctypes.c_int] * 4,
             None,
         )
+        self._set(
+            "glPolygonOffset",
+            [ctypes.c_float, ctypes.c_float],
+            None,
+        )
 
     def __getattr__(self, name: str) -> Any:
         # _set 动态绑定 ctypes 函数；该回退只服务静态类型检查与显式查询。
@@ -430,7 +435,9 @@ class StagePostNativeGl:
     TRIANGLES = 0x0004
     UNPACK_ALIGNMENT = 0x0CF5
     VIEWPORT = 0x0BA2
-    COLOR = 0x1802
+    COLOR = 0x1800
+    DEPTH = 0x1801
+    STENCIL = 0x1802
 
     def __init__(
         self,
@@ -542,15 +549,15 @@ class StagePostNativeGl:
         )
 
     def uniform1i(self, location: int, value: int) -> None:
-        if int(location) >= 0:
+        if location is not None and int(location) >= 0:
             self._gl.glUniform1i(int(location), int(value))
 
     def uniform1f(self, location: int, value: float) -> None:
-        if int(location) >= 0:
+        if location is not None and int(location) >= 0:
             self._gl.glUniform1f(int(location), float(value))
 
     def uniform2f(self, location: int, first: float, second: float) -> None:
-        if int(location) >= 0:
+        if location is not None and int(location) >= 0:
             self._gl.glUniform2f(
                 int(location),
                 float(first),
@@ -565,7 +572,7 @@ class StagePostNativeGl:
         third: float,
         fourth: float,
     ) -> None:
-        if int(location) >= 0:
+        if location is not None and int(location) >= 0:
             self._gl.glUniform4f(
                 int(location),
                 float(first),
@@ -589,7 +596,7 @@ class StagePostNativeGl:
             array = array[int(offset) :]
         if count is not None:
             array = array[: int(count)]
-        if int(location) >= 0:
+        if location is not None and int(location) >= 0:
             self._gl.glUniform4fv(
                 int(location),
                 len(array) // 4,
@@ -607,7 +614,7 @@ class StagePostNativeGl:
         function: str,
     ) -> None:
         array = np.ascontiguousarray(values, dtype=np.float32).reshape(-1)
-        if int(location) >= 0:
+        if location is not None and int(location) >= 0:
             getattr(self._gl, function)(
                 int(location),
                 len(array) // width,
@@ -876,6 +883,9 @@ class StagePostNativeGl:
     def draw_arrays(self, mode: int, first: int, count: int) -> None:
         self._gl.glDrawArrays(int(mode), int(first), int(count))
 
+    def polygon_offset(self, slope: float, bias: float) -> None:
+        self._gl.glPolygonOffset(float(slope), float(bias))
+
     def clear_buffer_fv(
         self,
         buffer: int,
@@ -1008,6 +1018,9 @@ class StagePostNativeGl:
 
     def clearBufferfv(self, buffer: int, draw_buffer: int, values: Any) -> None:
         self.clear_buffer_fv(buffer, draw_buffer, values)
+
+    def polygonOffset(self, slope: float, bias: float) -> None:
+        self.polygon_offset(slope, bias)
 
     def copyTexSubImage3D(
         self,
