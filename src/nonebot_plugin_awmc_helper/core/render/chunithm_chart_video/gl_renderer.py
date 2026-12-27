@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import random
-from bisect import bisect_right
+from types import SimpleNamespace
 from typing import Any, cast
 from pathlib import Path
 from dataclasses import replace, dataclass
@@ -36,6 +36,7 @@ from .effects_gl import (
     upload_effect_texture_pngs,
 )
 from .gl_sampler import apply_sampler_address_modes
+from .note_space import ScrollTable
 from .air_runtime import AirRuntime
 from .effect_scene import EffectScene
 from .field_camera import read_field_camera_frame
@@ -60,6 +61,7 @@ from .gpu_uniforms import (
 )
 from .note_runtime import NoteRuntime, NoteInstance, note_depth
 from .bands_runtime import BandDraw
+from .field_barlines import barline_scale, create_barline_positions
 from .gpu_device_state import (
     DEVICE_UNIFORMS,
     DeviceState,
@@ -903,6 +905,12 @@ class ChunithmGlRenderer:
                 float(np.float32(score.timeline.ms_at_tick(tick)))
                 for tick in barline_ticks(score.timeline, last_tick)
             )
+            self._barline_score = SimpleNamespace(
+                timeline=score.timeline,
+                bar_times=self._barline_times_ms,
+                scroll=ScrollTable(),
+            )
+            self._barline_positions = create_barline_positions()
             self._note_runtime = NoteRuntime(
                 assets.main,
                 score,
@@ -1759,38 +1767,13 @@ class ChunithmGlRenderer:
         base_sort_world3x4 = order.sort_world3x4
         result: list[SceneDraw] = []
         seconds = float(np.float32(self._frame_ms / 1000.0))
-        now_frames = float(np.float32(seconds * 60.0))
-        now_ms = float(np.float32(now_frames * _MS_PER_FRAME))
-        first = max(1, bisect_right(self._barline_times_ms, now_ms))
-        for time_ms in self._barline_times_ms[first : first + 512]:
-            time_frames = float(np.float32(time_ms * _FRAMES_PER_MS))
-            queried_ms = float(np.float32(time_frames * _MS_PER_FRAME))
-            integrated = timeline_integral_ms(
-                self.score.timeline,
-                0,
-                now_ms,
-                queried_ms,
-            )
-            window_delta = float(
-                np.float32(
-                    np.float32(np.float32(integrated * _FRAMES_PER_MS)) - now_frames
-                )
-            )
-            if not -550.0 <= _depth_from_frame_delta(window_delta) <= 550.0:
-                continue
-            final_integral = timeline_integral_ms(
-                self.score.timeline,
-                0,
-                now_ms,
-                time_ms,
-            )
-            final_delta = float(
-                np.float32(np.float32(final_integral - now_ms) * _FRAMES_PER_MS)
-            )
-            z = _depth_from_frame_delta(final_delta)
-            if not -550.0 <= z <= 40.0:
-                continue
-            scale = _barline_scale(self._vp, z)
+        for z in self._barline_positions(
+            self._barline_score,
+            seconds,
+            28,
+            1.0,
+        ):
+            scale = barline_scale(self._vp, z)
             world = base_world.copy()
             world[2, 2] = scale
             world[2, 3] = z
@@ -3207,20 +3190,7 @@ def _model_units(pack: Pack, model_id: int) -> float:
 
 
 def _barline_scale(view_projection: np.ndarray, z: float) -> float:
-    m = view_projection
-    y = np.float32(np.float32(m[6] * z + m[7]) / np.float32(m[14] * z + m[15]))
-
-    def ground_z(screen_y: float) -> float:
-        denominator = np.float32(screen_y * m[14] - m[6])
-        return float(np.float32(m[7] - screen_y * m[15]) / denominator)
-
-    offset = np.float32(10 / 1080)
-    return float(
-        np.float32(
-            np.float32(ground_z(y - offset) - ground_z(y + offset))
-            * np.float32(0.3448275625705719)
-        )
-    )
+    return barline_scale(view_projection, z)
 
 
 def probe_gl(backend: str = "egl") -> dict[str, str]:
