@@ -10,3 +10,7 @@ lod = "lod" # max_lod / sampler LOD 参数
 AER = "AER" # 落雪判定配置 PROGJUDGE_AER
 aer = "aer" # prog_judge_aer / judge interval 参数
 FILS = "FILS" # Stage AFB 容器区块标签
+MIS = "MIS" # 落雪 JudgeTiming.ini 的 FAST_MIS / LATE_MIS 键
+mis = "mis" # JudgeTiming.ini 键名大小写归一后的领域词
+JUS = "JUS" # 落雪 JudgeTiming.ini 的 FAST_JUS / LATE_JUS 键
+jus = "jus" # JudgeTiming.ini 键名大小写归一后的领域词
