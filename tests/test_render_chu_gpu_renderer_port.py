@@ -701,7 +701,10 @@ def test_clear_frame_uses_native_color_mask_and_invalidates_device_tracker():
     assert events[-1] == ("clear",)
 
 
-def test_effect_snapshot_capture_binds_gpu_snapshots_and_restores_target():
+def test_effect_snapshot_capture_is_lazy_and_binds_gpu_snapshots(monkeypatch):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        gl_renderer as renderer_module,
+    )
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
         ChunithmGlRenderer,
     )
@@ -715,6 +718,13 @@ def test_effect_snapshot_capture_binds_gpu_snapshots_and_restores_target():
 
         def capture(self, *args: Any) -> None:
             events.append((self.name, "capture", *args))
+
+    def create_snapshot(name: str, binding: str):
+        def factory(_context: Any) -> _Snapshot:
+            events.append((name, "create"))
+            return _Snapshot(name, binding)
+
+        return factory
 
     class _Fbo:
         def use(self) -> None:
@@ -734,19 +744,84 @@ def test_effect_snapshot_capture_binds_gpu_snapshots_and_restores_target():
     renderer = object.__new__(ChunithmGlRenderer)
     renderer.width = 640
     renderer.height = 360
+    renderer.ctx = object()  # type: ignore[assignment]
     renderer.fbo = _Fbo()  # type: ignore[assignment]
-    renderer._effect_depth_snapshot = _Snapshot("depth", "depth-binding")
-    renderer._effect_color_snapshot = _Snapshot("color", "color-binding")
+    renderer._effect_depth_snapshot = None
+    renderer._effect_color_snapshot = None
     renderer._effect_gl = _EffectGl()  # type: ignore[assignment]
     renderer._device_state = _State()  # type: ignore[assignment]
+    monkeypatch.setattr(
+        renderer_module,
+        "create_depth_snapshot",
+        create_snapshot("depth", "depth-binding"),
+    )
+    monkeypatch.setattr(
+        renderer_module,
+        "create_color_snapshot",
+        create_snapshot("color", "color-binding"),
+    )
 
-    renderer._capture_effect_snapshot()
+    renderer._capture_effect_depth_snapshot()
+    renderer._capture_effect_depth_snapshot()
+    renderer._capture_effect_color_snapshot()
+    renderer._capture_effect_color_snapshot()
 
     assert events == [
+        ("depth", "create"),
         ("depth", "capture", renderer.fbo, 640, 360),
-        ("color", "capture"),
         ("fbo", "use"),
         ("device", "invalidate"),
         ("effect", "depth", "depth-binding"),
+        ("depth", "capture", renderer.fbo, 640, 360),
+        ("fbo", "use"),
+        ("device", "invalidate"),
+        ("effect", "depth", "depth-binding"),
+        ("color", "create"),
+        ("color", "capture"),
+        ("fbo", "use"),
+        ("device", "invalidate"),
+        ("effect", "color", "color-binding"),
+        ("color", "capture"),
+        ("fbo", "use"),
+        ("device", "invalidate"),
         ("effect", "color", "color-binding"),
     ]
+
+
+def test_effect_scene_draw_preserves_snapshot_requirements(monkeypatch):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        gl_renderer as renderer_module,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
+        ChunithmGlRenderer,
+        _EffectSceneDraw,
+    )
+
+    prepared = SimpleNamespace(
+        pass_index=16,
+        key=0x100,
+        depth=-10.0,
+        requires_depth_snapshot=True,
+        requires_color_snapshot=True,
+        draw=lambda: None,
+    )
+    renderer = object.__new__(ChunithmGlRenderer)
+    renderer.width = 640
+    renderer.height = 360
+    renderer._frame_ms = 0.0
+    renderer._field_camera = object()
+    renderer._field_sort_depth = object()
+    renderer._effect_scene = SimpleNamespace(packets_at_fraction=lambda _seconds: ())
+    renderer._effect_gl = SimpleNamespace(prepare=lambda _packets, _frame: (prepared,))
+    monkeypatch.setattr(
+        renderer_module,
+        "EffectGlFrame",
+        lambda **kwargs: SimpleNamespace(**kwargs),
+    )
+
+    entries = renderer._effect_draws()
+
+    assert len(entries) == 1
+    assert isinstance(entries[0], _EffectSceneDraw)
+    assert entries[0].requires_depth_snapshot
+    assert entries[0].requires_color_snapshot

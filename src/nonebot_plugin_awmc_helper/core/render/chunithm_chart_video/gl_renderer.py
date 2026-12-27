@@ -670,6 +670,14 @@ class _FieldStaticDraw:
 
 
 @dataclass(frozen=True, slots=True)
+class _EffectSceneDraw(SceneDraw):
+    """携带 effect 快照需求字段的统一队列项。"""
+
+    requires_depth_snapshot: bool = False
+    requires_color_snapshot: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class _FieldOrder:
     pass_index: int
     key: int
@@ -780,8 +788,8 @@ class ChunithmGlRenderer:
                 depth_attachment=self._fbo_depth,
             )
             self._owned.append(self.fbo)
-            self._effect_depth_snapshot: DepthSnapshot = create_depth_snapshot(self.ctx)
-            self._effect_color_snapshot: ColorSnapshot = create_color_snapshot(self.ctx)
+            self._effect_depth_snapshot: DepthSnapshot | None = None
+            self._effect_color_snapshot: ColorSnapshot | None = None
             self._gpu_gl = ModernglGpuRuntime(self.ctx, self.fbo)
             self._device_state: DeviceState = create_device_state(self._gpu_gl.device)
             self._sampler_cache: SamplerCache = create_sampler_cache(
@@ -878,7 +886,6 @@ class ChunithmGlRenderer:
                     self.ctx,
                     framebuffer=self.fbo,
                 )
-                self._effect_gl.set_scene_depth(self._effect_depth_snapshot.binding)
                 if effect_textures is not None:
                     upload_effect_texture_pngs(self._effect_gl, effect_textures)
             elif effect_textures is not None:
@@ -895,10 +902,14 @@ class ChunithmGlRenderer:
         if self._effect_gl is not None:
             self._effect_gl.close()
             self._effect_gl = None
-        if hasattr(self, "_effect_depth_snapshot"):
-            self._effect_depth_snapshot.dispose()
-        if hasattr(self, "_effect_color_snapshot"):
-            self._effect_color_snapshot.dispose()
+        depth_snapshot = getattr(self, "_effect_depth_snapshot", None)
+        if depth_snapshot is not None:
+            depth_snapshot.dispose()
+            self._effect_depth_snapshot = None
+        color_snapshot = getattr(self, "_effect_color_snapshot", None)
+        if color_snapshot is not None:
+            color_snapshot.dispose()
+            self._effect_color_snapshot = None
         sampler_cache = getattr(self, "_sampler_cache", None)
         if sampler_cache is not None:
             try:
@@ -2485,15 +2496,29 @@ class ChunithmGlRenderer:
             depth=self._field_sort_depth,
         )
         entries = self._effect_gl.prepare(packets, frame)
-        return [
-            scene_draw(
+        result: list[SceneDraw] = []
+        for entry in entries:
+            draw = scene_draw(
                 pass_index=entry.pass_index,
                 key=entry.key,
                 depth=entry.depth,
                 action=lambda entry=entry: self._draw_effect_entry(entry),
             )
-            for entry in entries
-        ]
+            result.append(
+                _EffectSceneDraw(
+                    draw.pass_index,
+                    draw.key,
+                    draw.depth,
+                    draw.action,
+                    requires_depth_snapshot=bool(
+                        getattr(entry, "requires_depth_snapshot", False)
+                    ),
+                    requires_color_snapshot=bool(
+                        getattr(entry, "requires_color_snapshot", False)
+                    ),
+                )
+            )
+        return result
 
     def _draw_effect_entry(self, entry: Any) -> None:
         """执行 effect packet 后使主 tracker 失效，避免沿用其外部状态写入。"""
@@ -2791,21 +2816,27 @@ class ChunithmGlRenderer:
             *self._effect_draws(),
         ]
         ordered = order_draws(entries)
-        effect_snapshot_ready = False
+        depth_needed = any(
+            getattr(draw, "requires_depth_snapshot", False) for draw in ordered
+        )
+        depth_snapshot_ready = False
+        color_snapshot_ready = False
         for draw in ordered:
-            needs_effect_snapshot = getattr(
-                draw, "requires_depth_snapshot", False
-            ) or getattr(draw, "requires_color_snapshot", False)
-            if needs_effect_snapshot and draw.pass_index < 16:
-                raise RuntimeError("effect snapshot sampling 必须在 pass 16 或之后提交")
+            needs_depth = bool(getattr(draw, "requires_depth_snapshot", False))
+            needs_color = bool(getattr(draw, "requires_color_snapshot", False))
+            if needs_depth and draw.pass_index < 16:
+                raise RuntimeError("深度快照只服务 pass 16 及之后")
             if (
                 self._effect_gl is not None
-                and needs_effect_snapshot
-                and not effect_snapshot_ready
+                and depth_needed
+                and not depth_snapshot_ready
                 and draw.pass_index >= 16
             ):
-                self._capture_effect_snapshot()
-                effect_snapshot_ready = True
+                self._capture_effect_depth_snapshot()
+                depth_snapshot_ready = True
+            if self._effect_gl is not None and needs_color and not color_snapshot_ready:
+                self._capture_effect_color_snapshot()
+                color_snapshot_ready = True
             draw.draw()
         if self._approximate_effects:
             self._render_effects()
@@ -2828,18 +2859,28 @@ class ChunithmGlRenderer:
             frame = composite_hud_over(frame, hud)
         return np.ascontiguousarray(frame).tobytes()
 
-    def _capture_effect_snapshot(self) -> None:
-        """在首个 pass 16 snapshot effect 前冻结场景颜色与深度。"""
+    def _capture_effect_depth_snapshot(self) -> None:
+        """在首个 pass 16 绘制前按需冻结场景深度。"""
+        if self._effect_depth_snapshot is None:
+            self._effect_depth_snapshot = create_depth_snapshot(self.ctx)
         self._effect_depth_snapshot.capture(
             self.fbo,
             self.width,
             self.height,
         )
-        self._effect_color_snapshot.capture()
         self.fbo.use()
         self._device_state.invalidate()
         if self._effect_gl is not None:
             self._effect_gl.set_scene_depth(self._effect_depth_snapshot.binding)
+
+    def _capture_effect_color_snapshot(self) -> None:
+        """在首个 refraction effect 前按需冻结场景颜色。"""
+        if self._effect_color_snapshot is None:
+            self._effect_color_snapshot = create_color_snapshot(self.ctx)
+        self._effect_color_snapshot.capture()
+        self.fbo.use()
+        self._device_state.invalidate()
+        if self._effect_gl is not None:
             self._effect_gl.set_scene_color(self._effect_color_snapshot.binding)
 
     def set_hud(self, *, score: int, combo: int) -> None:
