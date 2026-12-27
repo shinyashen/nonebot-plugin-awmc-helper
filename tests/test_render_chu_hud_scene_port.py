@@ -496,3 +496,101 @@ def test_hud_scene_text_assembly_uses_prepared_glyph_and_fallback_colors():
         output.positions.reshape(6, 3),
         glyph.vertices,
     )
+
+
+def test_hud_scene_typed_contracts_drive_prepare_geometry_and_assembly():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud_scene import (
+        HudView,
+        HudChart,
+        HudScene,
+        HudTexture,
+        HudMaterial,
+        HudSampling,
+        HudFixedSlot,
+        HudSceneMeta,
+        HudChoiceSlot,
+        HudNumberSlot,
+        assemble_hud,
+        prepare_hud_chart,
+        create_hud_geometry,
+    )
+
+    meta = HudSceneMeta(
+        view=HudView(1920, 1080),
+        textures=(
+            HudTexture(
+                "panel",
+                1,
+                1,
+                {"kind": "packed", "offset": 0, "length": 4},
+            ),
+        ),
+        materials=(
+            HudMaterial(
+                texture=0,
+                sampling=HudSampling(
+                    "nearest",
+                    "nearest",
+                    "clamp",
+                    "clamp",
+                ),
+                blend=0,
+            ),
+        ),
+        fonts=(),
+        primitives={"count": 1, "offset": 0},
+        gauge_limit=12000,
+        slots=(HudFixedSlot(first=0, count=1),),
+    )
+    scene = HudScene(
+        meta=meta,
+        positions=np.zeros(18, dtype=np.float32),
+        uvs=np.zeros(12, dtype=np.float32),
+        secondary_uvs=np.zeros(12, dtype=np.float32),
+        multiply=np.zeros(24, dtype=np.uint8),
+        add=np.zeros(24, dtype=np.uint8),
+        materials=np.zeros(1, dtype=np.uint16),
+        fonts=(),
+        capacity=1,
+        bytes=b"",
+    )
+    chart = HudChart(
+        title="Title",
+        artist="Artist",
+        difficulty="MASTER",
+        raw_level=15,
+        level_decimal=0,
+        ex_type=0,
+        jacket=False,
+        speed_row=28,
+    )
+    state = prepare_hud_chart(scene, chart)
+    assert state.choices["difficulty"] == "MASTER"
+    geometry = create_hud_geometry(scene)
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud_scene import (
+        HudValues,
+    )
+
+    assemble_hud(
+        scene,
+        state,
+        HudValues(0, 0, 0, (0, 0, 0, 0)),
+        geometry,
+    )
+    assert geometry.count == 1
+    # 额外构造可重复使用的 typed number/choice 槽位，避免只验证被选中分支。
+    choice = HudChoiceSlot(
+        key="jacket",
+        variants={"none": (0, 0), "jacket": (0, 1)},
+    )
+    number = HudNumberSlot(
+        value="score",
+        profile=_number_profile(digits=2),
+        matrix=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+        y_down=False,
+        references=({"material": 0, "uvs": [0] * 8},),
+        multiply=((255, 255, 255, 255),) * 6,
+        add=((0, 0, 0, 0),) * 6,
+    )
+    assert choice.type == "choice"
+    assert number.type == "number"

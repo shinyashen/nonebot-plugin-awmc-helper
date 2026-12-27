@@ -207,21 +207,20 @@ class HudRenderer:
             if image is None:
                 continue
             texture = self._textures[index]
-            if (
-                _get(self._meta.textures[index], "channels", default=None)
-                == "luminance-alpha"
-            ):
+            texture_meta = self._texture_meta(index)
+            if _get(texture_meta, "channels", default=None) == "luminance-alpha":
                 self._upload_luminance_alpha(
                     image,
-                    self._meta.textures[index].width,
-                    self._meta.textures[index].height,
+                    _get(texture_meta, "width"),
+                    _get(texture_meta, "height"),
                     texture,
                 )
             else:
                 self._upload(image, texture)
 
         self._materials = [
-            self._material_state(material) for material in self._meta.materials
+            self._material_state(material)
+            for material in self._meta_sequence("materials")
         ]
         self._vao = self._own(
             gl.create_vertex_array(),
@@ -267,6 +266,15 @@ class HudRenderer:
     @property
     def _meta(self) -> Any:
         return self._scene.meta
+
+    def _meta_sequence(self, name: str) -> Sequence[Any]:
+        value = _get(self._meta, name, default=())
+        if not isinstance(value, Sequence):
+            raise TypeError(f"HUD scene meta.{name} must be a sequence")
+        return value
+
+    def _texture_meta(self, index: int) -> Any:
+        return self._meta_sequence("textures")[index]
 
     def _upload(self, image: Any, texture: Any) -> None:
         gl = self._gl
@@ -439,7 +447,8 @@ class HudRenderer:
         texture = self._textures[texture_index] if texture_index >= 0 else None
         if texture_index >= 0 and texture is None:
             raise ValueError(
-                f"Interface texture {self._meta.textures[texture_index].id} missing"
+                "Interface texture "
+                f"{_get(self._texture_meta(texture_index), 'id')} missing"
             )
         secondary_spec = _get(material, "secondary", default=None)
         secondary = None
@@ -448,7 +457,8 @@ class HudRenderer:
             secondary = self._textures[secondary_index]
             if secondary is None:
                 raise ValueError(
-                    f"Interface texture {self._meta.textures[secondary_index].id} missing"
+                    "Interface texture "
+                    f"{_get(self._texture_meta(secondary_index), 'id')} missing"
                 )
         blend_kind = _get(material, "blend", default=0)
         if blend_kind == 0:
@@ -474,14 +484,14 @@ class HudRenderer:
             "blend": blend,
             "luminance_alpha": (
                 texture_index >= 0
-                and _get(self._meta.textures[texture_index], "channels")
+                and _get(self._texture_meta(texture_index), "channels")
                 == "luminance-alpha"
             ),
             "secondary_luminance_alpha": (
                 secondary_spec is not None
                 and secondary is not None
                 and _get(
-                    self._meta.textures[int(_get(secondary_spec, "texture"))],
+                    self._texture_meta(int(_get(secondary_spec, "texture"))),
                     "channels",
                 )
                 == "luminance-alpha"
@@ -600,10 +610,11 @@ class HudRenderer:
             [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
         )
         gl.uniform_1i(self._uniforms["uSource2d"], 1)
+        view = _get(self._meta, "view")
         gl.uniform_2f(
             self._uniforms["uScreenParam"],
-            self._meta.view.width / 2,
-            self._meta.view.height / 2,
+            _get(view, "width") / 2,
+            _get(view, "height") / 2,
         )
         gl.uniform_2f(
             self._uniforms["uPixelCenter"],
@@ -701,11 +712,12 @@ class HudRenderer:
         texture = self._textures[index]
         if texture is None:
             raise ValueError(f"Interface texture {index} was never loaded")
-        if _get(self._meta.textures[index], "channels") == "luminance-alpha":
+        texture_meta = self._texture_meta(index)
+        if _get(texture_meta, "channels") == "luminance-alpha":
             self._upload_luminance_alpha(
                 image,
-                self._meta.textures[index].width,
-                self._meta.textures[index].height,
+                _get(texture_meta, "width"),
+                _get(texture_meta, "height"),
                 texture,
             )
         else:

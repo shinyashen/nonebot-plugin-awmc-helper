@@ -6,11 +6,12 @@ number/gauge 规则分别复用 :mod:`hud_text_layout` 与 :mod:`hud_values`。
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal, ClassVar, TypeAlias
 from dataclasses import dataclass
 from collections.abc import Mapping, Sequence
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from .pack import Pack
 from .hud_font import decode_hud_font
@@ -43,7 +44,7 @@ _COUNT_VALUES = ("justiceCritical", "justice", "attack", "miss")
 class HudScene:
     """一个 HUD pack entry 展开后的固定顶点列与字体。"""
 
-    meta: Mapping[str, Any]
+    meta: Mapping[str, Any] | "HudSceneMeta"
     positions: np.ndarray
     uvs: np.ndarray
     secondary_uvs: np.ndarray
@@ -53,6 +54,199 @@ class HudScene:
     fonts: tuple[HudFont, ...]
     capacity: int
     bytes: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class HudSampling:
+    """纹理采样器状态；字段名对应 pack 的 snake_case 记录。"""
+
+    min_filter: Literal["nearest", "linear"]
+    mag_filter: Literal["nearest", "linear"]
+    wrap_s: Literal["repeat", "clamp"]
+    wrap_t: Literal["repeat", "clamp"]
+
+
+@dataclass(frozen=True, slots=True)
+class HudTexture:
+    """HUD 引用的一张发布图、曲绘或 scene 内嵌纹理。"""
+
+    id: str
+    width: int
+    height: int
+    source: Any
+    channels: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HudSecondaryMaterial:
+    """HUD 的第二纹理与混合状态。"""
+
+    texture: int
+    blend_mode: Literal[9, 10, 11, 12]
+    sampling: HudSampling | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HudMaterial:
+    """一项 HUD material 主/次纹理、采样与 blend。"""
+
+    texture: int = -1
+    sampling: HudSampling | None = None
+    blend: Literal[0, 3, 4] = 0
+    secondary: HudSecondaryMaterial | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HudView:
+    """HUD 固定的逻辑界面尺寸。"""
+
+    width: int
+    height: int
+
+
+@dataclass(frozen=True, slots=True)
+class HudVertexColors:
+    """六个顶点的 multiply/add RGBA byte。"""
+
+    multiply: Sequence[Sequence[int]] | np.ndarray
+    add: Sequence[Sequence[int]] | np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class HudGaugeHead:
+    """gauge fill 末端的动态指针。"""
+
+    first: int
+    parent: Sequence[float] | np.ndarray
+    vertices: Sequence[float] | np.ndarray
+    y: float
+    scale_y: float
+    x: Sequence[Sequence[float]] | np.ndarray
+    scale_x: Sequence[Sequence[float]] | np.ndarray
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HudFixedSlot:
+    type: Literal["fixed"] = "fixed"
+    first: int
+    count: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HudChoiceSlot:
+    type: Literal["choice"] = "choice"
+    key: str
+    variants: Mapping[str, tuple[int, int]]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HudZeroSlot:
+    type: Literal["zero"] = "zero"
+    value: str
+    first: int
+    count: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HudClearSlot:
+    type: Literal["clear"] = "clear"
+    first: int
+    count: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HudGaugeSlot:
+    type: Literal["gauge"] = "gauge"
+    first: int
+    uncleared_uvs: Sequence[float] | None = None
+    keys: Sequence[Sequence[float]]
+    rectangles: Sequence[Sequence[float]]
+    corners: Sequence[int]
+    head: HudGaugeHead | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HudNumberSlot(HudVertexColors):
+    type: Literal["number"] = "number"
+    value: str
+    profile: Any
+    matrix: Sequence[float]
+    y_down: bool
+    references: Sequence[Any]
+    levels: Sequence[str] | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HudTextSlot(HudVertexColors):
+    type: Literal["text"] = "text"
+    value: str
+    registered: bool
+    font: int
+    profile: Any
+    matrix: Sequence[float]
+    materials: Sequence[int]
+    fallback: HudVertexColors | Mapping[str, Any]
+    levels: Sequence[str] | None = None
+    cell: float | None = None
+
+
+HudSlot: TypeAlias = (
+    HudFixedSlot
+    | HudChoiceSlot
+    | HudZeroSlot
+    | HudClearSlot
+    | HudGaugeSlot
+    | HudNumberSlot
+    | HudTextSlot
+)
+
+
+@dataclass(frozen=True, slots=True)
+class HudSceneMeta(Mapping[str, Any]):
+    """类型化 HUD scene metadata，同时保留上游 camelCase 键读取。"""
+
+    view: HudView
+    textures: Sequence[HudTexture]
+    materials: Sequence[HudMaterial]
+    fonts: Sequence[Mapping[str, Any]]
+    primitives: Mapping[str, int]
+    gauge_limit: float
+    slots: Sequence[HudSlot]
+    missing: Sequence[Mapping[str, Any]] = ()
+
+    _KEYS: ClassVar[tuple[str, ...]] = (
+        "view",
+        "textures",
+        "materials",
+        "fonts",
+        "primitives",
+        "gaugeLimit",
+        "slots",
+        "missing",
+    )
+    _ALIASES: ClassVar[dict[str, str]] = {
+        "view": "view",
+        "textures": "textures",
+        "materials": "materials",
+        "fonts": "fonts",
+        "primitives": "primitives",
+        "gaugeLimit": "gauge_limit",
+        "gauge_limit": "gauge_limit",
+        "slots": "slots",
+        "missing": "missing",
+    }
+
+    def __getitem__(self, key: str) -> Any:
+        name = self._ALIASES.get(key)
+        if name is None:
+            raise KeyError(key)
+        return getattr(self, name)
+
+    def __iter__(self):
+        return iter(self._KEYS)
+
+    def __len__(self) -> int:
+        return len(self._KEYS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +382,10 @@ def read_hud_scene(pack: Pack) -> HudScene:
     ).copy()
 
     raw_slots = meta.get("slots")
-    if not isinstance(raw_slots, list):
+    if not isinstance(raw_slots, Sequence) or isinstance(
+        raw_slots,
+        (str, bytes),
+    ):
         raise ValueError("HUD scene slots are missing")
     capacity = 0
     for slot in raw_slots:
@@ -301,7 +498,10 @@ def prepare_hud_chart(scene: HudScene, chart: HudChart) -> HudChartState:
                 missing.append(str(_field(item, "reason", "reason", "")))
     texts: dict[int, HudPreparedText] = {}
     raw_slots = scene.meta.get("slots")
-    if not isinstance(raw_slots, list):
+    if not isinstance(raw_slots, Sequence) or isinstance(
+        raw_slots,
+        (str, bytes),
+    ):
         raise ValueError("HUD scene slots are missing")
     for slot_index, slot in enumerate(raw_slots):
         kind = _field(slot, "type", "type")
@@ -324,7 +524,7 @@ def prepare_hud_chart(scene: HudScene, chart: HudChart) -> HudChartState:
         font = scene.fonts[font_index]
         profile = _text_profile(_field(slot, "profile", "profile"))
         cell = _field(slot, "cell", "cell", _MISSING)
-        if cell is _MISSING:
+        if cell is _MISSING or cell is None:
             layout: HudTextLayout = layout_hud_text_line(
                 profile,
                 font,
@@ -444,12 +644,13 @@ def _number_value(name: str, chart: HudChartState, values: HudValues) -> int:
 
 
 def _transform(
-    matrix: Sequence[float],
-    local: Sequence[float],
+    matrix: ArrayLike,
+    local: ArrayLike,
     output: np.ndarray,
     at: int,
 ) -> None:
-    flat = np.asarray(local).reshape(-1)
+    flat = np.asarray(local, dtype="f4").reshape(-1)
+    matrix_values = np.asarray(matrix, dtype="f4").reshape(-1)
     for index in range(0, len(flat), 3):
         x = f32(float(flat[index]))
         y = f32(float(flat[index + 1]))
@@ -458,10 +659,13 @@ def _transform(
             offset = row * 4
             output[at + index + row] = f32(
                 f32(
-                    f32(f32(y * f32(matrix[offset + 1])) + f32(x * f32(matrix[offset])))
-                    + f32(z * f32(matrix[offset + 2]))
+                    f32(
+                        f32(y * f32(matrix_values[offset + 1]))
+                        + f32(x * f32(matrix_values[offset]))
+                    )
+                    + f32(z * f32(matrix_values[offset + 2]))
                 )
-                + f32(matrix[offset + 3])
+                + f32(matrix_values[offset + 3])
             )
 
 
@@ -522,7 +726,10 @@ def assemble_hud(
     stock = str(gauge.stock_count)
     digit_run: HudDigitRun = create_hud_digit_run()
     raw_slots = scene.meta.get("slots")
-    if not isinstance(raw_slots, list):
+    if not isinstance(raw_slots, Sequence) or isinstance(
+        raw_slots,
+        (str, bytes),
+    ):
         raise ValueError("HUD scene slots are missing")
     for slot_index, slot in enumerate(raw_slots):
         kind = str(_field(slot, "type", "type"))
@@ -698,10 +905,25 @@ __all__ = [
     "HUD_VERTICES",
     "HudChart",
     "HudChartState",
+    "HudChoiceSlot",
+    "HudClearSlot",
+    "HudFixedSlot",
+    "HudGaugeHead",
+    "HudGaugeSlot",
     "HudGeometry",
+    "HudMaterial",
+    "HudNumberSlot",
     "HudPreparedText",
+    "HudSampling",
     "HudScene",
+    "HudSceneMeta",
+    "HudSlot",
+    "HudTextSlot",
+    "HudTexture",
     "HudValues",
+    "HudVertexColors",
+    "HudView",
+    "HudZeroSlot",
     "assemble_hud",
     "create_hud_geometry",
     "prepare_hud_chart",

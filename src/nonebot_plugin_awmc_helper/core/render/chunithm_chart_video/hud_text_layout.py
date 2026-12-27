@@ -20,15 +20,15 @@ class HudFont:
     ascent: int
     descent: int
     pages: Sequence[tuple[int, int]]
-    codepoints: Sequence[int]
-    origin_x: Sequence[int]
-    origin_y: Sequence[int]
-    advance: Sequence[int]
-    source_x: Sequence[int]
-    source_y: Sequence[int]
-    source_w: Sequence[int]
-    source_h: Sequence[int]
-    page: Sequence[int]
+    codepoints: Sequence[int] | np.ndarray
+    origin_x: Sequence[int] | np.ndarray
+    origin_y: Sequence[int] | np.ndarray
+    advance: Sequence[int] | np.ndarray
+    source_x: Sequence[int] | np.ndarray
+    source_y: Sequence[int] | np.ndarray
+    source_w: Sequence[int] | np.ndarray
+    source_h: Sequence[int] | np.ndarray
+    page: Sequence[int] | np.ndarray
 
     def glyph_index(self, codepoint: int) -> int:
         low = 0

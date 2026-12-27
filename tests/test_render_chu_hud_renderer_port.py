@@ -498,3 +498,44 @@ def test_hud_renderer_mobile_msaa_missing_texture_and_luminance_alpha():
     assert hr.luminance_alpha_pixels(
         np.asarray([10, 10, 10, 200, 255, 255, 255, 0], dtype=np.uint8)
     ).tolist() == [10, 200, 255, 0]
+
+
+def test_hud_renderer_accepts_typed_scene_meta_and_texture_contracts():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud_scene import (
+        HudView,
+        HudTexture,
+        HudMaterial,
+        HudSceneMeta,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud_renderer import (  # noqa: E501
+        HudTextureImage,
+        create_hud_renderer,
+    )
+
+    meta = HudSceneMeta(
+        view=HudView(1920, 1080),
+        textures=(
+            HudTexture(
+                "panel",
+                2,
+                2,
+                {"kind": "packed", "offset": 0, "length": 16},
+            ),
+        ),
+        materials=(HudMaterial(texture=0, blend=0),),
+        fonts=(),
+        primitives={"count": 0, "offset": 0},
+        gauge_limit=12000,
+        slots=(),
+    )
+    scene = SimpleNamespace(meta=meta, capacity=0)
+    gl = _RecordingGl()
+    renderer = create_hud_renderer(
+        gl,
+        scene,
+        [HudTextureImage(2, 2, bytes([10, 20, 30, 255] * 4))],
+        mobile=False,
+    )
+    assert len(renderer._textures) == 1
+    assert renderer._materials[0]["texture"] is renderer._textures[0]
+    renderer.dispose()
