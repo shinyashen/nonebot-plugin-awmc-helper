@@ -698,6 +698,9 @@ async def render_chu_video_target(target: ChuVideoTarget) -> ChuVideoPreview:
                     hud_avatar_png=options.hud_avatar_png,
                     hud_font_path=str(hud_font),
                     ffmpeg=plugin_config.awmc_chart_preview_ffmpeg,
+                    show_stage_background=options.show_stage_background,
+                    stage_texture_tier=options.stage_texture_tier,
+                    stage_uploader_factory="default",
                 ),
                 timeout=remaining,
             )

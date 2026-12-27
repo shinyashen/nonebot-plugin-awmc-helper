@@ -44,12 +44,18 @@ from .gl_renderer import ChunithmGlRenderer
 from .effect_scene import EffectScene, build_effect_scene_plan
 from .stage_metadata import StageFieldMetadata, StageMetadataStore
 from .stage_gpu_service import (
+    STAGE_TEXTURE_TIERS,
     StoreStageFetch,
+    StageUploaderFactory,
     StageResourceUploader,
     StageGpuPresentationScene,
+    StageGpuBackendUnavailable,
     StageGpuPresentationDevice,
+    read_stage_texture_signals,
     run_stage_gpu_presentation,
     prepare_stage_gpu_presentation,
+    resolve_stage_uploader_factory,
+    stage_texture_signals_for_tier,
 )
 from .stage_gpu_provider import StageGpuFrameProvider
 from .stage_presentation import (
@@ -97,6 +103,7 @@ class ChartVideoOptions:
     limit_seconds: float | None = None
     mirror: bool = False
     show_stage_background: bool = True
+    stage_texture_tier: str | None = None
     hud_player_name: str = ""
     hud_avatar_png: bytes | None = None
 
@@ -235,6 +242,7 @@ def _score_cache_key(
                 options.limit_seconds,
                 options.mirror,
                 options.show_stage_background,
+                options.stage_texture_tier,
                 options.hud_player_name,
                 (
                     hashlib.sha256(options.hud_avatar_png).hexdigest()
@@ -387,6 +395,31 @@ def _invalidate_stage_device(renderer: Any) -> None:
         invalidate()
 
 
+def _resolve_stage_uploader(
+    explicit: StageResourceUploader | None,
+    factory: StageUploaderFactory | None,
+) -> StageResourceUploader:
+    if explicit is not None:
+        if not callable(explicit):
+            raise ChartVideoEnvironmentError("stage_upload_resources 必须可调用")
+        return explicit
+    selected = factory
+    if selected is None:
+        try:
+            selected = resolve_stage_uploader_factory()
+        except StageGpuBackendUnavailable as error:
+            raise ChartVideoUnsupportedError(str(error)) from error
+    try:
+        uploader = selected()
+    except StageGpuBackendUnavailable as error:
+        raise ChartVideoUnsupportedError(str(error)) from error
+    if not callable(uploader):
+        raise ChartVideoEnvironmentError(
+            "Stage uploader factory 必须返回可调用 uploader"
+        )
+    return uploader
+
+
 def render_chunithm_chart_video(
     *,
     music_id: int,
@@ -400,6 +433,7 @@ def render_chunithm_chart_video(
     progress: ProgressCallback | None = None,
     should_cancel: Callable[[], bool] | None = None,
     stage_upload_resources: StageResourceUploader | None = None,
+    stage_upload_factory: StageUploaderFactory | None = None,
     stage_device_signals: Any = None,
 ) -> ChartVideoResult:
     """完整渲染一首中二谱面。
@@ -408,6 +442,9 @@ def render_chunithm_chart_video(
     的 GL 上下文上传纹理、创建 compiler，并通过
     ``StageUploadedPresentation`` 返回三者。``StageGpuFrameProvider``
     在此处真实构造并交给主 renderer，上传完成后挂载同一实例。
+    ``stage_upload_factory`` 是可注入的默认工厂；缺省延迟解析生产
+    ``stage_gpu_compiler``。``stage_device_signals`` 可传设备信号或读取回调，
+    ``ChartVideoOptions.stage_texture_tier`` 可显式覆盖纹理档。
     """
 
     def check_cancel() -> None:
@@ -418,6 +455,14 @@ def render_chunithm_chart_video(
     options = options or ChartVideoOptions()
     if options.width <= 0 or options.height <= 0 or options.fps <= 0:
         raise ValueError("视频尺寸与 FPS 必须为正")
+    if (
+        options.stage_texture_tier is not None
+        and options.stage_texture_tier not in STAGE_TEXTURE_TIERS
+    ):
+        raise ValueError(
+            "Stage texture tier 必须是 bc/astc/etc2/rgba8，"
+            f"收到 {options.stage_texture_tier!r}"
+        )
     if options.hud_player_name:
         if hud_font_path is None or not hud_font_path.is_file():
             raise ChartVideoEnvironmentError("找不到中二 HUD 玩家名字体")
@@ -542,10 +587,11 @@ def render_chunithm_chart_video(
         check_cancel()
         audio_path = workspace / "mix.wav"
         audio_path.write_bytes(mixed)
-        if stage is not None and stage_upload_resources is None:
-            raise ChartVideoUnsupportedError(
-                "Stage 背景缺少 StageFrameCompiler 上传实现"
-            )
+        stage_uploader = (
+            _resolve_stage_uploader(stage_upload_resources, stage_upload_factory)
+            if stage is not None
+            else None
+        )
         renderer_ref: list[Any] = [None]
         stage_state_ref: list[StagePresentationState | None] = [None]
         stage_frame_provider: StageGpuFrameProvider | None = None
@@ -602,7 +648,7 @@ def render_chunithm_chart_video(
         try:
             if stage is not None:
                 assert stage_frame_provider is not None
-                assert stage_upload_resources is not None
+                assert stage_uploader is not None
                 stage_state = StagePresentationState(
                     assets.manifest.stage_url,
                     show_background=options.show_stage_background,
@@ -626,12 +672,18 @@ def render_chunithm_chart_video(
                             revalidate=True,
                         )
 
-                signals = (
+                detected_signals = (
                     stage_device_signals(renderer.ctx)
                     if callable(stage_device_signals)
                     else stage_device_signals
                     if stage_device_signals is not None
-                    else StageTextureSignals()
+                    else read_stage_texture_signals(renderer.ctx)
+                )
+                if not isinstance(detected_signals, StageTextureSignals):
+                    raise TypeError("stage_device_signals 必须产生 StageTextureSignals")
+                signals = stage_texture_signals_for_tier(
+                    detected_signals,
+                    options.stage_texture_tier,
                 )
                 stage_abort = StageAbortSignal()
                 cancelled = should_cancel is not None and should_cancel()
@@ -647,7 +699,7 @@ def render_chunithm_chart_video(
                             stage=stage.stage_id,
                             signal=stage_abort,
                             fetch=StoreStageFetch(fetch_stage_bytes),
-                            upload_resources=stage_upload_resources,
+                            upload_resources=stage_uploader,
                             device_signals=signals,
                         )
                     )

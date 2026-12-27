@@ -36,6 +36,9 @@ class RenderJob:
     hud_player_name: str = ""
     hud_avatar_png: bytes | None = None
     hud_font_path: str | None = None
+    show_stage_background: bool = True
+    stage_texture_tier: str | None = None
+    stage_uploader_factory: str | None = "default"
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +100,9 @@ def render_job(job: RenderJob):
         ChartVideoOptions,
         render_chunithm_chart_video,
     )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_service import (  # noqa: E501
+        deferred_stage_uploader_factory,
+    )
 
     return render_chunithm_chart_video(
         music_id=job.music_id,
@@ -112,6 +118,8 @@ def render_job(job: RenderJob):
             crf=job.crf,
             preset=job.preset,
             limit_seconds=job.limit_seconds,
+            show_stage_background=job.show_stage_background,
+            stage_texture_tier=job.stage_texture_tier,
             hud_player_name=job.hud_player_name,
             hud_avatar_png=job.hud_avatar_png,
         ),
@@ -120,6 +128,9 @@ def render_job(job: RenderJob):
             Path(job.hud_font_path) if job.hud_font_path is not None else None
         ),
         ffmpeg=job.ffmpeg,
+        stage_upload_factory=deferred_stage_uploader_factory(
+            job.stage_uploader_factory
+        ),
     )
 
 

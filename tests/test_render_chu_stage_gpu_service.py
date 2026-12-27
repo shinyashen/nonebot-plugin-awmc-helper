@@ -52,7 +52,7 @@ def _graph_container() -> bytes:
     u32(root + 0x44, 0)
     controller = 0x100
     parameters = 0x120
-    u32(controller, 3)
+    u32(controller, 2)
     u32(parameters, 0)
     pointers = {
         0x24: root,
@@ -162,7 +162,12 @@ def _stage_index() -> bytes:
                     "name": "TEST STAGE",
                     "core": STAGE_CORE_URL,
                     "bytes": len(_stage_core_pack()),
-                    "tiers": {"rgba8": "11-textures.bin"},
+                    "tiers": {
+                        "rgba8": "11-textures.bin",
+                        "bc": "11-bc.bin",
+                        "astc": "11-astc.bin",
+                        "etc2": "11-etc2.bin",
+                    },
                 }
             },
         }
@@ -170,9 +175,15 @@ def _stage_index() -> bytes:
 
 
 class _Compiler:
-    def __init__(self, events: list[str], name: str = "compiler") -> None:
+    def __init__(
+        self,
+        events: list[str],
+        name: str = "compiler",
+        result: Any | None = None,
+    ) -> None:
         self.events = events
         self.name = name
+        self.result = result
         self.bindings: list[dict[str, Any]] = []
         self.disposed = 0
 
@@ -181,7 +192,10 @@ class _Compiler:
         self.events.append(f"{self.name}:bind")
 
     def compile_frame(self, _request: Any) -> Any:
-        raise AssertionError("测试只验证 provider 生命周期，不进入 GPU 编译")
+        if self.result is None:
+            raise AssertionError("测试只验证 provider 生命周期，不进入 GPU 编译")
+        self.events.append(f"{self.name}:compile")
+        return self.result
 
     def dispose(self) -> None:
         self.disposed += 1
@@ -239,6 +253,8 @@ def _pending_provider(
 def _uploader(
     events: list[str],
     compiler: _Compiler,
+    *,
+    tier: str = "rgba8",
 ) -> Callable[[Any], Any]:
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_presentation_runtime import (
         StageUploadedPresentation,
@@ -247,7 +263,7 @@ def _uploader(
     def upload(context: Any) -> StageUploadedPresentation:
         events.append("upload")
         assert context.pack.meta.id == 11
-        assert context.tier == "rgba8"
+        assert context.tier == tier
         assert context.textures.engine == "chunithm-stage"
         context.cleanup.push(lambda: events.append("textures:release"))
         return StageUploadedPresentation(
@@ -518,14 +534,34 @@ tap 384 0-3
             return _stage_index()
         if url == STAGE_CORE_URL:
             return self.__class__.core
-        if url == STAGE_TEXTURE_URL:
+        if url in {
+            STAGE_TEXTURE_URL,
+            "https://assets.test/stage-indexes/11-bc.bin",
+            "https://assets.test/stage-indexes/11-astc.bin",
+            "https://assets.test/stage-indexes/11-etc2.bin",
+        }:
             return self.__class__.texture
         raise AssertionError(url)
 
 
 def test_service_wires_real_provider_under_show_stage_background(monkeypatch, tmp_path):
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import service
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu import (
+        StageGpuDraw,
+        StageGpuFrame,
+        StageGpuRenderer,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (
+        ChunithmGlRenderer,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gpu_device_state import (
+        compile_device_state,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_service import (
+        install_stage_uploader_factory,
+    )
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_provider import (
+        StageFrameResult,
         StageGpuFrameProvider,
     )
 
@@ -541,8 +577,19 @@ def test_service_wires_real_provider_under_show_stage_background(monkeypatch, tm
     class _Renderer:
         def __init__(self, *_args: Any, **kwargs: Any) -> None:
             self.provider = kwargs.get("stage_frame_provider")
-            self.ctx = object()
+            self.ctx = SimpleNamespace(
+                extensions={
+                    "GL_EXT_texture_compression_s3tc",
+                    "GL_KHR_texture_compression_astc_ldr",
+                },
+                version_code=450,
+            )
             self._device_state = _DeviceState()
+            self._stage_gpu = StageGpuRenderer(
+                SimpleNamespace(sampler=object()),
+                SimpleNamespace(invalidate=lambda: None),
+                object(),
+            )
             self._field_camera = SimpleNamespace(
                 camera_a=np.eye(4, dtype=np.float32).reshape(-1),
                 camera_b=np.eye(4, dtype=np.float32).reshape(-1),
@@ -593,6 +640,16 @@ def test_service_wires_real_provider_under_show_stage_background(monkeypatch, tm
             )
             assert incoming["position"] == (2.0, 3.0, 4.0)
             assert incoming["environment"]["eye"] == (2.0, 3.0, 4.0)
+            renderer_view = SimpleNamespace(
+                _frame_ms=seconds * 1000.0,
+                _stage_frame_provider=provider,
+                _stage_gpu=self._stage_gpu,
+                _effect_depth_snapshot=None,
+                _effect_color_snapshot=None,
+            )
+            entries = ChunithmGlRenderer._stage_draws(renderer_view)
+            assert len(entries) == 1
+            assert entries[0].pass_index == 24
             events.append(f"render:{provider.visible}")
             return b"\x01"
 
@@ -602,8 +659,48 @@ def test_service_wires_real_provider_under_show_stage_background(monkeypatch, tm
             if self.provider is not None:
                 self.provider.dispose()
 
-    compiler = _Compiler(events, "service-compiler")
-    uploader = _uploader(events, compiler)
+    base_commands = (
+        (27, 1),
+        (206, 0),
+        (171, 1),
+        (19, 5),
+        (20, 6),
+        (209, 1),
+        (207, 1),
+        (208, 1),
+        (193, 0xFF000000),
+        (15, 0),
+        (24, 128),
+        (25, 5),
+        (7, 1),
+        (14, 0),
+        (23, 4),
+        (195, 0x3F800000),
+        (175, 0x80000000),
+        (22, 2),
+        (52, 0),
+        (174, 0),
+        (168, 15),
+        (8, 3),
+    )
+    stage_draw = StageGpuDraw(
+        label="provider compile smoke",
+        pass_index=24,
+        key=0x100,
+        depth=0.0,
+        program=None,
+        state=compile_device_state(base_commands, "provider-smoke"),
+        executor=lambda _context: None,
+    )
+    compiler = _Compiler(
+        events,
+        "service-compiler",
+        StageFrameResult(
+            frame=StageGpuFrame((stage_draw,)),
+            skipped={"node 999": "stage skipped"},
+        ),
+    )
+    uploader = _uploader(events, compiler, tier="bc")
 
     class _MetadataStore:
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
@@ -670,24 +767,30 @@ def test_service_wires_real_provider_under_show_stage_background(monkeypatch, tm
     monkeypatch.setattr(service, "encode_rawvideo", encode)
     monkeypatch.setattr(service.shutil, "which", lambda _name: "/fake/ffmpeg")
 
-    result = service.render_chunithm_chart_video(
-        music_id=1,
-        difficulty=3,
-        cache_dir=tmp_path / "cache",
-        out_path=tmp_path / "out.mp4",
-        options=service.ChartVideoOptions(
-            width=16,
-            height=9,
-            limit_seconds=2 / 60,
-            show_stage_background=True,
-        ),
-        stage_upload_resources=uploader,
+    previous_factory = install_stage_uploader_factory(
+        lambda: (events.append("factory"), uploader)[1]
     )
+    try:
+        result = service.render_chunithm_chart_video(
+            music_id=1,
+            difficulty=3,
+            cache_dir=tmp_path / "cache",
+            out_path=tmp_path / "out.mp4",
+            options=service.ChartVideoOptions(
+                width=16,
+                height=9,
+                limit_seconds=2 / 60,
+                show_stage_background=True,
+            ),
+        )
+    finally:
+        install_stage_uploader_factory(previous_factory)
 
     assert result.path.exists()
     assert result.stage_diagnostics is not None
     assert result.stage_diagnostics.stage_id == 11
-    assert result.stage_diagnostics.messages == ()
+    assert result.stage_diagnostics.messages == ("stage skipped",)
+    assert result.stage_diagnostics.skipped == (("node 999", "stage skipped"),)
     assert len(renderer_records) == 1
     assert isinstance(renderer_records[0].provider, StageGpuFrameProvider)
     assert renderer_records[0].closed == 1
@@ -696,11 +799,15 @@ def test_service_wires_real_provider_under_show_stage_background(monkeypatch, tm
     assert _Store.fetched == [
         STAGE_INDEX_URL,
         STAGE_CORE_URL,
-        STAGE_TEXTURE_URL,
+        "https://assets.test/stage-indexes/11-bc.bin",
     ]
+    assert "factory" in events
     assert events.index("upload") < events.index("device-state:invalidate")
     assert events.index("device-state:invalidate") < events.index(
         "service-compiler:bind"
+    )
+    assert events.index("service-compiler:bind") < events.index(
+        "service-compiler:compile"
     )
     assert events.index("service-compiler:bind") < events.index("render:True")
     assert events[-4:] == [
@@ -730,7 +837,10 @@ def test_service_show_stage_background_false_keeps_upload_lifecycle_without_draw
     class _Renderer:
         def __init__(self, *_args: Any, **kwargs: Any) -> None:
             self.provider = kwargs["stage_frame_provider"]
-            self.ctx = object()
+            self.ctx = SimpleNamespace(
+                extensions={"GL_EXT_texture_compression_s3tc"},
+                version_code=450,
+            )
             self._device_state = _DeviceState()
             self._field_camera = SimpleNamespace(
                 eye=(2.0, 3.0, 4.0),
@@ -777,7 +887,7 @@ def test_service_show_stage_background_false_keeps_upload_lifecycle_without_draw
             self.provider.dispose()
 
     compiler = _Compiler(events, "hidden-compiler")
-    uploader = _uploader(events, compiler)
+    uploader = _uploader(events, compiler, tier="rgba8")
     _Store.fetched = []
     _Store.instances = []
 
@@ -855,6 +965,7 @@ def test_service_show_stage_background_false_keeps_upload_lifecycle_without_draw
             height=9,
             limit_seconds=1 / 60,
             show_stage_background=False,
+            stage_texture_tier="rgba8",
         ),
         stage_upload_resources=uploader,
     )
@@ -865,3 +976,321 @@ def test_service_show_stage_background_false_keeps_upload_lifecycle_without_draw
     assert compiler.disposed == 1
     assert "upload" in events
     assert "textures:release" in events
+    assert _Store.fetched == [
+        STAGE_INDEX_URL,
+        STAGE_CORE_URL,
+        STAGE_TEXTURE_URL,
+    ]
+
+
+def test_stage_texture_capabilities_and_caller_tiers_cover_all_formats():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_service import (
+        STAGE_TEXTURE_TIERS,
+        read_stage_texture_signals,
+        stage_texture_signals_for_tier,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_presentation import (
+        parse_stage_index,
+        stage_asset_request,
+    )
+
+    index = parse_stage_index(_stage_index())
+
+    class _WebGL:
+        def __init__(self, *names: str) -> None:
+            self.names = set(names)
+
+        def get_extension(self, name: str) -> Any:
+            return object() if name in self.names else None
+
+    webgl_bc = read_stage_texture_signals(
+        _WebGL(
+            "WEBGL_compressed_texture_s3tc",
+            "WEBGL_compressed_texture_astc",
+            "WEBGL_compressed_texture_etc",
+        )
+    )
+    assert (webgl_bc.s3tc, webgl_bc.astc, webgl_bc.etc2) == (True, True, True)
+    assert (
+        stage_asset_request(
+            index,
+            11,
+            "https://assets.test/stage-indexes/",
+            "https://preview.test/",
+            webgl_bc,
+        ).tier
+        == "bc"
+    )
+    webgl_astc = read_stage_texture_signals(
+        _WebGL(
+            "WEBGL_compressed_texture_astc",
+            "WEBGL_compressed_texture_etc",
+        )
+    )
+    assert (
+        stage_asset_request(
+            index,
+            11,
+            "https://assets.test/stage-indexes/",
+            "https://preview.test/",
+            webgl_astc,
+        ).tier
+        == "astc"
+    )
+    webgl_etc = read_stage_texture_signals(_WebGL("WEBGL_compressed_texture_etc"))
+    assert (
+        stage_asset_request(
+            index,
+            11,
+            "https://assets.test/stage-indexes/",
+            "https://preview.test/",
+            webgl_etc,
+        ).tier
+        == "etc2"
+    )
+    none = read_stage_texture_signals(_WebGL())
+    assert (
+        stage_asset_request(
+            index,
+            11,
+            "https://assets.test/stage-indexes/",
+            "https://preview.test/",
+            none,
+        ).tier
+        == "rgba8"
+    )
+
+    modern_bc = read_stage_texture_signals(
+        SimpleNamespace(
+            extensions={"GL_EXT_texture_compression_s3tc"},
+            version_code=420,
+        )
+    )
+    assert modern_bc.s3tc
+    modern_astc = read_stage_texture_signals(
+        SimpleNamespace(
+            extensions={"GL_KHR_texture_compression_astc_ldr"},
+            version_code=420,
+        )
+    )
+    assert modern_astc.astc
+    modern_etc = read_stage_texture_signals(
+        SimpleNamespace(extensions=set(), version_code=430)
+    )
+    assert modern_etc.etc2
+    modern_none = read_stage_texture_signals(
+        SimpleNamespace(extensions=set(), version_code=420)
+    )
+    assert not any((modern_none.s3tc, modern_none.astc, modern_none.etc2))
+
+    for tier in STAGE_TEXTURE_TIERS:
+        signals = stage_texture_signals_for_tier(webgl_bc, tier)
+        assert (
+            stage_asset_request(
+                index,
+                11,
+                "https://assets.test/stage-indexes/",
+                "https://preview.test/",
+                signals,
+            ).tier
+            == tier
+        )
+    with pytest.raises(ValueError, match="bc/astc/etc2/rgba8"):
+        stage_texture_signals_for_tier(webgl_bc, "invalid")
+
+
+def test_default_stage_uploader_factory_auto_discovers_and_allows_injection(
+    monkeypatch,
+):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        stage_gpu_service,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_service import (
+        StageGpuBackendUnavailable,
+        install_stage_uploader_factory,
+        resolve_stage_uploader_factory,
+        deferred_stage_uploader_factory,
+    )
+
+    def uploader(_context: Any) -> None:
+        return None
+
+    imported: list[str] = []
+    module = SimpleNamespace(
+        create_stage_resource_uploader=lambda: uploader,
+    )
+
+    def import_module(name: str) -> Any:
+        imported.append(name)
+        assert name.endswith(".stage_gpu_compiler")
+        return module
+
+    previous = install_stage_uploader_factory(None)
+    monkeypatch.setattr(stage_gpu_service.importlib, "import_module", import_module)
+    try:
+        deferred = deferred_stage_uploader_factory()
+        assert imported == []
+        assert deferred() is uploader
+        assert imported == [f"{stage_gpu_service.__package__}.stage_gpu_compiler"]
+
+        def injected(_context: Any) -> None:
+            return None
+
+        assert resolve_stage_uploader_factory("default")() is uploader
+        restore = install_stage_uploader_factory(lambda: injected)
+        assert resolve_stage_uploader_factory("default")() is injected
+        install_stage_uploader_factory(restore)
+
+        def missing(name: str) -> Any:
+            raise ModuleNotFoundError("No module named stage_gpu_compiler", name=name)
+
+        install_stage_uploader_factory(None)
+        monkeypatch.setattr(stage_gpu_service.importlib, "import_module", missing)
+        with pytest.raises(StageGpuBackendUnavailable, match="尚未安装"):
+            resolve_stage_uploader_factory()
+    finally:
+        install_stage_uploader_factory(previous)
+
+
+def test_service_default_factory_failure_is_not_silent(monkeypatch):
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import service
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.errors import (
+        ChartVideoUnsupportedError,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_service import (
+        StageGpuBackendUnavailable,
+    )
+
+    def unavailable():
+        raise StageGpuBackendUnavailable("compiler backend missing")
+
+    monkeypatch.setattr(
+        service,
+        "resolve_stage_uploader_factory",
+        unavailable,
+    )
+    with pytest.raises(ChartVideoUnsupportedError, match="compiler backend missing"):
+        service._resolve_stage_uploader(None, None)
+
+
+def test_awmc_chu_worker_passes_deferred_stage_factory_and_options(
+    monkeypatch,
+    tmp_path,
+):
+    import awmc_chu_worker
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import service
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_service import (
+        install_stage_uploader_factory,
+    )
+
+    def uploader(_context: Any) -> None:
+        return None
+
+    captured: dict[str, Any] = {}
+
+    def fake_render(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        assert kwargs["stage_upload_factory"]() is uploader
+        out = Path(kwargs["out_path"])
+        out.write_bytes(b"video")
+        return service.ChartVideoResult(
+            path=out,
+            duration_seconds=1.0,
+            frames=1,
+            fingerprint="test",
+            object_count=0,
+            judgment_count=0,
+        )
+
+    monkeypatch.setattr(service, "render_chunithm_chart_video", fake_render)
+    previous = install_stage_uploader_factory(lambda: uploader)
+    try:
+        result = awmc_chu_worker.render_job(
+            awmc_chu_worker.RenderJob(
+                music_id=3,
+                difficulty=3,
+                cache_dir=str(tmp_path / "cache"),
+                out_path=str(tmp_path / "out.mp4"),
+                width=16,
+                height=9,
+                fps=60,
+                music_gain=0.8,
+                sfx_gain=0.6,
+                crf=20,
+                preset="ultrafast",
+                limit_seconds=1.0,
+                font_path=None,
+                ffmpeg="/fake/ffmpeg",
+                show_stage_background=False,
+                stage_texture_tier="etc2",
+                stage_uploader_factory="default",
+            )
+        )
+    finally:
+        install_stage_uploader_factory(previous)
+    assert isinstance(result, service.ChartVideoResult)
+    options = captured["options"]
+    assert options.show_stage_background is False
+    assert options.stage_texture_tier == "etc2"
+    assert captured["stage_upload_factory"] is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_chu_video_submit_and_cancel_jobs_carry_stage_upload_defaults(
+    monkeypatch,
+    tmp_path,
+    cancelled,
+):
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import (
+        ChuSongData,
+        ChuChartData,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
+        ChartVideoResult,
+    )
+
+    row = ChuSongData(id=3, title="Test", artist="Artist")
+    chart = ChuChartData(song_id=3, difficulty=ChuDifficulty.MASTER)
+    target = chu_video.ChuVideoTarget(
+        row=row,
+        chart=chart,
+        difficulty=ChuDifficulty.MASTER,
+        path=tmp_path / "video.mp4",
+        cached=None,
+    )
+    captured: dict[str, Any] = {}
+
+    async def worker(job: Any, *, timeout: Any) -> ChartVideoResult:
+        captured["job"] = job
+        if cancelled:
+            raise asyncio.CancelledError
+        path = Path(job.out_path)
+        await asyncio.to_thread(path.write_bytes, b"video")
+        return ChartVideoResult(
+            path=path,
+            duration_seconds=1.0,
+            frames=1,
+            fingerprint="test",
+            object_count=1,
+            judgment_count=1,
+        )
+
+    monkeypatch.setattr(chu_video, "cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(chu_video, "_run_render_worker", worker)
+    monkeypatch.setattr(chu_video, "_render_timeout_seconds", lambda: None)
+
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError):
+            await chu_video.render_chu_video_target(target)
+    else:
+        preview = await chu_video.render_chu_video_target(target)
+        if preview.lease is not None:
+            preview.lease.release()
+
+    job = captured["job"]
+    assert job.show_stage_background is True
+    assert job.stage_texture_tier is None
+    assert job.stage_uploader_factory == "default"
