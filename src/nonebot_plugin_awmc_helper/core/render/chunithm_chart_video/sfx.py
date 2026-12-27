@@ -28,6 +28,9 @@ from ...games.chunithm.chart_preview.lxchu_lifecycle import (
 
 MIX_RATE = 48_000
 RELEASE_POINTS = 64
+_PCM_SCALE = np.float32(32768.0)
+_WAV_SCALE = np.float32(32767.0)
+_SQRT_HALF = np.float32(np.sqrt(np.float32(0.5)))
 
 # 上游 `chart/sweep/cues.ts` 的 cue program。空 voices 的父 cue 靠这些子 cue
 # 以及脚本停止时点发声；离线器必须沿同一依赖展开，不能把 child 当作近似替换。
@@ -83,6 +86,147 @@ class SfxVoiceTrack:
     release_amount: float
 
 
+def _flac_streaminfo(data: bytes) -> tuple[int, int, int] | None:
+    """读取 FLAC STREAMINFO 的源采样率、声道数与非负总帧数。"""
+    if len(data) < 8 or data[:4] != b"fLaC":
+        return None
+    position = 4
+    while position + 4 <= len(data):
+        header = data[position]
+        block_type = header & 0x7F
+        is_last = bool(header & 0x80)
+        length = int.from_bytes(data[position + 1 : position + 4], "big")
+        position += 4
+        if position + length > len(data):
+            return None
+        if block_type == 0:
+            if length != 34:
+                return None
+            streaminfo = data[position : position + 34]
+            rate = (
+                (streaminfo[10] << 12) | (streaminfo[11] << 4) | (streaminfo[12] >> 4)
+            )
+            channels = ((streaminfo[12] >> 1) & 0x07) + 1
+            total_frames = ((streaminfo[13] & 0x0F) << 32) | int.from_bytes(
+                streaminfo[14:18], "big"
+            )
+            if rate <= 0:
+                return None
+            return rate, channels, total_frames
+        position += length
+        if is_last:
+            break
+    return None
+
+
+def _decode_flac_s16le(data: bytes, ffmpeg: str) -> bytes:
+    """按 FLAC 自身的采样率与声道布局解码为交错 PCM16。"""
+    result = subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "flac",
+            "-i",
+            "pipe:0",
+            "-f",
+            "s16le",
+            "-acodec",
+            "pcm_s16le",
+            "pipe:1",
+        ],
+        input=data,
+        capture_output=True,
+        check=True,
+    )
+    return result.stdout
+
+
+def _resample_s16le(
+    pcm: bytes,
+    *,
+    rate: int,
+    channels: int,
+    ffmpeg: str,
+) -> bytes:
+    """把交错 PCM16 从样本采样率精确重采样到页面 AudioContext 的 48 kHz。"""
+    if not pcm or rate == MIX_RATE:
+        return pcm
+    result = subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "s16le",
+            "-ar",
+            str(rate),
+            "-ac",
+            str(channels),
+            "-i",
+            "pipe:0",
+            "-f",
+            "s16le",
+            "-acodec",
+            "pcm_s16le",
+            "-ar",
+            str(MIX_RATE),
+            "-ac",
+            str(channels),
+            "pipe:1",
+        ],
+        input=pcm,
+        capture_output=True,
+        check=True,
+    )
+    resampled = result.stdout
+    frame_bytes = channels * 2
+    if not resampled or len(resampled) % frame_bytes:
+        raise ValueError("SFX 重采样结果不是完整的 PCM16 帧")
+    return resampled
+
+
+def _speakers_downmix_s16le(pcm: bytes, channels: int) -> tuple[bytes, float]:
+    """按 Web Audio ``channelInterpretation=speakers`` 下混为立体声 PCM16。
+
+    Web Audio 明确定义了 quad（4）与 5.1（6）的扬声器下混；其余未定义的
+    声道布局按规范的 discrete fallback 保留前两声道并丢弃后续声道。
+    返回的第二个值是补偿 gain；5.1 下混越过 [-1, 1] 时先缩放到 PCM16 可存
+    范围，再由事件 gain 无损还原，避免在行 gain / 全局 sfx gain 之前提前削顶。
+    """
+    frame_bytes = channels * 2
+    if len(pcm) % frame_bytes:
+        raise ValueError("SFX PCM16 数据不是完整帧")
+    samples = np.frombuffer(pcm, dtype="<i2").reshape(-1, channels)
+    if channels == 1:
+        stereo = np.repeat(samples, 2, axis=1)
+        return np.ascontiguousarray(stereo).astype("<i2").tobytes(), 1.0
+    if channels == 2:
+        return pcm, 1.0
+    if channels not in {4, 6}:
+        return np.ascontiguousarray(samples[:, :2]).astype("<i2").tobytes(), 1.0
+
+    normalized = samples.astype(np.float32) / _PCM_SCALE
+    if channels == 4:
+        left = normalized[:, 0] * np.float32(0.5)
+        left = left + normalized[:, 2] * np.float32(0.5)
+        right = normalized[:, 1] * np.float32(0.5)
+        right = right + normalized[:, 3] * np.float32(0.5)
+    else:
+        # 5.1：L, R, C, LFE, SL, SR；LFE 不进入立体声下混。
+        left = normalized[:, 0] + normalized[:, 2] * _SQRT_HALF
+        left = left + normalized[:, 4] * _SQRT_HALF
+        right = normalized[:, 1] + normalized[:, 2] * _SQRT_HALF
+        right = right + normalized[:, 5] * _SQRT_HALF
+    stereo = np.stack((left, right), axis=1)
+    gain = max(1.0, float(np.max(np.abs(stereo))) if stereo.size else 0.0)
+    if gain > 1.0:
+        stereo = stereo / np.float32(gain)
+    pcm16 = (stereo * _WAV_SCALE).astype("<i2")
+    return np.ascontiguousarray(pcm16).tobytes(), gain
+
+
 class SfxLibrary:
     """按需解码 ``chunithm-sfx.bin`` 中的 FLAC 样本。"""
 
@@ -97,8 +241,13 @@ class SfxLibrary:
             raise ValueError("SFX voices 缺少 cues")
         self.cues: Mapping[str, Mapping[str, object]] = cues
         self._wav: dict[str, bytes] = {}
+        self._sample_gain: dict[str, float] = {}
         self._sample_meta: dict[str, Mapping[str, object]] = {}
         self._combo_state: dict[int, tuple[int, int]] = {}
+
+    def sample_gain(self, sample_name: str) -> float:
+        """返回下混时为避免 PCM16 提前削顶而移出的线性增益。"""
+        return getattr(self, "_sample_gain", {}).get(sample_name, 1.0)
 
     def sample_wav(self, sample_name: str) -> bytes:
         known = self._wav.get(sample_name)
@@ -115,35 +264,29 @@ class SfxLibrary:
             type(frames) is not int
             or type(channels) is not int
             or type(rate) is not int
+            or frames < 0
+            or channels <= 0
+            or rate <= 0
         ):
             raise ValueError(f"SFX 样本元数据不完整：{sample_name}")
-        self._sample_meta[sample_name] = meta
         raw = self.pack.read(sample_name)
+        decoded_rate = rate
         if meta.get("codec") == "flac":
-            result = subprocess.run(
-                [
-                    self.ffmpeg,
-                    "-v",
-                    "error",
-                    "-f",
-                    "flac",
-                    "-i",
-                    "pipe:0",
-                    "-f",
-                    "s16le",
-                    "-acodec",
-                    "pcm_s16le",
-                    "-ac",
-                    str(channels),
-                    "-ar",
-                    str(MIX_RATE),
-                    "pipe:1",
-                ],
-                input=raw,
-                capture_output=True,
-                check=True,
-            )
-            pcm = result.stdout
+            streaminfo = _flac_streaminfo(raw)
+            if streaminfo is not None:
+                source_rate, source_channels, source_frames = streaminfo
+                if (
+                    source_rate != rate
+                    or source_channels != channels
+                    or (source_frames > 0 and source_frames != frames)
+                ):
+                    raise ValueError(
+                        f"SFX FLAC 元数据与 STREAMINFO 不一致：{sample_name}"
+                        f"（{source_rate}Hz/{source_channels}ch/{source_frames}f"
+                        f" != {rate}Hz/{channels}ch/{frames}f）"
+                    )
+                decoded_rate = source_rate
+            pcm = _decode_flac_s16le(raw, self.ffmpeg)
         elif meta.get("codec") is None:
             pcm = raw
         else:
@@ -154,11 +297,26 @@ class SfxLibrary:
                 f"SFX 样本 PCM 长度与元数据不一致：{sample_name}"
                 f"（{len(pcm)} != {expected}）"
             )
-        if channels == 1:
-            mono = np.frombuffer(pcm, dtype="<i2")
-            pcm = np.repeat(mono[:, None], 2, axis=1).reshape(-1).tobytes()
-        elif channels != 2:
-            raise ValueError(f"不支持 {channels} 声道 SFX")
+        pcm = _resample_s16le(
+            pcm,
+            rate=decoded_rate,
+            channels=channels,
+            ffmpeg=self.ffmpeg,
+        )
+        normalized_meta = dict(meta)
+        if decoded_rate != MIX_RATE:
+            scale = MIX_RATE / decoded_rate
+            for key in ("loopStart", "loopEnd"):
+                value = normalized_meta.get(key)
+                if type(value) is int:
+                    normalized_meta[key] = round(value * scale)
+        pcm, gain = _speakers_downmix_s16le(pcm, channels)
+        self._sample_meta[sample_name] = normalized_meta
+        gains = getattr(self, "_sample_gain", None)
+        if gains is None:
+            gains = {}
+            self._sample_gain = gains
+        gains[sample_name] = gain
         output = io.BytesIO()
         with wave.open(output, "wb") as target:
             target.setnchannels(2)
@@ -292,7 +450,7 @@ class SfxLibrary:
                     release_curve=curve,
                     release_amount=float(amount),
                 )
-            clips.append(SfxCueClip(absolute_delay, data))
+            clips.append(SfxCueClip(absolute_delay, data, self.sample_gain(sample)))
         for child in children:
             self._expand_cue(
                 child,
@@ -596,7 +754,7 @@ def autoplay_sfx(
                 SfxEvent(
                     start_ms,
                     data,
-                    row.gain,
+                    row.gain * library.sample_gain(voice.sample),
                 )
             )
     return tuple(events)

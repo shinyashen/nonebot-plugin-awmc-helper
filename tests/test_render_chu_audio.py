@@ -18,6 +18,17 @@ def _wav(samples: np.ndarray, rate: int = 48000) -> bytes:
     return output.getvalue()
 
 
+def _flac_header(rate: int, channels: int, frames: int, *, bits: int = 16) -> bytes:
+    """构造带 STREAMINFO 的最小 FLAC 数据头，供解码分支测试原生元数据。"""
+    streaminfo = bytearray(34)
+    streaminfo[10] = (rate >> 12) & 0xFF
+    streaminfo[11] = (rate >> 4) & 0xFF
+    streaminfo[12] = ((rate & 0x0F) << 4) | ((channels - 1) << 1) | ((bits - 1) >> 4)
+    streaminfo[13] = ((bits - 1) & 0x0F) << 4 | ((frames >> 32) & 0x0F)
+    streaminfo[14:18] = (frames & 0xFFFFFFFF).to_bytes(4, "big")
+    return b"fLaC" + b"\x80\x00\x00\x22" + streaminfo
+
+
 def test_mix_audio_bytes_places_clip_and_applies_gain():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.audio import (
         mix_audio_bytes,
@@ -446,3 +457,320 @@ def test_sfx_sample_rejects_decoded_length_mismatch(monkeypatch):
     )
     with pytest.raises(ValueError, match="长度与元数据不一致"):
         library.sample_wav("bad")
+
+
+@pytest.mark.parametrize(
+    ("channels", "values", "expected"),
+    [
+        (1, (16384,), (16384, 16384)),
+        (2, (12000, -12000), (12000, -12000)),
+        (3, (12000, -12000, 16000), (12000, -12000)),
+        (4, (16384, -16384, 16384, -16384), (16383, -16383)),
+        (5, (12000, -12000, 1000, 2000, 3000), (12000, -12000)),
+        (6, (0, 0, 16384, 32767, 16384, -16384), (23169, 0)),
+        (7, (12000, -12000, 1000, 2000, 3000, 4000, 5000), (12000, -12000)),
+    ],
+)
+def test_sfx_sample_applies_webaudio_speaker_channel_mixing(
+    channels,
+    values,
+    expected,
+):
+    """4/6 声道按 speaker layout 下混，其余布局走 discrete fallback。"""
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+    )
+
+    raw = np.asarray(values, dtype="<i2").tobytes()
+    entry = SimpleNamespace(
+        kind="sample",
+        meta={
+            "frames": 1,
+            "channels": channels,
+            "sampleRate": 48_000,
+        },
+    )
+    library = object.__new__(SfxLibrary)
+    library.pack = SimpleNamespace(
+        entries={"voice": entry},
+        read=lambda _name: raw,
+    )
+    library.ffmpeg = "ffmpeg"
+    library._wav = {}
+    library._sample_meta = {}
+    library._combo_state = {}
+
+    decoded = library.sample_wav("voice")
+    with wave.open(io.BytesIO(decoded), "rb") as result:
+        assert result.getnchannels() == 2
+        assert result.getsampwidth() == 2
+        assert result.getframerate() == 48_000
+        assert result.getnframes() == 1
+        stereo = np.frombuffer(
+            result.readframes(result.getnframes()),
+            dtype="<i2",
+        )
+    assert tuple(int(value) for value in stereo) == expected
+
+
+def test_sfx_51_downmix_defers_peak_loss_until_destination_gain():
+    """5.1 下混峰值超过 1 时不能先削顶，应通过线性 gain 留到最终混音。"""
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+    )
+
+    raw = np.asarray(
+        [32767, 32767, 32767, 0, 32767, 32767],
+        dtype="<i2",
+    ).tobytes()
+    entry = SimpleNamespace(
+        kind="sample",
+        meta={"frames": 1, "channels": 6, "sampleRate": 48_000},
+    )
+    library = object.__new__(SfxLibrary)
+    library.pack = SimpleNamespace(
+        entries={"voice": entry},
+        read=lambda _name: raw,
+    )
+    library.ffmpeg = "ffmpeg"
+    library._wav = {}
+    library._sample_meta = {}
+    library._combo_state = {}
+
+    decoded = library.sample_wav("voice")
+    peak_gain = library.sample_gain("voice")
+    expected_gain = (32767 / 32768) * (1 + 2 * np.sqrt(0.5))
+    assert peak_gain == pytest.approx(expected_gain, rel=1e-6)
+    with wave.open(io.BytesIO(decoded), "rb") as result:
+        stored = np.frombuffer(result.readframes(1), dtype="<i2").astype("f4")
+    restored = stored / np.float32(32767) * np.float32(peak_gain)
+    np.testing.assert_allclose(
+        restored,
+        [float(expected_gain), float(expected_gain)],
+        atol=2e-5,
+    )
+    library.cues = {
+        "92": {
+            "combo": None,
+            "voices": [{"sample": "voice", "delayMilliseconds": 0}],
+        },
+    }
+    clips = library.cue_clips(92, seconds=0)
+    assert len(clips) == 1
+    assert clips[0].gain == pytest.approx(peak_gain)
+
+
+def test_sfx_51_sample_gain_reaches_autoplay_event():
+    """生产 autoplay_sfx 必须把下混补偿 gain 合并进行 gain。"""
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuLifecycle,
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+        autoplay_sfx,
+    )
+
+    values = np.asarray(
+        [32767, 32767, 32767, 0, 32767, 32767],
+        dtype="<i2",
+    )
+    raw = np.tile(values, (480, 1)).tobytes()
+    entry = SimpleNamespace(
+        kind="sample",
+        meta={"frames": 480, "channels": 6, "sampleRate": 48_000},
+    )
+    library = object.__new__(SfxLibrary)
+    library.pack = SimpleNamespace(
+        entries={"voice": entry},
+        read=lambda _name: raw,
+    )
+    library.ffmpeg = "ffmpeg"
+    library._wav = {}
+    library._sample_meta = {}
+    library._combo_state = {}
+    library.cues = {
+        "60": {
+            "combo": None,
+            "voices": [{"sample": "voice", "delayMilliseconds": 0}],
+        },
+    }
+    text = "\n".join(
+        (
+            "&format=lxchu/1",
+            "&id=1",
+            "&title=SFX gain",
+            "&artist=Test",
+            "&chart_3=",
+            "bpm 0 120",
+            "tap 384 0-3",
+            "",
+        )
+    )
+    score = parse_lxchu_score(parse_lxchu(text, ChuDifficulty.MASTER))
+    events = autoplay_sfx(score, LxchuLifecycle(score), library)
+    assert len(events) == 1
+    assert events[0].gain == pytest.approx(library.sample_gain("voice"))
+    assert events[0].gain > 2.0
+
+
+def test_sfx_flac_accepts_multichannel_sample(monkeypatch):
+    """FLAC 分支必须保留源声道数并交给统一 Web Audio 下混，而不是拒绝。"""
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import sfx
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+    )
+
+    encoded = _flac_header(48_000, 6, 1)
+    raw = np.asarray([0, 0, 16384, 32767, 16384, -16384], dtype="<i2").tobytes()
+    entry = SimpleNamespace(
+        kind="sample",
+        meta={
+            "frames": 1,
+            "channels": 6,
+            "sampleRate": 48_000,
+            "codec": "flac",
+        },
+    )
+    library = object.__new__(SfxLibrary)
+    library.pack = SimpleNamespace(
+        entries={"voice": entry},
+        read=lambda _name: encoded,
+    )
+    library.ffmpeg = "ffmpeg"
+    library._wav = {}
+    library._sample_meta = {}
+    library._combo_state = {}
+    captured = {}
+
+    def _run(command, **kwargs):
+        captured["command"] = command
+        captured["input"] = kwargs["input"]
+        return SimpleNamespace(stdout=raw)
+
+    monkeypatch.setattr(sfx.subprocess, "run", _run)
+    decoded = library.sample_wav("voice")
+    assert captured["input"] == encoded
+    command = captured["command"]
+    assert "-f" in command
+    assert command[command.index("-f") + 1] == "flac"
+    assert "-ar" not in command
+    assert "-ac" not in command
+    with wave.open(io.BytesIO(decoded), "rb") as result:
+        stereo = np.frombuffer(result.readframes(1), dtype="<i2")
+    assert tuple(int(value) for value in stereo) == (23169, 0)
+
+
+def test_sfx_flac_rejects_native_metadata_mismatch(monkeypatch):
+    """Strict FLAC 校验不能靠 FFmpeg 输出选项掩盖源 rate/channels 分歧。"""
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import sfx
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+    )
+
+    encoded = _flac_header(96_000, 6, 1)
+    entry = SimpleNamespace(
+        kind="sample",
+        meta={
+            "frames": 1,
+            "channels": 2,
+            "sampleRate": 48_000,
+            "codec": "flac",
+        },
+    )
+    library = object.__new__(SfxLibrary)
+    library.pack = SimpleNamespace(
+        entries={"voice": entry},
+        read=lambda _name: encoded,
+    )
+    library.ffmpeg = "ffmpeg"
+    library._wav = {}
+    library._sample_meta = {}
+    library._combo_state = {}
+    monkeypatch.setattr(
+        sfx,
+        "_decode_flac_s16le",
+        lambda *_args: pytest.fail("元数据不一致时不应开始解码"),
+    )
+    with pytest.raises(ValueError, match="STREAMINFO 不一致"):
+        library.sample_wav("voice")
+
+
+def test_sfx_raw_pcm_resamples_at_source_rate_and_scales_loop(monkeypatch):
+    """非 48 kHz raw PCM 按源采样率重采样，loop 帧位置也必须同步换算。"""
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import sfx
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.sfx import (
+        SfxLibrary,
+    )
+
+    source_rate = 96_000
+    frames = 960
+    samples = np.empty((frames, 2), dtype="<i2")
+    samples[:, 0] = np.arange(frames, dtype="<i2")
+    samples[:, 1] = -samples[:, 0]
+    raw = samples.tobytes()
+    entry = SimpleNamespace(
+        kind="sample",
+        meta={
+            "frames": frames,
+            "channels": 2,
+            "sampleRate": source_rate,
+            "loopStart": 480,
+            "loopEnd": 960,
+        },
+    )
+    library = object.__new__(SfxLibrary)
+    library.pack = SimpleNamespace(
+        entries={"voice": entry},
+        read=lambda _name: raw,
+    )
+    library.ffmpeg = "ffmpeg"
+    library._wav = {}
+    library._sample_meta = {}
+    library._combo_state = {}
+    captured = {}
+
+    def _run(command, **kwargs):
+        captured["command"] = command
+        captured["input"] = kwargs["input"]
+        return SimpleNamespace(stdout=samples[::2].tobytes())
+
+    monkeypatch.setattr(sfx.subprocess, "run", _run)
+    decoded = library.sample_wav("voice")
+    command = captured["command"]
+    assert captured["input"] == raw
+    rates = [command[index + 1] for index, item in enumerate(command) if item == "-ar"]
+    assert rates == ["96000", "48000"]
+    assert library._sample_meta["voice"]["loopStart"] == 240
+    assert library._sample_meta["voice"]["loopEnd"] == 480
+    assert entry.meta["loopStart"] == 480
+
+    with wave.open(io.BytesIO(decoded), "rb") as result:
+        assert result.getframerate() == 48_000
+        assert result.getnframes() == 480
+
+    looped = library._stopped_wav(
+        "voice",
+        decoded,
+        play_ms=20.0,
+        release_ms=0.0,
+        release_curve=0,
+        release_amount=1.0,
+    )
+    with wave.open(io.BytesIO(looped), "rb") as result:
+        assert result.getframerate() == 48_000
+        assert result.getnframes() == 960
