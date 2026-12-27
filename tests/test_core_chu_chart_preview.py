@@ -150,6 +150,34 @@ bpm 0 240
     assert other.combo_bpm is None
 
 
+def test_parse_lxchu_ignores_keyed_fields_of_unselected_difficulties():
+    """上游 ``selectChart`` 只校验请求难度，未选难度的坏字段与正文须忽略。"""
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+
+    text = """\
+&format=lxchu/1
+&tutorial_3=not-a-flag
+&combo_bpm_3=not-a-tempo
+&chart_3=
+nonsense
+&chart_2=
+bpm 0 120
+tap 0 1-4
+"""
+    document = parse_lxchu(text, ChuDifficulty.EXPERT)
+    assert document.tutorial is False
+    assert document.combo_bpm is None
+    assert [line.name for line in document.lines] == ["bpm", "tap"]
+    assert len(parse_lxchu_score(document).notes) == 1
+
+    with pytest.raises(ValueError, match="tutorial"):
+        parse_lxchu(text, ChuDifficulty.MASTER)
+
+
 def test_lxchu_rejects_header_text_before_first_chart_marker():
     from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
         LxchuFormatError,

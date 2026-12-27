@@ -73,6 +73,7 @@ class ChartVideoOptions:
     crf: int = 20
     preset: str = "ultrafast"
     limit_seconds: float | None = None
+    mirror: bool = False
     hud_player_name: str = ""
     hud_avatar_png: bytes | None = None
 
@@ -121,6 +122,8 @@ def _difficulty_label(difficulty: int) -> str:
 def _hud_info(
     score: LxchuScore,
     difficulty: int,
+    *,
+    mirror: bool,
 ) -> HudChartInfo:
     header = score.document.header
     level_key = "we_kanji" if difficulty == 5 else f"lv_{difficulty}"
@@ -152,6 +155,7 @@ def _hud_info(
         ex_type=ex_type,
         star_dif_type=star_dif_type,
         worlds_end_tag=worlds_end_tag,
+        mirror=mirror,
     )
 
 
@@ -205,6 +209,7 @@ def _score_cache_key(
                 options.crf,
                 options.preset,
                 options.limit_seconds,
+                options.mirror,
                 options.hud_player_name,
                 (
                     hashlib.sha256(options.hud_avatar_png).hexdigest()
@@ -359,7 +364,7 @@ def render_chunithm_chart_video(
             assets.manifest.stage_url,
             document.header.stage,
         )
-        score = parse_lxchu_score(document)
+        score = parse_lxchu_score(document, mirror=options.mirror)
         judge = JudgeTimingConfig.from_bytes(assets.judge_timing)
         lifecycle = LxchuLifecycle(
             score,
@@ -459,7 +464,7 @@ def render_chunithm_chart_video(
             score,
             width=options.width,
             height=options.height,
-            hud_chart=_hud_info(score, difficulty),
+            hud_chart=_hud_info(score, difficulty, mirror=options.mirror),
             jacket=chart_assets.jacket,
             font_path=font_path,
             hud_identity_player_name=options.hud_player_name,

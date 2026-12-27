@@ -54,6 +54,14 @@ _AIR_COLORS = frozenset({"default", "green", "pink"})
 _AIR_DIRECTIONS = frozenset(
     {"up", "upright", "upleft", "down", "downright", "downleft"}
 )
+_MIRRORED_AIR_DIRECTIONS = {
+    "up": "up",
+    "upright": "upleft",
+    "upleft": "upright",
+    "down": "down",
+    "downright": "downleft",
+    "downleft": "downright",
+}
 _CRUSH_COLORS = frozenset(
     {
         "default",
@@ -852,8 +860,36 @@ def _attach(note: LxchuNote, lines: list[LxchuLine]) -> LxchuNote:
     return replace(note, end_tick=tail, attachments=tuple(attachments))
 
 
-def parse_lxchu_score(document: LxchuDocument) -> LxchuScore:
-    """把已选难度的正文解析为时间轴和对象事件。"""
+def _mirror_note(note: LxchuNote) -> LxchuNote:
+    """按 C2S ``mirrorBase=16`` 镜像主对象、滑条段与 AIR 方向。"""
+    attachments: list[LxchuAttachment] = []
+    for attachment in note.attachments:
+        if isinstance(attachment, LxchuAir):
+            attachments.append(
+                replace(
+                    attachment,
+                    direction=_MIRRORED_AIR_DIRECTIONS[attachment.direction],
+                )
+            )
+        else:
+            attachments.append(attachment)
+    return replace(
+        note,
+        lane=16 - note.width - note.lane,
+        segments=tuple(
+            replace(segment, lane=16 - segment.width - segment.lane)
+            for segment in note.segments
+        ),
+        attachments=tuple(attachments),
+    )
+
+
+def parse_lxchu_score(
+    document: LxchuDocument,
+    *,
+    mirror: bool = False,
+) -> LxchuScore:
+    """把已选难度的正文解析为时间轴和对象事件；镜像在绑定与烘焙前完成。"""
     timeline_lines: list[LxchuLine] = []
     object_lines: list[tuple[LxchuLine, list[LxchuLine]]] = []
     current: tuple[LxchuLine, list[LxchuLine]] | None = None
@@ -901,7 +937,11 @@ def parse_lxchu_score(document: LxchuDocument) -> LxchuScore:
         scrolls=tuple(sorted(scrolls, key=lambda item: item.start_tick)),
     )
     notes = tuple(
-        _attach(_parse_note(line), attachments) for line, attachments in object_lines
+        _mirror_note(note) if mirror else note
+        for note in (
+            _attach(_parse_note(line), attachments)
+            for line, attachments in object_lines
+        )
     )
     return LxchuScore(document=document, timeline=timeline, notes=notes)
 

@@ -110,7 +110,11 @@ def _f32(value: float) -> float:
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
-def _parse_header(lines: list[str]) -> LxchuHeader:
+def _parse_header(
+    lines: list[str],
+    *,
+    selected: ChuDifficulty | None = None,
+) -> LxchuHeader:
     if not lines:
         raise LxchuFormatError("谱面文件为空")
     match = _FORMAT_RE.fullmatch(lines[0].rstrip("\r"))
@@ -142,11 +146,15 @@ def _parse_header(lines: list[str]) -> LxchuHeader:
             difficulty_number = int(raw_difficulty)
         else:
             continue
+        selected_number = int(selected) if selected is not None else None
         if kind == "chart":
             seen_chart_key = True
             try:
                 difficulty = ChuDifficulty(difficulty_number)
             except ValueError:
+                continue
+            if selected is not None and difficulty is not selected:
+                chart_keys.setdefault(difficulty, value)
                 continue
             if difficulty in chart_keys:
                 raise LxchuFormatError(
@@ -154,10 +162,14 @@ def _parse_header(lines: list[str]) -> LxchuHeader:
                 )
             chart_keys[difficulty] = value
         elif kind == "tutorial":
+            if selected_number is not None and difficulty_number != selected_number:
+                continue
             if value not in {"0", "1"}:
                 raise LxchuFormatError(f"line {number}: tutorial 必须是 0 或 1")
             tutorials[difficulty_number] = value == "1"
         else:
+            if selected_number is not None and difficulty_number != selected_number:
+                continue
             if not re.fullmatch(r"-?\d+(?:\.\d+)?", value):
                 raise LxchuFormatError(f"line {number}: combo_bpm 不是小数")
             try:
@@ -170,7 +182,7 @@ def _parse_header(lines: list[str]) -> LxchuHeader:
 
     charts: list[LxchuChartInfo] = []
     for difficulty, body in sorted(chart_keys.items()):
-        if body:
+        if body and (selected is None or difficulty is selected):
             raise LxchuFormatError(f"chart_{int(difficulty)} 只能在下一行开始正文")
         if difficulty is ChuDifficulty.WORLDS_END:
             level = values.get("we_kanji")
@@ -203,7 +215,7 @@ def parse_lxchu_header(text: str) -> LxchuHeader:
 def parse_lxchu(text: str, difficulty: ChuDifficulty) -> LxchuDocument:
     """解析头部并取出指定难度的正文行。"""
     source = _lines(text)
-    header = _parse_header(source)
+    header = _parse_header(source, selected=difficulty)
     marker = f"chart_{int(difficulty)}"
     body: list[LxchuLine] = []
     reading = False

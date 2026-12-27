@@ -162,6 +162,44 @@ def test_airslide_is_kept_as_deterministic_segments():
     assert [segment.shown for segment in attachment.segments] == [True, False]
 
 
+def test_score_mirror_reflects_lanes_segments_and_air_directions():
+    """复刻 ``lxchu.ts::buildRun`` 的 ``mirrorBase=16`` 镜像。"""
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview import (
+        LxchuAir,
+        parse_lxchu,
+        parse_lxchu_score,
+    )
+
+    document = parse_lxchu(
+        _chart(
+            "bpm 0 120",
+            "tap 0 1-4",
+            "  air upright",
+            "slide 384 4-7 -> 768 8-11 -> 960 13-15",
+            "  air downright",
+            "crush 1152 3-4 h5 -> 1248 15-16 h5",
+        ),
+        ChuDifficulty.MASTER,
+    )
+    score = parse_lxchu_score(document, mirror=True)
+    tap, slide, crush = score.notes
+    assert (tap.lane, tap.width) == (11, 4)
+    assert isinstance(tap.attachments[0], LxchuAir)
+    assert tap.attachments[0].direction == "upleft"
+    assert (slide.lane, slide.width) == (8, 4)
+    assert [(segment.lane, segment.width) for segment in slide.segments] == [
+        (4, 4),
+        (0, 3),
+    ]
+    assert isinstance(slide.attachments[0], LxchuAir)
+    assert slide.attachments[0].direction == "downleft"
+    assert (crush.lane, crush.width) == (11, 2)
+    assert [(segment.lane, segment.width) for segment in crush.segments] == [
+        (-1, 2),
+    ]
+
+
 @pytest.mark.parametrize(
     ("body", "message"),
     [
