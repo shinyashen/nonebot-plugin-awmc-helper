@@ -108,22 +108,6 @@ def luminance_alpha_pixels(pixels: Sequence[int] | np.ndarray) -> np.ndarray:
     return output
 
 
-def _sampler_parameter(value: Any) -> int:
-    return NEAREST if value == "nearest" else LINEAR
-
-
-def _wrap_parameter(value: Any) -> int:
-    return REPEAT if value == "repeat" else CLAMP_TO_EDGE
-
-
-def _filter_value(gl: Any, value: str) -> int:
-    return NEAREST if value == "nearest" else LINEAR
-
-
-def _wrap_value(gl: Any, value: str) -> int:
-    return REPEAT if value == "repeat" else CLAMP_TO_EDGE
-
-
 class HudRenderer:
     """HUD 专用离屏 RGBA8 target 与 material-run 渲染器。"""
 
@@ -140,12 +124,10 @@ class HudRenderer:
         self._mobile = is_mobile_device() if mobile is None else mobile
         self._initializing = True
         self._pending: list[Any] = []
-        self._own_local: list[Any] = []
         self._programs: list[Any] = []
         self._textures: list[Any | None] = []
         self._samplers: dict[str, Any] = {}
         self._buffers: list[Any] = []
-        self._vaos: list[Any] = []
         self._target: Any = None
         self._framebuffer: Any = None
         self._samples: Any = None
