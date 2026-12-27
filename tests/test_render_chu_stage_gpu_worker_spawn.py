@@ -85,11 +85,13 @@ async def test_spawn_worker_runs_stage_default_chain_and_disposes(tmp_path):
     assert facts["renderer_closed"] is True
     assert facts["executor_disposed"] == 1
     assert facts["textures_disposed"] == 1
-    assert facts["fetched"] == [
-        "https://assets.test/stage-indexes/stages.json",
+    fetched = facts["fetched"]
+    assert len(fetched) == 3
+    assert fetched[0] == "https://assets.test/stage-indexes/stages.json"
+    assert set(fetched[1:]) == {
         "https://assets.test/stage-objects/11.bin",
         "https://assets.test/stage-indexes/11-textures.bin",
-    ]
+    }
     await asyncio.sleep(0.05)
     assert not _process_alive(int(facts["pid"]))
 

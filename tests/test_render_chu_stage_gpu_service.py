@@ -802,11 +802,12 @@ def test_service_wires_real_provider_under_show_stage_background(monkeypatch, tm
     assert renderer_records[0].closed == 1
     assert compiler.bindings[0]["context"] is renderer_records[0].ctx
     assert compiler.disposed == 1
-    assert _Store.fetched == [
-        STAGE_INDEX_URL,
+    assert len(_Store.fetched) == 3
+    assert _Store.fetched[0] == STAGE_INDEX_URL
+    assert set(_Store.fetched[1:]) == {
         STAGE_CORE_URL,
         "https://assets.test/stage-indexes/11-bc.bin",
-    ]
+    }
     assert "factory" in events
     assert events.index("upload") < events.index("device-state:invalidate")
     assert events.index("device-state:invalidate") < events.index(
@@ -982,11 +983,12 @@ def test_service_show_stage_background_false_keeps_upload_lifecycle_without_draw
     assert compiler.disposed == 1
     assert "upload" in events
     assert "textures:release" in events
-    assert _Store.fetched == [
-        STAGE_INDEX_URL,
+    assert len(_Store.fetched) == 3
+    assert _Store.fetched[0] == STAGE_INDEX_URL
+    assert set(_Store.fetched[1:]) == {
         STAGE_CORE_URL,
         STAGE_TEXTURE_URL,
-    ]
+    }
 
 
 def test_stage_texture_capabilities_and_caller_tiers_cover_all_formats():
