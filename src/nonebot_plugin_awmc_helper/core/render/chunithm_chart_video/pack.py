@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import struct
+from types import MappingProxyType
 from typing import Final
 from dataclasses import dataclass
 from collections.abc import Mapping, Callable
@@ -19,10 +20,25 @@ KTX2_MAGIC: Final = bytes.fromhex("ab4b5458203230bb0d0a1a0a")
 _PACK_ENTRY_KINDS: Final = frozenset(
     {"texture", "mesh", "shader", "stage", "effect", "hud", "sample", "table", "uvc"}
 )
+VK_FORMAT: Final = MappingProxyType(
+    {
+        "R8G8B8A8_UNORM": 37,
+        "BC1_RGBA_UNORM": 133,
+        "BC2_UNORM": 135,
+        "BC3_UNORM": 137,
+        "ETC2_R8G8B8_UNORM": 147,
+        "ETC2_R8G8B8A8_UNORM": 151,
+        "ASTC_4x4_UNORM": 157,
+    }
+)
 
 
 class PackFormatError(ValueError):
     """资源包结构、版本或索引不合法。"""
+
+
+class PackVersionError(PackFormatError):
+    """资源包 engine/version 与调用方期待不一致。"""
 
 
 class Ktx2FormatError(ValueError):
@@ -108,9 +124,9 @@ def read_pack(data: bytes, *, expected_engine: str = "chunithm") -> Pack:
     version = index.get("version")
     engine = index.get("engine")
     if version != PACK_VERSION:
-        raise PackFormatError(f"不支持的 CHUNPACK 版本: {version!r}")
+        raise PackVersionError(f"不支持的 CHUNPACK 版本: {version!r}")
     if engine != expected_engine:
-        raise PackFormatError(f"资源包引擎不匹配: {engine!r} != {expected_engine!r}")
+        raise PackVersionError(f"资源包引擎不匹配: {engine!r} != {expected_engine!r}")
     raw_entries = index.get("entries")
     if not isinstance(raw_entries, list):
         raise PackFormatError("CHUNPACK entries 必须是数组")
@@ -242,12 +258,14 @@ def retain_pack_entries(
 __all__ = [
     "KTX2_MAGIC",
     "PACK_MAGIC",
+    "VK_FORMAT",
     "Ktx2FormatError",
     "Ktx2Image",
     "Ktx2Level",
     "Pack",
     "PackEntry",
     "PackFormatError",
+    "PackVersionError",
     "pack_slice",
     "parse_ktx2",
     "read_pack",
