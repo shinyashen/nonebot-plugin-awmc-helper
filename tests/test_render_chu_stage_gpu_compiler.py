@@ -392,7 +392,11 @@ class _Pack:
         }.get(ordinal)
 
 
-def _star_state() -> Any:
+def _star_state(
+    *,
+    color: int = 0xFFFFFFFF,
+    draw_type: int = 5,
+) -> Any:
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_nodes_star import (
         Words,
         StarParticleState,
@@ -402,14 +406,14 @@ def _star_state() -> Any:
     settings_words = Words(62)
     settings_words.i[12] = 0
     settings_words.i[17] = 0
-    settings_words.i[19] = 5
+    settings_words.i[19] = draw_type
     settings_words.i[40] = 0
     settings_words.i[41] = 0
     settings_words.u[54] = 0
     settings_words.f[32] = 2.0
     pool = Words(49)
     pool.f[0:3] = (0.0, 0.0, 0.0)
-    pool.u[4] = 0xFFFFFFFF
+    pool.u[4] = color
     pool.f[5] = 2.0
     pool.f[6] = 4.0
     pool.f[7:11] = (0.0, 0.0, 1.0, 1.0)
@@ -585,7 +589,9 @@ def test_stage_gpu_compiler_builds_all_draws_and_fake_executor_contract(
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_compiler import (
         StageModelPayload,
         StageFrameCompiler,
+        StageStarParticlePayload,
         StageInstanceBatchPayload,
+        _star_color_channels,
     )
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_provider import (
         StageRimRequest,
@@ -770,9 +776,15 @@ def test_stage_gpu_compiler_builds_all_draws_and_fake_executor_contract(
     )
     star_node = _node(
         205,
-        extension=_star_state(),
+        extension=_star_state(color=3),
         elements=[_texture_element()],
         ordinal=9,
+    )
+    point_star_node = _node(
+        205,
+        extension=_star_state(color=3, draw_type=7),
+        elements=[_texture_element()],
+        ordinal=11,
     )
     bad_model = _node(
         6001001,
@@ -792,6 +804,7 @@ def test_stage_gpu_compiler_builds_all_draws_and_fake_executor_contract(
         instanced_b,
         particle_node,
         star_node,
+        point_star_node,
         bad_model,
     ]
     field_scene = _scene("MainScene", 0, field_nodes)
@@ -941,7 +954,7 @@ def test_stage_gpu_compiler_builds_all_draws_and_fake_executor_contract(
             solids=(solid_node,),
             models=(model_node, instanced_a, instanced_b, bad_model),
             particles=(particle_node,),
-            star_particles=(star_node,),
+            star_particles=(star_node, point_star_node),
             ribbons=(ribbon_node,),
         ),
         base=StageEvaluatedScene(
@@ -1077,6 +1090,41 @@ def test_stage_gpu_compiler_builds_all_draws_and_fake_executor_contract(
         and draw.payload.skin is not None
         for draw in plan.field.draws
     )
+    star_payloads = [
+        draw.payload
+        for draw in plan.field.draws
+        if isinstance(draw.payload, StageStarParticlePayload)
+    ]
+    billboard = next(item for item in star_payloads if item.mode == "billboard")
+    points = next(item for item in star_payloads if item.mode == "points")
+    assert billboard.instances is not None
+    assert points.colors is not None
+    expected_byte = float(np.float32(3 * np.float32(1.0 / 255.0)))
+    naive_byte = float(np.float32(3 / 255.0))
+    expected_bits = int(np.asarray(expected_byte, dtype=np.float32).view(np.uint32))
+    naive_bits = int(np.asarray(naive_byte, dtype=np.float32).view(np.uint32))
+    assert expected_bits != naive_bits
+    assert _star_color_channels(3)[0] == expected_byte
+    assert (
+        int(
+            np.asarray(
+                billboard.instances[3],
+                dtype=np.float32,
+            ).view(np.uint32)
+        )
+        == expected_bits
+    )
+    assert np.float32(billboard.instances[3]) != np.float32(naive_byte)
+    assert (
+        int(
+            np.asarray(
+                points.colors[0],
+                dtype=np.float32,
+            ).view(np.uint32)
+        )
+        == expected_bits
+    )
+    assert np.float32(points.colors[0]) != np.float32(naive_byte)
 
     shadow_plan = plan.shadows[0]
     assert shadow_plan.key == "sun"

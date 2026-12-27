@@ -191,6 +191,8 @@ _SOLID_TYPES = frozenset((PRIMITIVE_3D_TYPE, SOLID_TYPE, MULTI_PRIMITIVE_TYPE))
 _RIBBON_TYPES = frozenset((RIBBON_TYPE, RIBBON_102_TYPE))
 _PARTICLE_TYPES = frozenset((PARTICLE_TYPE,))
 _STAR_TYPES = frozenset((STAR_PARTICLE_TYPE, SCREEN_PARTICLE_TYPE))
+_COLOR_SCALE = f32(1.0 / 255.0)
+_COLOR_BYTE = tuple(f32(byte * _COLOR_SCALE) for byte in range(256))
 _BLEND_ROWS = (
     (0, 4, 5, 0, 0),
     (0, 4, 5, 0, 1),
@@ -347,6 +349,24 @@ def _pack_float(value: int) -> float:
             int(int(value) & 0xFFFFFFFF).to_bytes(4, "little"),
             dtype="<f4",
         )[0]
+    )
+
+
+def _star_color_channels(
+    packed: int,
+) -> tuple[
+    float,
+    float,
+    float,
+    float,
+]:
+    """落雪逐项 ``f32(byte * f32(1 / 255))`` 的精确颜色表。"""
+
+    return (
+        _COLOR_BYTE[packed & 255],
+        _COLOR_BYTE[(packed >> 8) & 255],
+        _COLOR_BYTE[(packed >> 16) & 255],
+        _COLOR_BYTE[(packed >> 24) & 255],
     )
 
 
@@ -2557,10 +2577,7 @@ class _StagePlanBuilder:
             instances[at] = vx
             instances[at + 1] = vy
             instances[at + 2] = vz
-            for channel in range(4):
-                instances[at + 3 + channel] = f32(
-                    ((packed >> (channel * 8)) & 255) / 255.0
-                )
+            instances[at + 3 : at + 7] = _star_color_channels(packed)
             instances[at + 7 : at + 11] = (a, bb, c, d)
             instances[at + 11 : at + 15] = data[offset + 6 : offset + 10]
             if normals is not None:
@@ -2680,10 +2697,7 @@ class _StagePlanBuilder:
             for index in range(count):
                 positions[index * 3 : index * 3 + 3] = data[index * 5 : index * 5 + 3]
                 packed = int(raw_words[index * 5 + 3])
-                for channel in range(4):
-                    colors[index * 4 + channel] = f32(
-                        ((packed >> (channel * 8)) & 255) / 255.0
-                    )
+                colors[index * 4 : index * 4 + 4] = _star_color_channels(packed)
             payload = StageStarParticlePayload(
                 mode="points",
                 draw_data=data.copy(),
