@@ -586,7 +586,11 @@ def test_service_wires_real_provider_under_show_stage_background(monkeypatch, tm
             )
             self._device_state = _DeviceState()
             self._stage_gpu = StageGpuRenderer(
-                SimpleNamespace(sampler=object()),
+                SimpleNamespace(
+                    sampler=object(),
+                    context=object(),
+                    framebuffer=object(),
+                ),
                 SimpleNamespace(invalidate=lambda: None),
                 object(),
             )
@@ -646,6 +650,8 @@ def test_service_wires_real_provider_under_show_stage_background(monkeypatch, tm
                 _stage_gpu=self._stage_gpu,
                 _effect_depth_snapshot=None,
                 _effect_color_snapshot=None,
+                width=16,
+                height=9,
             )
             entries = ChunithmGlRenderer._stage_draws(renderer_view)
             assert len(entries) == 1

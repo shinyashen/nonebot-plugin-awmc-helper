@@ -10,6 +10,7 @@ import numpy as np
 
 from .stage_blend import StageBlend, stage_node_blend
 from .stage_model import (
+    StageModelError,
     stage_animation,
     create_stage_model_provider,
     update_stage_model_provider,
@@ -356,14 +357,17 @@ def _update_model_provider(node: Any, state: StageModelState) -> None:
         raise StageRuntimeRangeError(
             f"Stage animation: missing animation {animation_ordinal}"
         )
-    provider = state.provider or create_stage_model_provider(model)
-    update_stage_model_provider(
-        model,
-        data,
-        animation_element.frame,
-        provider,
-        animation_element.blend_weight if animation_element.blending else 1.0,
-    )
+    try:
+        provider = state.provider or create_stage_model_provider(model)
+        update_stage_model_provider(
+            model,
+            data,
+            animation_element.frame,
+            provider,
+            animation_element.blend_weight if animation_element.blending else 1.0,
+        )
+    except StageModelError as error:
+        raise StageRuntimeRangeError(str(error)) from error
     state.provider = provider
     state.provider_resource = model_ordinal
     state.provider_animation = animation_ordinal

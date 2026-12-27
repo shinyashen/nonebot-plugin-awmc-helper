@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import math
 import struct
 from typing import Any, NoReturn
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from .stage_motion_math import f32
 _BLEND_WEIGHTS = 1
 _SECOND_BLEND_WEIGHTS = 2
 _SAFE_INTEGER = 2**53 - 1
+_INITIAL_MAX = 1.1754943508222875e-38
 
 
 def _fail(message: str) -> NoReturn:
@@ -229,6 +231,13 @@ class StageShapeSkin:
     influences: int
 
 
+@dataclass(frozen=True, slots=True)
+class StageSkinBounds:
+    center: np.ndarray
+    size: np.ndarray
+    sphere: np.ndarray
+
+
 def _shape_bone_names(shape: Any) -> list[str] | None:
     if not any(element.semantic == _BLEND_WEIGHTS for element in shape.layout):
         return None
@@ -332,14 +341,77 @@ def skin_palette(
         output[index * 12 : index * 12 + 12] = result
 
 
+def skin_bounds(
+    skin: StageShapeSkin,
+    worlds: list[np.ndarray],
+    mesh_world: np.ndarray,
+    source_center: Any,
+    source_size: Any,
+) -> StageSkinBounds | None:
+    """以源包围盒并集全部骨骼位置，返回 draw-local center/size/sphere。"""
+    if not skin.bones:
+        return None
+    inverse = invert_affine(mesh_world)
+    relative = np.zeros(12, dtype=np.float32)
+    minimum = [float(np.finfo(np.float32).max)] * 3
+    maximum = [_INITIAL_MAX] * 3
+    for bone in skin.bones:
+        compose_affine(inverse, worlds[bone], relative)
+        for axis in range(3):
+            value = float(relative[axis * 4 + 3])
+            minimum[axis] = min(value, minimum[axis])
+            maximum[axis] = max(value, maximum[axis])
+    center = np.zeros(3, dtype=np.float32)
+    size = np.zeros(3, dtype=np.float32)
+    half = [0.0] * 3
+    for axis in range(3):
+        extent = f32(float(source_size[axis]) * 0.5)
+        low = min(f32(float(source_center[axis]) - extent), minimum[axis])
+        high = max(f32(extent + float(source_center[axis])), maximum[axis])
+        half[axis] = f32(f32(high - low) * 0.5)
+        center[axis] = f32(f32(high + low) * 0.5)
+        size[axis] = f32(half[axis] * 2.0)
+    radius = f32(
+        math.sqrt(
+            f32(f32(half[0] * half[0]) + f32(half[1] * half[1]))
+            + f32(half[2] * half[2])
+        )
+    )
+    return StageSkinBounds(
+        center=center,
+        size=size,
+        sphere=np.asarray(
+            (center[0], center[1], center[2], radius),
+            dtype=np.float32,
+        ),
+    )
+
+
+def skin_world_sphere(sphere: Any, world: Any) -> np.ndarray:
+    """用 bone/joint world 变换 sphere 中心，并保留 draw-local 半径。"""
+    result = np.zeros(4, dtype=np.float32)
+    for axis in range(3):
+        row = axis * 4
+        result[axis] = f32(
+            f32(f32(world[row + 1] * sphere[1]) + f32(world[row] * sphere[0]))
+            + f32(world[row + 2] * sphere[2])
+            + world[row + 3]
+        )
+    result[3] = sphere[3]
+    return result
+
+
 __all__ = [
     "StageShapeSkin",
+    "StageSkinBounds",
     "compose_affine",
     "invert_affine",
     "provider_local",
     "rest_pose",
+    "skin_bounds",
     "skin_mesh_world",
     "skin_palette",
+    "skin_world_sphere",
     "stage_provider_nodes",
     "stage_shape_skin",
 ]
