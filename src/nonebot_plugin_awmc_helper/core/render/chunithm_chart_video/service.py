@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import re
 import shutil
+import asyncio
 import hashlib
 import tempfile
-from typing import Protocol
+from typing import Any, Protocol
 from pathlib import Path
 from dataclasses import replace, dataclass
+from urllib.parse import urlparse
 from collections.abc import Callable
 
 import numpy as np
@@ -33,6 +35,7 @@ from .resources import (
     ChartAssets,
     EngineAssets,
     ChartResourceStore,
+    ChartVideoResourceError,
     build_video_source_revision,
 )
 from .effects_gl import EffectTexturePngSet, load_effect_texture_pngs
@@ -40,7 +43,22 @@ from .air_runtime import unsupported_air_semantics
 from .gl_renderer import ChunithmGlRenderer
 from .effect_scene import EffectScene, build_effect_scene_plan
 from .stage_metadata import StageFieldMetadata, StageMetadataStore
+from .stage_gpu_service import (
+    StoreStageFetch,
+    StageResourceUploader,
+    StageGpuPresentationScene,
+    StageGpuPresentationDevice,
+    run_stage_gpu_presentation,
+    prepare_stage_gpu_presentation,
+)
+from .stage_gpu_provider import StageGpuFrameProvider
+from .stage_presentation import (
+    StageTextureSignals,
+    StagePresentationState,
+    StageDiagnosticsSnapshot,
+)
 from ...games.chunithm.enums import ChuDifficulty
+from .stage_presentation_runtime import StageAbortSignal
 from ...games.chunithm.chart_preview import (
     LxchuScore,
     LxchuLifecycle,
@@ -78,6 +96,7 @@ class ChartVideoOptions:
     preset: str = "ultrafast"
     limit_seconds: float | None = None
     mirror: bool = False
+    show_stage_background: bool = True
     hud_player_name: str = ""
     hud_avatar_png: bytes | None = None
 
@@ -93,6 +112,7 @@ class ChartVideoResult:
     object_count: int
     judgment_count: int
     source_revision: str = ""
+    stage_diagnostics: StageDiagnosticsSnapshot | None = None
 
 
 def _base_video_duration_ms(
@@ -214,6 +234,7 @@ def _score_cache_key(
                 options.preset,
                 options.limit_seconds,
                 options.mirror,
+                options.show_stage_background,
                 options.hud_player_name,
                 (
                     hashlib.sha256(options.hud_avatar_png).hexdigest()
@@ -358,6 +379,14 @@ def prepare_mixed_audio_samples(
     )
 
 
+def _invalidate_stage_device(renderer: Any) -> None:
+    """Stage 上传或外部绑定变化后清空主 renderer 的固定功能状态缓存。"""
+    device_state = getattr(renderer, "_device_state", None)
+    invalidate = getattr(device_state, "invalidate", None)
+    if callable(invalidate):
+        invalidate()
+
+
 def render_chunithm_chart_video(
     *,
     music_id: int,
@@ -370,8 +399,16 @@ def render_chunithm_chart_video(
     ffmpeg: str | None = None,
     progress: ProgressCallback | None = None,
     should_cancel: Callable[[], bool] | None = None,
+    stage_upload_resources: StageResourceUploader | None = None,
+    stage_device_signals: Any = None,
 ) -> ChartVideoResult:
-    """完整渲染一首中二谱面。"""
+    """完整渲染一首中二谱面。
+
+    ``stage_upload_resources`` 由 Stage GPU compiler 提供：在页面异步宿主给出
+    的 GL 上下文上传纹理、创建 compiler，并通过
+    ``StageUploadedPresentation`` 返回三者。``StageGpuFrameProvider``
+    在此处真实构造并交给主 renderer，上传完成后挂载同一实例。
+    """
 
     def check_cancel() -> None:
         if should_cancel is not None and should_cancel():
@@ -505,6 +542,40 @@ def render_chunithm_chart_video(
         check_cancel()
         audio_path = workspace / "mix.wav"
         audio_path.write_bytes(mixed)
+        if stage is not None and stage_upload_resources is None:
+            raise ChartVideoUnsupportedError(
+                "Stage 背景缺少 StageFrameCompiler 上传实现"
+            )
+        renderer_ref: list[Any] = [None]
+        stage_state_ref: list[StagePresentationState | None] = [None]
+        stage_frame_provider: StageGpuFrameProvider | None = None
+
+        def stage_camera(_seconds: float, _width: int, _height: int) -> Any:
+            renderer = renderer_ref[0]
+            if renderer is None:
+                raise RuntimeError("Stage camera callback 早于 renderer 初始化")
+            return renderer._field_camera
+
+        def stage_effect_position(
+            _seconds: float,
+            _width: int,
+            _height: int,
+        ) -> Any:
+            return stage_camera(_seconds, 0, 0).eye
+
+        def stage_field_options() -> Any:
+            state = stage_state_ref[0]
+            return () if state is None else state.field_options
+
+        if stage is not None:
+            stage_frame_provider = StageGpuFrameProvider(
+                read_camera=stage_camera,
+                read_effect_position=stage_effect_position,
+                read_visible=lambda: bool(options.show_stage_background),
+                read_field_value=lambda: "0",
+                read_field_options=stage_field_options,
+            )
+
         renderer = ChunithmGlRenderer(
             assets,
             score,
@@ -521,39 +592,128 @@ def render_chunithm_chart_video(
             effect_scene=effect_scene,
             effect_textures=effect_textures,
             lifecycle=lifecycle,
+            stage_frame_provider=stage_frame_provider,
         )
+        renderer_ref[0] = renderer
+        stage_handle = None
+        renderer_closed = False
+        stage_diagnostics: StageDiagnosticsSnapshot | None = None
 
-        def frames():
-            try:
-                for index in range(total_frames):
-                    check_cancel()
-                    seconds = index / options.fps
-                    step = step_for_ms(seconds * 1000.0)
-                    snapshot = lifecycle.snapshot(step)
-                    renderer.set_hud(
-                        score=snapshot.hud.score,
-                        combo=snapshot.hud.combo,
+        try:
+            if stage is not None:
+                assert stage_frame_provider is not None
+                assert stage_upload_resources is not None
+                stage_state = StagePresentationState(
+                    assets.manifest.stage_url,
+                    show_background=options.show_stage_background,
+                )
+                stage_state_ref[0] = stage_state
+                presentation_scene = StageGpuPresentationScene(
+                    device=StageGpuPresentationDevice(
+                        gl=renderer.ctx,
+                        width=options.width,
+                        height=options.height,
+                        invalidate=lambda: _invalidate_stage_device(renderer),
                     )
-                    yield renderer.render(seconds)
-                    if progress is not None and (
-                        index % max(1, options.fps // 2) == 0
-                        or index + 1 == total_frames
-                    ):
-                        progress(index + 1, total_frames)
-            finally:
-                renderer.close()
+                )
 
-        encode_rawvideo(
-            frames(),
-            out_path,
-            width=options.width,
-            height=options.height,
-            fps=options.fps,
-            audio=audio_path,
-            ffmpeg=ffmpeg,
-            crf=options.crf,
-            preset=options.preset,
-        )
+                def fetch_stage_bytes(url: str) -> bytes:
+                    suffix = ".json" if urlparse(url).path.endswith(".json") else ".bin"
+                    with ChartResourceStore(cache_dir) as stage_store:
+                        return stage_store.fetch(
+                            url,
+                            suffix=suffix,
+                            revalidate=True,
+                        )
+
+                signals = (
+                    stage_device_signals(renderer.ctx)
+                    if callable(stage_device_signals)
+                    else stage_device_signals
+                    if stage_device_signals is not None
+                    else StageTextureSignals()
+                )
+                stage_abort = StageAbortSignal()
+                cancelled = should_cancel is not None and should_cancel()
+                if cancelled:
+                    stage_abort.abort("cancelled")
+
+                async def prepare_stage() -> Any:
+                    task = asyncio.create_task(
+                        prepare_stage_gpu_presentation(
+                            state=stage_state,
+                            scene=presentation_scene,
+                            provider=stage_frame_provider,
+                            stage=stage.stage_id,
+                            signal=stage_abort,
+                            fetch=StoreStageFetch(fetch_stage_bytes),
+                            upload_resources=stage_upload_resources,
+                            device_signals=signals,
+                        )
+                    )
+                    if should_cancel is None:
+                        return await task
+                    try:
+                        while not task.done():
+                            if should_cancel():
+                                stage_abort.abort("cancelled")
+                            await asyncio.wait({task}, timeout=0.05)
+                        return await task
+                    finally:
+                        if not task.done():
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+
+                stage_handle = run_stage_gpu_presentation(prepare_stage)
+                if not stage_handle.ready:
+                    if cancelled or stage_abort.aborted:
+                        raise RuntimeError("中二谱面视频渲染已取消")
+                    raise ChartVideoResourceError(
+                        stage_state.error or "Stage 资源准备未完成"
+                    )
+                check_cancel()
+
+            def frames():
+                nonlocal renderer_closed
+                try:
+                    for index in range(total_frames):
+                        check_cancel()
+                        seconds = index / options.fps
+                        step = step_for_ms(seconds * 1000.0)
+                        snapshot = lifecycle.snapshot(step)
+                        renderer.set_hud(
+                            score=snapshot.hud.score,
+                            combo=snapshot.hud.combo,
+                        )
+                        yield renderer.render(seconds)
+                        if progress is not None and (
+                            index % max(1, options.fps // 2) == 0
+                            or index + 1 == total_frames
+                        ):
+                            progress(index + 1, total_frames)
+                finally:
+                    renderer.close()
+                    renderer_closed = True
+
+            encode_rawvideo(
+                frames(),
+                out_path,
+                width=options.width,
+                height=options.height,
+                fps=options.fps,
+                audio=audio_path,
+                ffmpeg=ffmpeg,
+                crf=options.crf,
+                preset=options.preset,
+            )
+            if stage_frame_provider is not None:
+                stage_diagnostics = stage_frame_provider.diagnostics.read()
+        finally:
+            if not renderer_closed:
+                renderer.close()
+                renderer_closed = True
+            if stage_handle is not None:
+                stage_handle.detach()
     return ChartVideoResult(
         path=out_path,
         duration_seconds=duration_ms / 1000.0,
@@ -562,6 +722,7 @@ def render_chunithm_chart_video(
         object_count=len(score.notes),
         judgment_count=len(lifecycle.hud_judgments),
         source_revision=source_revision,
+        stage_diagnostics=stage_diagnostics,
     )
 
 

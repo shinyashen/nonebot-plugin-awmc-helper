@@ -313,23 +313,68 @@ class StageReflectionSizing:
         self._state = None
 
 
+@dataclass(frozen=True, slots=True)
+class StageDiagnosticsSnapshot:
+    """页面或离线后端可公开读取的 Stage 诊断快照。
+
+    浏览器页面把同一组消息写到 ``canvas.dataset.stageMissing``；offline
+    ``ChunithmGlRenderer`` 没有 canvas dataset，因此 service 在结果对象中返回
+    本快照作为等价公开状态。
+    """
+
+    stage_id: int | None
+    listed_key: str
+    messages: tuple[str, ...]
+    scene_missing: tuple[str, ...]
+    skipped: tuple[tuple[str, str], ...]
+
+
 @dataclass(slots=True)
 class StageDiagnosticsState:
     listed_key: str = ""
+    stage_id: int | None = None
+    scene_missing: tuple[str, ...] = ()
+    skipped: tuple[tuple[str, str], ...] = ()
+
+    def reset(self, stage_id: int | None) -> None:
+        """新 Stage 资源挂载时清掉上一 Stage 的诊断。"""
+        self.stage_id = stage_id
+        self.listed_key = ""
+        self.scene_missing = ()
+        self.skipped = ()
+
+    def read(self) -> StageDiagnosticsSnapshot:
+        messages = tuple(self.listed_key.splitlines()) if self.listed_key else ()
+        return StageDiagnosticsSnapshot(
+            stage_id=self.stage_id,
+            listed_key=self.listed_key,
+            messages=messages,
+            scene_missing=self.scene_missing,
+            skipped=self.skipped,
+        )
 
     def refresh(
         self,
         scene_missing: Sequence[set[str] | frozenset[str]],
         skipped: Mapping[str, str] | set[str],
     ) -> tuple[str, bool]:
-        values = {reason for missing in scene_missing for reason in missing}
+        scene_values = tuple(
+            sorted({str(reason) for missing in scene_missing for reason in missing})
+        )
+        values = set(scene_values)
         if isinstance(skipped, Mapping):
-            values.update(str(reason) for reason in skipped.values())
+            pairs = tuple(
+                sorted((str(key), str(value)) for key, value in skipped.items())
+            )
+            values.update(value for _key, value in pairs)
         else:
-            values.update(str(reason) for reason in skipped)
+            pairs = tuple((value, value) for value in sorted(map(str, skipped)))
+            values.update(value for _key, value in pairs)
         key = "\n".join(sorted(value for value in values if value))
         changed = key != self.listed_key
         self.listed_key = key
+        self.scene_missing = scene_values
+        self.skipped = pairs
         return key, changed
 
 
@@ -866,6 +911,7 @@ __all__ = [
     "STAGE_SCENE_CREATE_ROLES",
     "STAGE_SCENE_ROLES",
     "StageAssetRequest",
+    "StageDiagnosticsSnapshot",
     "StageDiagnosticsState",
     "StageFieldHold",
     "StageFieldOption",

@@ -210,6 +210,9 @@ class StageUploadedPresentation:
     """上传回调的返回值；资源释放由 ``StageUploadContext.cleanup`` 管理。"""
 
     background_renderer: Callable[..., Any] | None = None
+    stage_compiler: Any | None = None
+    uploaded_textures: Mapping[str, Any] | None = None
+    cube_textures: tuple[Any, ...] = ()
 
 
 @dataclass(slots=True)
@@ -220,6 +223,9 @@ class StagePreparedPresentation:
     textures: Pack | None = None
     device: Any | None = None
     background_renderer: Any | None = None
+    stage_compiler: Any | None = None
+    uploaded_textures: Mapping[str, Any] | None = None
+    cube_textures: tuple[Any, ...] = ()
     _ready: bool = False
     _detach: Callable[[], None] = lambda: None
 
@@ -375,6 +381,9 @@ async def prepare_stage_presentation(
         prepared.textures = None
         prepared.device = None
         prepared.background_renderer = None
+        prepared.stage_compiler = None
+        prepared.uploaded_textures = None
+        prepared.cube_textures = ()
         prepared._ready = False
 
     async def fetch_index() -> StageIndex:
@@ -493,6 +502,9 @@ async def prepare_stage_presentation(
                 uploaded = StageUploadedPresentation()
             _mark_resources_unknown(scene)
             prepared.background_renderer = uploaded.background_renderer
+            prepared.stage_compiler = uploaded.stage_compiler
+            prepared.uploaded_textures = uploaded.uploaded_textures
+            prepared.cube_textures = uploaded.cube_textures
             if uploaded.background_renderer is not None:
                 _set_background_renderer(
                     scene,

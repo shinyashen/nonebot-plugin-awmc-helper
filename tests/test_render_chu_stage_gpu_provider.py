@@ -456,3 +456,83 @@ def test_stage_gpu_provider_hidden_background_and_invalid_compiler_result(
     compiler.result = object()
     with pytest.raises(TypeError, match=r"StageFrameResult|StageGpuFrame"):
         provider(0.0)
+
+
+def test_stage_gpu_provider_attaches_after_upload_and_owns_compiler_dispose():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_provider import (
+        StageGpuFrameProvider,
+    )
+
+    first = _Compiler(SimpleNamespace())
+    second = _Compiler(SimpleNamespace())
+    third = _Compiler(SimpleNamespace())
+    pack11 = _pack()
+    pack11.meta = SimpleNamespace(id=11)
+    pack12 = _pack()
+    pack12.meta = SimpleNamespace(id=12)
+    provider = StageGpuFrameProvider()
+    context = object()
+    provider.bind_context(
+        context=context,
+        framebuffer="fbo",
+        gpu_gl="gpu",
+        device_state="state",
+        sampler_cache="samplers",
+        width=16,
+        height=9,
+    )
+    assert not provider.ready
+    assert provider.diagnostics.read().messages == ()
+    assert provider(0.0) is None
+
+    provider.attach_presentation(
+        pack=pack11,
+        textures={"first": object()},
+        compiler=first,
+        cube_textures=(object(),),
+    )
+    assert provider.ready
+    assert provider.diagnostics.read().stage_id == 11
+    assert first.bindings == [
+        {
+            "context": context,
+            "framebuffer": "fbo",
+            "gpu_gl": "gpu",
+            "device_state": "state",
+            "sampler_cache": "samplers",
+            "width": 16,
+            "height": 9,
+        }
+    ]
+    provider.diagnostics.refresh(({"first missing"},), {"old": "old skipped"})
+    assert provider.diagnostics.read().messages == (
+        "first missing",
+        "old skipped",
+    )
+
+    provider.attach_presentation(
+        pack=pack12,
+        textures={"second": object()},
+        compiler=second,
+    )
+    assert first.disposed == 1
+    assert provider.diagnostics.read().stage_id == 12
+    assert provider.diagnostics.read().messages == ()
+    assert len(second.bindings) == 1
+
+    provider.detach_presentation()
+    assert not provider.ready
+    assert second.disposed == 1
+    provider.detach_presentation()
+    assert second.disposed == 1
+
+    provider.attach_presentation(
+        pack=pack12,
+        textures={},
+        compiler=third,
+    )
+    provider.dispose()
+    assert third.disposed == 1
+    assert not provider.ready
+    with pytest.raises(RuntimeError, match="已关闭"):
+        provider(0.0)

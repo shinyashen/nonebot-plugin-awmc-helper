@@ -323,6 +323,17 @@ def select_stage_render_nodes(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _StageGpuBoundContext:
+    context: Any
+    framebuffer: Any
+    gpu_gl: Any
+    device_state: Any
+    sampler_cache: Any
+    width: int
+    height: int
+
+
 class StageGpuFrameProvider(StageFrameProvider):
     """把 Stage 页面回放接到主 renderer ``StageFrameProvider`` 接口。
 
@@ -334,10 +345,10 @@ class StageGpuFrameProvider(StageFrameProvider):
     def __init__(
         self,
         *,
-        pack: StagePack,
-        textures: Mapping[str, Any],
+        pack: StagePack | None = None,
+        textures: Mapping[str, Any] | None = None,
         cube_textures: Sequence[Any] = (),
-        compiler: StageFrameCompiler,
+        compiler: StageFrameCompiler | None = None,
         read_camera: Callable[[float, int, int], Any] = (default_stage_incoming_camera),
         read_effect_position: Callable[[float, int, int], Any] | None = None,
         read_visible: Callable[[], bool] = lambda: True,
@@ -353,14 +364,21 @@ class StageGpuFrameProvider(StageFrameProvider):
         ]
         | None = None,
     ) -> None:
-        if not isinstance(pack, StagePack):
+        attached = pack is not None or textures is not None or compiler is not None
+        if pack is not None and not isinstance(pack, StagePack):
             raise TypeError("Stage frame provider 需要 StagePack")
-        if not callable(getattr(compiler, "compile_frame", None)):
+        if compiler is not None and not callable(
+            getattr(compiler, "compile_frame", None)
+        ):
             raise TypeError("Stage frame provider 需要 compile_frame 编译器")
-        self.pack = pack
-        self.textures = dict(textures)
+        if attached and (pack is None or compiler is None or textures is None):
+            raise TypeError(
+                "Stage frame provider 挂载时需同时提供 pack/textures/compiler"
+            )
+        self.pack: StagePack | None = pack
+        self.textures: dict[str, Any] = {} if textures is None else dict(textures)
         self.cube_textures = frozenset(cube_textures)
-        self.compiler = compiler
+        self.compiler: StageFrameCompiler | None = compiler
         self._read_camera = read_camera
         self._read_effect_position = read_effect_position
         self._read_visible = read_visible
@@ -370,20 +388,31 @@ class StageGpuFrameProvider(StageFrameProvider):
         self._clock = StagePresentationClock()
         self._field = StageFieldHold()
         self._diagnostics = StageDiagnosticsState()
+        if self.pack is not None:
+            self._diagnostics.reset(self.pack.meta.id)
         self._reflection_sizing: dict[str, StageReflectionSizing] = {}
         self._rewind: StageRewind | None = None
         self._build_environment = _default_environment(1, 1)
         self._build_viewport = (1, 1)
         self._forced_reset = False
         self._disposed = False
+        self._bound_context: _StageGpuBoundContext | None = None
 
     @property
     def rewind(self) -> StageRewind | None:
         return self._rewind
 
     @property
+    def ready(self) -> bool:
+        return self.pack is not None and self.compiler is not None
+
+    @property
     def diagnostics(self) -> StageDiagnosticsState:
         return self._diagnostics
+
+    @property
+    def visible(self) -> bool:
+        return bool(self._read_visible())
 
     @property
     def field_hold(self) -> StageFieldHold:
@@ -407,22 +436,90 @@ class StageGpuFrameProvider(StageFrameProvider):
         if self._disposed:
             raise RuntimeError("Stage frame provider 已关闭")
         self._build_viewport = (int(width), int(height))
-        bind = getattr(self.compiler, "bind_context", None)
+        self._bound_context = _StageGpuBoundContext(
+            context=context,
+            framebuffer=framebuffer,
+            gpu_gl=gpu_gl,
+            device_state=device_state,
+            sampler_cache=sampler_cache,
+            width=int(width),
+            height=int(height),
+        )
+        if self.compiler is not None:
+            self._bind_compiler()
+
+    def _bind_compiler(self) -> None:
+        binding = self._bound_context
+        compiler = self.compiler
+        if binding is None or compiler is None:
+            return
+        bind = getattr(compiler, "bind_context", None)
         if callable(bind):
             bind(
-                context=context,
-                framebuffer=framebuffer,
-                gpu_gl=gpu_gl,
-                device_state=device_state,
-                sampler_cache=sampler_cache,
-                width=width,
-                height=height,
+                context=binding.context,
+                framebuffer=binding.framebuffer,
+                gpu_gl=binding.gpu_gl,
+                device_state=binding.device_state,
+                sampler_cache=binding.sampler_cache,
+                width=binding.width,
+                height=binding.height,
             )
 
+    def attach_presentation(
+        self,
+        *,
+        pack: StagePack,
+        textures: Mapping[str, Any],
+        compiler: StageFrameCompiler,
+        cube_textures: Sequence[Any] = (),
+    ) -> None:
+        """在异步 Stage 资源上传完成后挂载真实帧编译器。"""
+        if self._disposed:
+            raise RuntimeError("Stage frame provider 已关闭")
+        if not isinstance(pack, StagePack):
+            raise TypeError("Stage presentation 挂载需要 StagePack")
+        if not isinstance(textures, Mapping):
+            raise TypeError("Stage presentation 挂载需要已上传纹理映射")
+        if not callable(getattr(compiler, "compile_frame", None)):
+            raise TypeError("Stage presentation 挂载需要 compile_frame 编译器")
+        self._release_attached()
+        self.pack = pack
+        self.textures = dict(textures)
+        self.cube_textures = frozenset(cube_textures)
+        self.compiler = compiler
+        self._diagnostics.reset(pack.meta.id)
+        self._rewind = None
+        self._reflection_sizing.clear()
+        self._forced_reset = True
+        self._bind_compiler()
+
+    def detach_presentation(self) -> None:
+        """释放当前 compiler 与 GPU 派生状态；可重复调用。"""
+        if self._disposed:
+            return
+        self._release_attached()
+        self._rewind = None
+        self._reflection_sizing.clear()
+        self._forced_reset = True
+
+    def _release_attached(self) -> None:
+        compiler = self.compiler
+        self.compiler = None
+        self.pack = None
+        self.textures = {}
+        self.cube_textures = frozenset()
+        if compiler is not None:
+            dispose = getattr(compiler, "dispose", None)
+            if callable(dispose):
+                dispose()
+
     def _scene_builder(self):
+        pack = self.pack
+        if pack is None:
+            raise RuntimeError("Stage frame provider 尚未挂载 StagePack")
         if self._build_scenes is None:
             return lambda environment, viewport, held: build_stage_presentation_scenes(
-                self.pack,
+                pack,
                 environment=environment,
                 viewport=viewport,
                 held_states=held,
@@ -441,7 +538,7 @@ class StageGpuFrameProvider(StageFrameProvider):
 
         return create_stage_rewind(build)
 
-    def _camera_input(
+    def camera_input(
         self,
         seconds: float,
         width: int,
@@ -550,9 +647,15 @@ class StageGpuFrameProvider(StageFrameProvider):
             raise RuntimeError("Stage frame provider 已关闭")
         if not math.isfinite(float(seconds)):
             raise ValueError("Stage frame seconds 必须是有限数")
-        if not self._read_visible():
+        if not self.visible:
             self._clock.skip()
             return None
+        if not self.ready:
+            return None
+        pack = self.pack
+        compiler = self.compiler
+        assert pack is not None
+        assert compiler is not None
         width = self._clock.viewport[0] if self._clock.viewport[0] else 0
         height = self._clock.viewport[1] if self._clock.viewport[1] else 0
         if width <= 0 or height <= 0:
@@ -573,7 +676,7 @@ class StageGpuFrameProvider(StageFrameProvider):
         )
         if plan is None:
             return None
-        incoming = self._camera_input(float(seconds), width, height)
+        incoming = self.camera_input(float(seconds), width, height)
         self._build_environment = dict(incoming["environment"])
         self._build_viewport = (width, height)
         if self._rewind is None:
@@ -627,7 +730,7 @@ class StageGpuFrameProvider(StageFrameProvider):
             base=select_stage_render_nodes(base_scene),
             cameras=cameras,
             resources=StageSurfaceResources(
-                pack=self.pack,
+                pack=pack,
                 textures=self.textures,
                 cube_textures=self.cube_textures,
             ),
@@ -644,7 +747,7 @@ class StageGpuFrameProvider(StageFrameProvider):
                 height=height,
             ),
         )
-        compiled = self.compiler.compile_frame(request)
+        compiled = compiler.compile_frame(request)
         if isinstance(compiled, StageFrameResult):
             frame = compiled.frame
             skipped = compiled.skipped
@@ -663,11 +766,12 @@ class StageGpuFrameProvider(StageFrameProvider):
         if self._disposed:
             return
         self._disposed = True
-        dispose = getattr(self.compiler, "dispose", None)
-        if callable(dispose):
-            dispose()
-        self._rewind = None
-        self._reflection_sizing.clear()
+        try:
+            self._release_attached()
+        finally:
+            self._bound_context = None
+            self._rewind = None
+            self._reflection_sizing.clear()
 
     def close(self) -> None:
         self.dispose()
