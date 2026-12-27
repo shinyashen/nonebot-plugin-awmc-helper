@@ -129,6 +129,16 @@ _FUNC_REVERSE_SUBTRACT = 0x800B
 _TRIANGLES = 0x0004
 _LEQUAL = 0x0203
 _COLOR_SCALE = f32(1.0 / 255.0)
+_PRIMITIVE_BLEND_FACTORS = (
+    _ZERO,
+    _ONE,
+    _SRC_COLOR,
+    _ONE_MINUS_SRC_COLOR,
+    _SRC_ALPHA,
+    _ONE_MINUS_SRC_ALPHA,
+    _DST_COLOR,
+    _ONE_MINUS_DST_COLOR,
+)
 _UNIFORM_TYPES = {
     "float": "float",
     "int": "int",
@@ -158,6 +168,27 @@ def _matrix16(value: Any, name: str) -> tuple[float, ...]:
     if len(values) != 16:
         raise ValueError(f"{name} 必须包含 16 项")
     return values
+
+
+def _primitive_blend_factor(value: int) -> int:
+    if not 0 <= value < len(_PRIMITIVE_BLEND_FACTORS):
+        raise ValueError(f"Stage primitive blend factor {value} 不受支持")
+    return _PRIMITIVE_BLEND_FACTORS[value]
+
+
+def _primitive_pixel_offset(
+    *,
+    instanced: bool,
+    fill: bool,
+    width: int,
+    height: int,
+) -> tuple[float, float]:
+    if instanced:
+        # Screen particles keep the upstream wrapper's two half-pixel shifts.
+        return -1.0 + 1920.0 * 0.5 / width, -1.0 + 1080.0 * 0.5 / height
+    size_x = float(width if fill else 1920)
+    size_y = float(height if fill else 1080)
+    return -0.5 + size_x * 0.5 / width, -0.5 + size_y * 0.5 / height
 
 
 @dataclass(frozen=True, slots=True)
@@ -1353,18 +1384,11 @@ class StageGlExecutor:
             "viewport_scale": viewport_scale,
         }
 
-    def _scaled_viewport(
-        self,
-        packet: Any,
-        scale: tuple[float, float],
-    ) -> tuple[int, int, int, int]:
+    def _viewport(self, packet: Any) -> tuple[int, int, int, int]:
+        """返回纯编译器已按当前 target 求好的实际视口。"""
+
         x, y, width, height = (int(value) for value in packet.viewport)
-        return (
-            math.trunc(x * scale[0]),
-            math.trunc(y * scale[1]),
-            max(1, math.trunc(width * scale[0])),
-            max(1, math.trunc(height * scale[1])),
-        )
+        return x, y, max(1, width), max(1, height)
 
     def _draw_primitive2d(self, packet: Any, context: StageDrawContext) -> None:
         program = self.primitive_program
@@ -1374,10 +1398,7 @@ class StageGlExecutor:
         assert ctx is not None
         assert gpu is not None
         payload = packet.payload
-        viewport = self._scaled_viewport(
-            packet,
-            self._active_frame["viewport_scale"] if self._active_frame else (1.0, 1.0),
-        )
+        viewport = self._viewport(packet)
         previous_viewport = tuple(int(value) for value in ctx.viewport)
         ctx.viewport = viewport
         texture_req = packet.textures[0] if packet.textures else None
@@ -1472,16 +1493,11 @@ class StageGlExecutor:
             screen_size = (
                 (viewport_width, viewport_height) if fill else (1920.0, 1080.0)
             )
-            pixel_offset = (
-                (
-                    -0.5 + screen_size[0] * 0.5 / viewport_width,
-                    -0.5 + screen_size[1] * 0.5 / viewport_height,
-                )
-                if not instanced
-                else (
-                    -1.0 + 960.0 / viewport_width,
-                    -1.0 + 540.0 / viewport_height,
-                )
+            pixel_offset = _primitive_pixel_offset(
+                instanced=bool(instanced),
+                fill=fill,
+                width=viewport_width,
+                height=viewport_height,
             )
             uv_offset = texture_req.offset if texture_req is not None else (0.0, 0.0)
             for name, value in (
@@ -1511,26 +1527,8 @@ class StageGlExecutor:
             state = packet.state
             if state.blend:
                 device.enable(_BLEND)
-                source = (
-                    _ZERO,
-                    _ONE,
-                    _SRC_COLOR,
-                    _ONE_MINUS_SRC_COLOR,
-                    _SRC_ALPHA,
-                    _ONE_MINUS_SRC_ALPHA,
-                    _DST_COLOR,
-                    _ONE_MINUS_DST_COLOR,
-                )[int(state.source)]
-                destination = (
-                    _ZERO,
-                    _ONE,
-                    _SRC_COLOR,
-                    _ONE_MINUS_SRC_COLOR,
-                    _SRC_ALPHA,
-                    _ONE_MINUS_SRC_ALPHA,
-                    _DST_COLOR,
-                    _ONE_MINUS_DST_COLOR,
-                )[int(state.destination)]
+                source = _primitive_blend_factor(int(state.source))
+                destination = _primitive_blend_factor(int(state.destination))
                 device.blend_func_separate(
                     source,
                     destination,
@@ -1622,7 +1620,7 @@ class StageGlExecutor:
         scale = active.get("viewport_scale", (1.0, 1.0))
         target_width = max(1, math.trunc(self.width * scale[0]))
         target_height = max(1, math.trunc(self.height * scale[1]))
-        x, y, width, height = self._scaled_viewport(packet, scale)
+        x, y, width, height = self._viewport(packet)
         depth = _StageDepthOrder(float(packet.depth))
         shadow = None
         if packet.shadow_key is not None:
@@ -1896,10 +1894,7 @@ class StageGlExecutor:
         ctx = self.context
         assert renderer is not None
         assert ctx is not None
-        scale = (
-            self._active_frame["viewport_scale"] if self._active_frame else (1.0, 1.0)
-        )
-        viewport = self._scaled_viewport(packet, scale)
+        viewport = self._viewport(packet)
         previous_viewport = tuple(int(value) for value in ctx.viewport)
         ctx.viewport = viewport
         try:
@@ -2332,8 +2327,7 @@ class StageGlExecutor:
         assert model_gl is not None
         frame = self._active_frame or {}
         lights = frame.get("lights") or {}
-        scale = frame.get("viewport_scale", (1.0, 1.0))
-        viewport = self._scaled_viewport(packet, scale)
+        viewport = self._viewport(packet)
         previous_viewport = tuple(int(value) for value in context.viewport)
         context.viewport = viewport
         camera = packet.camera

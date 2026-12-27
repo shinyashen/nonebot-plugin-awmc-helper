@@ -102,3 +102,54 @@ def test_executor_resolve_draw_binding_dispatches_and_caches_by_key():
         assert binding is executor.resolve_draw_binding(packet)
         binding(packet, object())
         assert calls[-1][0] == expected
+
+
+def test_executor_primitive_semantics_match_upstream_fixed_function_values():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_motion_math import (  # noqa: E501
+        f32,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.stage_gpu_executor import (  # noqa: E501
+        _ZERO,
+        _ONE_MINUS_SRC_ALPHA,
+        StageGlExecutor,
+        _unpack_argb,
+        _primitive_blend_factor,
+        _primitive_pixel_offset,
+    )
+
+    try:
+        _primitive_blend_factor(8)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("blend factor 必须是 0..7")
+    assert _primitive_blend_factor(0) == _ZERO
+    assert _primitive_blend_factor(5) == _ONE_MINUS_SRC_ALPHA
+    assert _primitive_pixel_offset(
+        instanced=True,
+        fill=False,
+        width=320,
+        height=180,
+    ) == (2.0, 2.0)
+    assert _primitive_pixel_offset(
+        instanced=False,
+        fill=False,
+        width=320,
+        height=180,
+    ) == (2.5, 2.5)
+    assert _primitive_pixel_offset(
+        instanced=False,
+        fill=True,
+        width=320,
+        height=180,
+    ) == (0.0, 0.0)
+    scale = f32(1.0 / 255.0)
+    assert _unpack_argb(0xFF030607) == (
+        f32(3 * scale),
+        f32(6 * scale),
+        f32(7 * scale),
+        f32(255 * scale),
+    )
+    executor = object.__new__(StageGlExecutor)
+    packet = SimpleNamespace(viewport=(10, 20, 160, 80))
+    assert executor._viewport(packet) == (10, 20, 160, 80)
