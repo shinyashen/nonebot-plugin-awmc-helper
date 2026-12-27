@@ -54,6 +54,7 @@ def _ktx2_bytes(
 def test_read_pack_and_slice_entries():
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
         read_pack,
+        pack_slice,
     )
 
     payload = b"mesh" + b"shader-data"
@@ -82,6 +83,52 @@ def test_read_pack_and_slice_entries():
     assert pack.read("mesh/quad") == b"mesh"
     assert pack.read("shader/test") == b"shader-data"
     assert [entry.name for entry in pack.by_kind("mesh")] == ["mesh/quad"]
+    assert pack_slice(pack, "mesh/quad") == b"mesh"
+
+
+def test_retain_pack_entries_copies_selected_payloads_with_alignment():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.pack import (
+        read_pack,
+        retain_pack_entries,
+    )
+
+    payload = b"mesh" + b"shader-data" + b"kept"
+    pack = read_pack(
+        _pack_bytes(
+            [
+                {
+                    "name": "mesh/quad",
+                    "kind": "mesh",
+                    "offset": 0,
+                    "length": 4,
+                    "meta": {"stride": 8},
+                },
+                {
+                    "name": "tex/7/rgba8",
+                    "kind": "texture",
+                    "offset": 4,
+                    "length": 11,
+                    "meta": {"rgba8Only": True},
+                },
+                {
+                    "name": "shader/test",
+                    "kind": "shader",
+                    "offset": 15,
+                    "length": 4,
+                    "meta": {},
+                },
+            ],
+            payload,
+        )
+    )
+    retained = retain_pack_entries(pack, lambda entry: entry.kind != "texture")
+    assert list(retained.entries) == ["mesh/quad", "shader/test"]
+    assert retained.read("mesh/quad") == b"mesh"
+    assert retained.read("shader/test") == b"kept"
+    assert retained.entries["shader/test"].offset == 16
+    assert retained.entries["shader/test"].meta == {}
+    assert retained.data is not pack.data
+    assert pack.read("tex/7/rgba8") == b"shader-data"
 
 
 @pytest.mark.parametrize(

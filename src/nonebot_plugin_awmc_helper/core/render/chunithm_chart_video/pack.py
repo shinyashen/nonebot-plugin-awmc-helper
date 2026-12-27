@@ -10,7 +10,7 @@ import json
 import struct
 from typing import Final
 from dataclasses import dataclass
-from collections.abc import Mapping
+from collections.abc import Mapping, Callable
 
 PACK_MAGIC: Final = b"CHUNPACK"
 PACK_VERSION: Final = 1
@@ -202,6 +202,43 @@ def parse_ktx2(data: bytes) -> Ktx2Image:
     )
 
 
+def pack_slice(pack: Pack, name: str) -> bytes:
+    """读取 pack 中指定 entry 的原始 payload。"""
+    return pack.read(name)
+
+
+def retain_pack_entries(
+    pack: Pack,
+    keep: Callable[[PackEntry], bool],
+) -> Pack:
+    """只保留 ``keep`` 选中的 entry，并按 16 字节对齐重新紧凑复制。"""
+    retained: list[tuple[PackEntry, int]] = []
+    end = 0
+    for entry in pack.entries.values():
+        if not keep(entry):
+            continue
+        offset = (end + 15) & ~15
+        retained.append((entry, offset))
+        end = offset + entry.length
+    data = bytearray(end)
+    entries: dict[str, PackEntry] = {}
+    for entry, offset in retained:
+        data[offset : offset + entry.length] = pack.read(entry.name)
+        entries[entry.name] = PackEntry(
+            name=entry.name,
+            kind=entry.kind,
+            offset=offset,
+            length=entry.length,
+            meta=entry.meta,
+        )
+    return Pack(
+        version=pack.version,
+        engine=pack.engine,
+        entries=entries,
+        data=bytes(data),
+    )
+
+
 __all__ = [
     "KTX2_MAGIC",
     "PACK_MAGIC",
@@ -211,6 +248,8 @@ __all__ = [
     "Pack",
     "PackEntry",
     "PackFormatError",
+    "pack_slice",
     "parse_ktx2",
     "read_pack",
+    "retain_pack_entries",
 ]

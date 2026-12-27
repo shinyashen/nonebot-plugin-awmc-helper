@@ -108,3 +108,59 @@ def test_mobile_device_detection(data_mobile, agent, expected):
         )
         is expected
     )
+
+
+def test_read_device_signals_reads_extensions_memory_mobile_and_texture_limit():
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.texture_format import (  # noqa: E501
+        DeviceSignals,
+        DeviceEnvironment,
+        read_device_signals,
+    )
+
+    class _Gl:
+        MAX_TEXTURE_SIZE = 0x0D33
+
+        def __init__(self, extensions) -> None:
+            self.extensions = extensions
+
+        def get_extension(self, name):
+            return self.extensions.get(name)
+
+        def get_parameter(self, name):
+            assert name == self.MAX_TEXTURE_SIZE
+            return 8192
+
+    assert read_device_signals(
+        _Gl(
+            {
+                "WEBGL_compressed_texture_s3tc": object(),
+                "WEBGL_compressed_texture_astc": object(),
+            }
+        ),
+        DeviceEnvironment(
+            device_memory_gb=4,
+            mobile=False,
+            user_agent="Mozilla/5.0 Android Mobile",
+        ),
+    ) == DeviceSignals(
+        s3tc=True,
+        astc=True,
+        etc2=False,
+        mobile=False,
+        device_memory_gb=4.0,
+        max_texture_size=8192,
+    )
+    assert read_device_signals(
+        _Gl({}),
+        DeviceEnvironment(
+            device_memory_gb=None,
+            user_agent="Mozilla/5.0 Android Mobile",
+        ),
+    ) == DeviceSignals(
+        s3tc=False,
+        astc=False,
+        etc2=False,
+        mobile=True,
+        device_memory_gb=None,
+        max_texture_size=8192,
+    )
