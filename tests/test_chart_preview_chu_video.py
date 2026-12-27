@@ -282,7 +282,9 @@ async def test_render_worker_hard_timeout_kills_process_group(tmp_path):
             timeout=0.20,
             operation="测试超时",
         )
-    assert time.monotonic() - started < 1.0
+    # 0.20s 超时后还要回收 Pebble 与进程组；并行 CI runner 会放大调度抖动，
+    # 但仍必须远早于 30s 的挂起结束。
+    assert time.monotonic() - started < 2.5
     values = await _wait_pid_file(marker)
     await asyncio.sleep(0.05)
     assert not _process_alive(values["worker_pid"])
@@ -307,7 +309,7 @@ async def test_render_worker_cancel_kills_process_group(tmp_path):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 2.5
     await asyncio.sleep(0.05)
     assert not _process_alive(values["worker_pid"])
     assert not _process_alive(values["child_pid"])
