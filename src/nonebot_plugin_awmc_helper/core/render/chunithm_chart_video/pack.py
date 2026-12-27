@@ -168,7 +168,7 @@ def parse_ktx2(data: bytes) -> Ktx2Image:
     if depth or layer_count:
         raise Ktx2FormatError("暂不支持体积或数组 KTX2")
     if faces not in (1, 6) or (faces == 6 and width != height):
-        raise Ktx2FormatError("KTX2 faces 不合法")
+        raise Ktx2FormatError("KTX2 dimensions or faces 不合法")
     max_levels = max(width, height).bit_length()
     if level_count > max_levels:
         raise Ktx2FormatError("KTX2 mip level 数量不合法")
