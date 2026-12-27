@@ -43,6 +43,20 @@ class ChartVideoResourceError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
 
+    def __reduce__(self):
+        """保留 HTTP 状态跨 Pebble 进程传播，供缓存失效策略判断 404/410。"""
+        return (
+            _restore_chart_video_resource_error,
+            (str(self), self.status_code),
+        )
+
+
+def _restore_chart_video_resource_error(
+    message: str,
+    status_code: int | None,
+) -> ChartVideoResourceError:
+    return ChartVideoResourceError(message, status_code=status_code)
+
 
 @dataclass(frozen=True, slots=True)
 class EngineManifest:

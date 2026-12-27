@@ -41,3 +41,15 @@ def hang_with_child(marker: str, seconds: float) -> dict[str, int]:
 
 def crash_worker() -> None:
     os._exit(23)
+
+
+def raise_resource_error() -> None:
+    """在真正 spawn 的 Pebble worker 内验证资源异常 pickle 往返。"""
+    from awmc_chu_worker import _install_core_package_stubs
+
+    _install_core_package_stubs()
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        ChartVideoResourceError,
+    )
+
+    raise ChartVideoResourceError("资源已删除", status_code=410)

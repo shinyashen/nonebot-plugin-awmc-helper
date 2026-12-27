@@ -1,6 +1,7 @@
 """中二运行时资源缓存测试。"""
 
 import json
+import pickle
 import hashlib
 
 import httpx
@@ -131,6 +132,19 @@ def test_optional_revision_digest_distinguishes_404_from_server_failure(tmp_path
         with pytest.raises(ChartVideoResourceError) as caught:
             store._optional_digest("https://example.test/b", suffix=".bin")
     assert caught.value.status_code == 500
+
+
+def test_resource_error_preserves_status_across_worker_pickle():
+    """Pebble 传播异常时仍须保留 404/410，供缓存失效策略分流。"""
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        ChartVideoResourceError,
+    )
+
+    restored = pickle.loads(
+        pickle.dumps(ChartVideoResourceError("资源已删除", status_code=410))
+    )
+    assert str(restored) == "资源已删除"
+    assert restored.status_code == 410
 
 
 def test_chart_assets_only_treats_explicit_missing_as_absent(tmp_path):

@@ -35,7 +35,7 @@ def _target(tmp_path, name="video.mp4"):
     )
 
 
-def _result(path):
+def _result(path, *, source_revision: str = ""):
     from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video import (
         ChartVideoResult,
     )
@@ -47,7 +47,26 @@ def _result(path):
         fingerprint="test",
         object_count=1,
         judgment_count=1,
+        source_revision=source_revision,
     )
+
+
+def _cache_files(tmp_path, name="cached.mp4"):
+    """构造测试缓存视频和 sidecar；需要真实键的用例可单独定位。"""
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import (
+        ChuSongData,
+        ChuChartData,
+    )
+
+    row = ChuSongData(id=3, title="Test", artist="Artist")
+    chart = ChuChartData(song_id=3, difficulty=ChuDifficulty.MASTER)
+    path = tmp_path / name
+    path.write_bytes(b"cached-video")
+    result = _result(path, source_revision="old")
+    chu_video._write_sidecar(result, chart)
+    return row, chart, path, result
 
 
 @pytest.mark.asyncio
@@ -327,6 +346,24 @@ async def test_pebble_worker_crash_maps_to_environment_error():
 
 
 @pytest.mark.asyncio
+async def test_pebble_worker_preserves_resource_status_code():
+    """ChartVideoResourceError 经 spawn worker pickle 后仍保留 410。"""
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        ChartVideoResourceError,
+    )
+
+    with pytest.raises(ChartVideoResourceError, match="资源已删除") as caught:
+        await chu_video._run_pebble_job(
+            spawn_helpers.raise_resource_error,
+            (),
+            timeout=5.0,
+            operation="资源错误测试",
+        )
+    assert caught.value.status_code == 410
+
+
+@pytest.mark.asyncio
 async def test_render_worker_imports_core_without_nonebot(tmp_path):
     from awmc_chu_worker import RenderJob
     from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
@@ -398,6 +435,205 @@ async def test_chu_video_timeout_releases_lock_and_lease(tmp_path, monkeypatch):
     path = tmp_path / "timeout.mp4"
     path.write_bytes(b"x")
     assert chu_video.discard_cache_files(path)
+
+
+@pytest.mark.asyncio
+async def test_cache_revision_cancel_releases_lease(tmp_path, monkeypatch):
+    """命中缓存后等待 revision 时取消，也不能遗留阻塞后续发布的租约。"""
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+
+    row, chart, path, _ = _cache_files(tmp_path)
+    monkeypatch.setattr(chu_video, "cache_dir", lambda: tmp_path)
+
+    async def _select(_name, _difficulty, *, require_static):
+        assert require_static is False
+        return row, chart
+
+    async def _avatar(_self_id):
+        return None
+
+    started = asyncio.Event()
+
+    async def _blocked_revision(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(chu_video, "_select_normal_chart", _select)
+    monkeypatch.setattr(chu_video, "_bot_avatar_png", _avatar)
+    monkeypatch.setattr(chu_video, "_render_timeout_seconds", lambda: None)
+    monkeypatch.setattr(chu_video, "_run_revision_worker", _blocked_revision)
+
+    # 让测试路径与 _video_path 的真实缓存键一致；否则 resolve 不会命中缓存。
+    real_path = chu_video._video_path(
+        row,
+        chart,
+        chart.difficulty,
+        fps=chu_video._configured_video_params()[0],
+        limit_seconds=chu_video._configured_video_params()[1],
+        hud_identity_revision=chu_video._hud_identity_revision(
+            chu_video._configured_hud_player_name(),
+            None,
+        ),
+    )
+    path.unlink()
+    path.with_suffix(".json").unlink()
+    real_path.write_bytes(b"cached-video")
+    real_result = _result(real_path)
+    chu_video._write_sidecar(real_result, chart)
+    path = real_path
+
+    try:
+        task = asyncio.create_task(
+            chu_video.resolve_chu_video_target("紫+3", bot_self_id=None)
+        )
+        await asyncio.wait_for(started.wait(), 2.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert chu_video.cache_lease_count(path) == 0
+    finally:
+        path.unlink(missing_ok=True)
+        path.with_suffix(".json").unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_resolve_deadline_covers_avatar_fetch(tmp_path, monkeypatch):
+    """总超时从 resolve 入口开始，不能被额外 10 秒头像请求突破。"""
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+    from nonebot_plugin_awmc_helper.core.games.chunithm.enums import ChuDifficulty
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import (
+        ChuSongData,
+        ChuChartData,
+    )
+
+    row = ChuSongData(id=3, title="Test", artist="Artist")
+    chart = ChuChartData(song_id=3, difficulty=ChuDifficulty.MASTER)
+
+    async def _select(_name, _difficulty, *, require_static):
+        assert require_static is False
+        return row, chart
+
+    async def _slow_avatar(_self_id):
+        await asyncio.sleep(1.0)
+        return None
+
+    monkeypatch.setattr(chu_video, "_select_normal_chart", _select)
+    monkeypatch.setattr(chu_video, "_bot_avatar_png", _slow_avatar)
+    monkeypatch.setattr(chu_video, "_render_timeout_seconds", lambda: 0.05)
+    monkeypatch.setattr(chu_video, "cache_dir", lambda: tmp_path)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(chu_video.ChuVideoRenderTimeout, match="头像抓取超时"):
+        await chu_video.resolve_chu_video_target("紫+3")
+    assert loop.time() - started < 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "kept"),
+    [(404, False), (410, False), (503, True)],
+)
+async def test_revision_missing_invalidates_but_transient_keeps_offline_cache(
+    tmp_path,
+    monkeypatch,
+    status_code,
+    kept,
+):
+    """明确消失必须淘汰旧视频；5xx 等瞬态故障可复用完整校验的离线缓存。"""
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import chu_video
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        ChartVideoResourceError,
+    )
+
+    row, chart, path, _ = _cache_files(tmp_path)
+    # resolve 根据真实缓存键定位，临时替换 _video_path 让它命中本测试文件。
+    monkeypatch.setattr(chu_video, "_video_path", lambda *args, **kwargs: path)
+
+    async def _select(_name, _difficulty, *, require_static):
+        assert require_static is False
+        return row, chart
+
+    async def _avatar(_self_id):
+        return None
+
+    async def _failed_revision(*args, **kwargs):
+        raise ChartVideoResourceError("resource failed", status_code=status_code)
+
+    monkeypatch.setattr(chu_video, "_select_normal_chart", _select)
+    monkeypatch.setattr(chu_video, "_bot_avatar_png", _avatar)
+    monkeypatch.setattr(chu_video, "_render_timeout_seconds", lambda: None)
+    monkeypatch.setattr(chu_video, "_run_revision_worker", _failed_revision)
+
+    target = await chu_video.resolve_chu_video_target("紫+3")
+    try:
+        assert (target.cached is not None) is kept
+        assert path.exists() is kept
+        assert path.with_suffix(".json").exists() is kept
+    finally:
+        if target.lease is not None:
+            target.lease.release()
+
+
+@pytest.mark.asyncio
+async def test_revision_missing_does_not_reuse_cache_held_by_old_reader(
+    tmp_path,
+    monkeypatch,
+):
+    """404/410 淘汰旧缓存时，即使旧读者暂时阻止删除也不能在 render 阶段复用。"""
+    from nonebot_plugin_awmc_helper.plugins.chart_preview import (
+        preview,
+        chu_video,
+    )
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.resources import (
+        ChartVideoResourceError,
+    )
+
+    row, chart, path, _ = _cache_files(tmp_path)
+    monkeypatch.setattr(chu_video, "_video_path", lambda *args, **kwargs: path)
+
+    async def _select(_name, _difficulty, *, require_static):
+        assert require_static is False
+        return row, chart
+
+    async def _avatar(_self_id):
+        return None
+
+    async def _missing_revision(*args, **kwargs):
+        raise ChartVideoResourceError("resource gone", status_code=404)
+
+    async def _new_worker(job, *, timeout):
+        out = Path(job.out_path)
+        await asyncio.to_thread(out.write_bytes, b"new-video")
+        return _result(out)
+
+    monkeypatch.setattr(chu_video, "_select_normal_chart", _select)
+    monkeypatch.setattr(chu_video, "_bot_avatar_png", _avatar)
+    monkeypatch.setattr(chu_video, "_render_timeout_seconds", lambda: None)
+    monkeypatch.setattr(chu_video, "_run_revision_worker", _missing_revision)
+    monkeypatch.setattr(chu_video, "_run_render_worker", _new_worker)
+
+    old_reader = preview.acquire_cache_lease(path)
+    old_reader_held = True
+    try:
+        target = await chu_video.resolve_chu_video_target("紫+3")
+        assert target.cached is None
+        assert target.cache_invalidated is True
+        assert path.exists()
+
+        render = asyncio.create_task(chu_video.render_chu_video_target(target))
+        await asyncio.sleep(0.08)
+        assert not render.done()
+        assert path.read_bytes() == b"cached-video"
+
+        old_reader.release()
+        old_reader_held = False
+        item = await asyncio.wait_for(render, 2.0)
+        assert path.read_bytes() == b"new-video"
+        if item.lease is not None:
+            item.lease.release()
+    finally:
+        if old_reader_held:
+            old_reader.release()
 
 
 @pytest.mark.asyncio

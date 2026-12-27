@@ -15,6 +15,7 @@ from io import BytesIO
 from typing import Any, cast
 from pathlib import Path
 from dataclasses import field, replace, dataclass
+from collections.abc import Callable, Awaitable
 from concurrent.futures.process import BrokenProcessPool
 
 from pebble import ProcessPool, ProcessExpired
@@ -96,6 +97,7 @@ class ChuVideoTarget:
     hud_player_name: str = ""
     hud_avatar_png: bytes | None = field(default=None, compare=False, repr=False)
     hud_identity_revision: str = ""
+    cache_invalidated: bool = field(default=False, compare=False, repr=False)
 
 
 def _renderer_revision() -> str:
@@ -228,13 +230,23 @@ def _cache_result_for_revision(
     path: Path,
     result: ChartVideoResult | None,
     current_revision: str | None,
+    *,
+    allow_offline: bool = False,
 ) -> ChartVideoResult | None:
-    """丢弃缺少 revision 或与当前远端输入不一致的缓存。"""
+    """按远端复核结果决定是否保留缓存。
+
+    瞬态复核失败时，只有完整 sidecar 且带非空 revision 的旧缓存才可离线复用；
+    明确 404/410 表示输入已不存在，不得继续返回旧视频。
+    """
     if result is None:
         return None
-    if result.source_revision and (
-        current_revision is None or result.source_revision == current_revision
+    if (
+        result.source_revision
+        and current_revision is not None
+        and (result.source_revision == current_revision)
     ):
+        return result
+    if result.source_revision and current_revision is None and allow_offline:
         return result
     # 调用方通常正持有租约；此处最多只清理没有并发读者的残留。
     discard_cache_files(path, _stats_path(path))
@@ -313,6 +325,32 @@ def _render_lock() -> asyncio.Lock:
 def _render_timeout_seconds() -> float | None:
     timeout = plugin_config.awmc_chunithm_chart_preview_timeout_seconds
     return float(timeout) if timeout > 0 else None
+
+
+def _remaining_deadline(deadline: float | None, operation: str) -> float | None:
+    """把统一 deadline 换算成当前阶段剩余预算。"""
+    if deadline is None:
+        return None
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise ChuVideoRenderTimeout(f"中二{operation}超时，已停止本次任务。")
+    return remaining
+
+
+async def _await_before_deadline(
+    factory: Callable[[], Awaitable[Any]],
+    *,
+    deadline: float | None,
+    operation: str,
+) -> Any:
+    """以同一个绝对 deadline 约束前置异步步骤。"""
+    remaining = _remaining_deadline(deadline, operation)
+    if remaining is None:
+        return await factory()
+    try:
+        return await asyncio.wait_for(factory(), timeout=remaining)
+    except asyncio.TimeoutError as exc:
+        raise ChuVideoRenderTimeout(f"中二{operation}超时，已停止本次任务。") from exc
 
 
 def _kill_job_process_group(marker: Path) -> None:
@@ -470,14 +508,22 @@ async def resolve_chu_video_target(
     timeout = _render_timeout_seconds()
     deadline = None if timeout is None else started + timeout
     difficulty, name = parse_static_chart_query(text)
-    row, chart = (
-        await _select_we_chart(name, require_static=False)
-        if difficulty == ChuDifficulty.WORLDS_END
-        else await _select_normal_chart(name, difficulty, require_static=False)
+    row, chart = await _await_before_deadline(
+        lambda: (
+            _select_we_chart(name, require_static=False)
+            if difficulty == ChuDifficulty.WORLDS_END
+            else _select_normal_chart(name, difficulty, require_static=False)
+        ),
+        deadline=deadline,
+        operation="选曲",
     )
     fps, limit = _configured_video_params()
     player_name = _configured_hud_player_name()
-    avatar_png = await _bot_avatar_png(bot_self_id)
+    avatar_png = await _await_before_deadline(
+        lambda: _bot_avatar_png(bot_self_id),
+        deadline=deadline,
+        operation="头像抓取",
+    )
     identity_revision = _hud_identity_revision(player_name, avatar_png)
     out = _video_path(
         row,
@@ -489,38 +535,56 @@ async def resolve_chu_video_target(
     )
     lease: CacheLease | None = None
     result: ChartVideoResult | None = None
-    if out.exists():
-        lease = acquire_cache_lease(out)
-        result = _cached_result(
-            out,
-            object_count=chart.notes.total if chart.notes else 0,
-            judgment_count=0,
-        )
-        if result is None:
-            lease.release()
-            lease = None
-            discard_cache_files(out, _stats_path(out))
-    if result is not None:
-        try:
-            current_revision = await _run_revision_worker(
-                _chart_resource_id(row, chart),
-                difficulty.value,
-                timeout=(
-                    None if deadline is None else max(0.0, deadline - loop.time())
-                ),
+    cache_invalidated = False
+    try:
+        if out.exists():
+            lease = acquire_cache_lease(out)
+            result = _cached_result(
+                out,
+                object_count=chart.notes.total if chart.notes else 0,
+                judgment_count=0,
             )
-        except (ChartVideoResourceError, ChuVideoRenderTimeout) as exc:
-            # Network failure is not evidence that the cached media is current.
-            # Old/incomplete sidecars are rejected; a verified sidecar may still
-            # serve offline.
-            current_revision = None
-            logger.warning(f"中二谱面视频缓存版本复核失败：{exc}")
-        result = _cache_result_for_revision(out, result, current_revision)
-        if result is None:
-            if lease is not None:
+            if result is None:
                 lease.release()
-            lease = None
-            discard_cache_files(out, _stats_path(out))
+                lease = None
+                discard_cache_files(out, _stats_path(out))
+        if result is not None:
+            allow_offline = False
+            try:
+                current_revision = await _run_revision_worker(
+                    _chart_resource_id(row, chart),
+                    difficulty.value,
+                    timeout=_remaining_deadline(deadline, "资源版本复核"),
+                )
+            except ChuVideoRenderTimeout as exc:
+                # 排队/渲染预算耗尽不等于资源失效；已完整校验的旧视频可离线复用，
+                # 但后续渲染仍受同一 deadline 限制。
+                current_revision = None
+                allow_offline = True
+                logger.warning(f"中二谱面视频缓存版本复核超时：{exc}")
+            except ChartVideoResourceError as exc:
+                # 明确 404/410 表示谱面或必需资源已不存在，旧缓存必须失效；
+                # 5xx、超时和空响应属于瞬态故障，可保留已校验的离线缓存。
+                gone = exc.status_code in {404, 410}
+                current_revision = None
+                allow_offline = not gone
+                logger.warning(f"中二谱面视频缓存版本复核失败：{exc}")
+            result = _cache_result_for_revision(
+                out,
+                result,
+                current_revision,
+                allow_offline=allow_offline,
+            )
+            if result is None:
+                cache_invalidated = True
+                if lease is not None:
+                    lease.release()
+                lease = None
+                discard_cache_files(out, _stats_path(out))
+    except BaseException:
+        if lease is not None:
+            lease.release()
+        raise
     return ChuVideoTarget(
         row=row,
         chart=chart,
@@ -532,6 +596,7 @@ async def resolve_chu_video_target(
         hud_player_name=player_name,
         hud_avatar_png=avatar_png,
         hud_identity_revision=identity_revision,
+        cache_invalidated=cache_invalidated,
     )
 
 
@@ -580,7 +645,7 @@ async def render_chu_video_target(target: ChuVideoTarget) -> ChuVideoPreview:
     staged_sidecar_lease: CacheLease | None = None
     try:
         # 排队期间另一个同键请求可能已经完成；持锁后复查可避免重复重渲。
-        if target.path.exists():
+        if not target.cache_invalidated and target.path.exists():
             lease = acquire_cache_lease(target.path)
             existing = _cached_result(
                 target.path,
