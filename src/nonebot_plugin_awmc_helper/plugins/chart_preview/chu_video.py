@@ -423,7 +423,9 @@ async def _run_pebble_job(function, args: tuple[object, ...], *, timeout, operat
             if future is not None:
                 future.cancel()
             raise
-        except concurrent.futures.TimeoutError as exc:
+        # Python 3.10 中 asyncio 与 concurrent.futures 的 TimeoutError 尚未统一；
+        # wrap_future 会抛 asyncio.TimeoutError，两个版本都要归一为任务超时。
+        except (concurrent.futures.TimeoutError, asyncio.TimeoutError) as exc:
             raise ChuVideoRenderTimeout(
                 f"中二{operation}超时，已停止本次任务。"
             ) from exc
