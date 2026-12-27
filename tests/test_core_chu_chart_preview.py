@@ -157,6 +157,10 @@ def test_parse_lxchu_ignores_keyed_fields_of_unselected_difficulties():
         parse_lxchu,
         parse_lxchu_score,
     )
+    from nonebot_plugin_awmc_helper.core.games.chunithm.chart_preview.lxchu import (
+        is_lxchu,
+        parse_lxchu_bytes,
+    )
 
     text = """\
 &format=lxchu/1
@@ -176,6 +180,11 @@ tap 0 1-4
 
     with pytest.raises(ValueError, match="tutorial"):
         parse_lxchu(text, ChuDifficulty.MASTER)
+    assert is_lxchu(text.encode())
+    assert not is_lxchu(b"BPM\t0\t0\t120")
+    assert parse_lxchu_bytes(text.encode(), ChuDifficulty.EXPERT).lines
+    with pytest.raises(ValueError, match="UTF-8"):
+        parse_lxchu_bytes(b"\xff\xfe", ChuDifficulty.EXPERT)
 
 
 def test_lxchu_rejects_header_text_before_first_chart_marker():

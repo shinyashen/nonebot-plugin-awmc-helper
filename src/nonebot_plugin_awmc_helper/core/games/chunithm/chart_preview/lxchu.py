@@ -212,6 +212,24 @@ def parse_lxchu_header(text: str) -> LxchuHeader:
     return _parse_header(_lines(text))
 
 
+def is_lxchu(data: bytes | bytearray | memoryview) -> bool:
+    """按落雪 ``isLxchu`` 直接检查格式前缀。"""
+    prefix = b"&format=lxchu/"
+    return bytes(data[: len(prefix)]) == prefix
+
+
+def parse_lxchu_bytes(
+    data: bytes | bytearray | memoryview,
+    difficulty: ChuDifficulty,
+) -> LxchuDocument:
+    """严格按 UTF-8 解码后解析；字节输入错误保持谱面格式错误类别。"""
+    try:
+        text = bytes(data).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise LxchuFormatError("the chart is not UTF-8 text") from exc
+    return parse_lxchu(text, difficulty)
+
+
 def parse_lxchu(text: str, difficulty: ChuDifficulty) -> LxchuDocument:
     """解析头部并取出指定难度的正文行。"""
     source = _lines(text)
@@ -256,6 +274,8 @@ __all__ = [
     "LxchuFormatError",
     "LxchuHeader",
     "LxchuLine",
+    "is_lxchu",
     "parse_lxchu",
+    "parse_lxchu_bytes",
     "parse_lxchu_header",
 ]
