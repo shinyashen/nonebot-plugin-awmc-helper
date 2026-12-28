@@ -339,6 +339,18 @@ def test_hud_renderer_material_runs_blending_textures_and_target_state():
         (hr.ONE, hr.ONE_MINUS_SRC_ALPHA, hr.ONE, hr.ONE_MINUS_SRC_ALPHA),
         (hr.ONE, hr.ONE_MINUS_SRC_ALPHA, hr.ONE, hr.ONE_MINUS_SRC_ALPHA),
     ]
+    assert [args for name, args in gl.calls if name == "active_texture"][:10] == [
+        (hr.TEXTURE0 + 1,),
+        (hr.TEXTURE0,),
+        (hr.TEXTURE0 + 1,),
+        (hr.TEXTURE0,),
+        (hr.TEXTURE0 + 1,),
+        (hr.TEXTURE0,),
+        (hr.TEXTURE0 + 1,),
+        (hr.TEXTURE0,),
+        (hr.TEXTURE0 + 1,),
+        (hr.TEXTURE0,),
+    ]
     assert [
         args[1]
         for name, args in gl.calls

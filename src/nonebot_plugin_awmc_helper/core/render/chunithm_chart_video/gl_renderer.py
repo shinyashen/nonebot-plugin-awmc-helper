@@ -16,6 +16,7 @@ from collections.abc import Mapping, Callable, Iterable
 from typing_extensions import Self
 
 import numpy as np
+from PIL import Image
 
 from .hud import HudOverlay, HudChartInfo, composite_hud_over
 from .pack import Pack, Ktx2Image, PackFormatError, parse_ktx2
@@ -40,6 +41,8 @@ from .gl_sampler import apply_sampler_address_modes
 from .note_layer import NoteFrameOrder
 from .note_space import ScrollTable
 from .air_runtime import AirRuntime
+from .note_camera import NOTE_CAMERA
+from .note_camera import camera_view_projection as _note_camera_vp
 from .effect_scene import EffectScene
 from .field_camera import read_field_camera_frame
 from .gpu_moderngl import ModernglGpuRuntime
@@ -62,6 +65,7 @@ from .gpu_uniforms import (
     create_uniform_scratch,
     clear_packed_texture_cache,
 )
+from .hud_renderer import create_hud_renderer
 from .note_runtime import NoteRuntime, NoteInstance, note_depth
 from .bands_runtime import BandDraw
 from .field_barlines import barline_scale, create_barline_positions
@@ -97,6 +101,7 @@ from .gpu_mesh_binding import (
 from .note_gl_bindings import NoteGlBinding
 from .gpu_color_snapshot import ColorSnapshot, create_color_snapshot
 from .gpu_depth_snapshot import DepthSnapshot, create_depth_snapshot
+from .stage_post_moderngl import StagePostNativeGl
 from ...games.chunithm.chart_preview.lxchu_events import (
     LxchuAir,
     LxchuNote,
@@ -119,27 +124,7 @@ from ...games.chunithm.chart_preview.lxchu_lifecycle import (
     LxchuJudgeComponent,
 )
 
-NOTE_CAMERA_SQUARE = np.array(
-    [
-        4.086851119995117,
-        0,
-        0,
-        0,
-        0,
-        3.9319334030151367,
-        -1.1145637035369873,
-        -175.0793914794922,
-        0,
-        -0.27290138602256775,
-        -0.9627354741096497,
-        56.915069580078125,
-        0,
-        -0.27271944284439087,
-        -0.9620936512947083,
-        57.87712860107422,
-    ],
-    dtype="f4",
-)
+NOTE_CAMERA_SQUARE = np.asarray(NOTE_CAMERA.base, dtype="f4")
 
 _TAP_MODELS = (81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66)
 _TAP_ALT0_MODELS = (
@@ -505,10 +490,7 @@ void main() {
 
 def camera_view_projection(width: int, height: int) -> np.ndarray:
     """参考页的 play camera；仅宽屏时缩放 x，与页面逐位一致到 float32。"""
-    matrix = NOTE_CAMERA_SQUARE.copy()
-    if width > height:
-        matrix[0] = np.float32(matrix[0] / np.float32(width / height))
-    return matrix
+    return _note_camera_vp(NOTE_CAMERA, float(width), float(height))
 
 
 def lane_position(lane: int, width: int) -> float:
@@ -945,6 +927,19 @@ class ChunithmGlRenderer:
                 if hud_chart is not None
                 else None
             )
+            self._hud_renderer: Any = None
+            self._hud_native_gl: StagePostNativeGl | None = None
+            self._hud_revision = 0
+            if self._hud is not None and all(
+                texture is not None for texture in self._hud.textures
+            ):
+                self._hud_native_gl = StagePostNativeGl()
+                self._hud_renderer = create_hud_renderer(
+                    self._hud_native_gl,
+                    self._hud.scene,
+                    self._hud.textures,
+                )
+                self._hud_renderer.resize(width, height)
             self._hud_score = 0
             self._hud_combo = 0
             self._effect_font_path = font_path
@@ -1012,6 +1007,14 @@ class ChunithmGlRenderer:
             raise
 
     def close(self) -> None:
+        hud_renderer = getattr(self, "_hud_renderer", None)
+        if hud_renderer is not None:
+            try:
+                hud_renderer.dispose()
+            except Exception:
+                pass
+            self._hud_renderer = None
+        self._hud_native_gl = None
         note_renderer = getattr(self, "_note_renderer", None)
         if note_renderer is not None:
             try:
@@ -2978,6 +2981,9 @@ class ChunithmGlRenderer:
             draw.draw()
         if self._approximate_effects:
             self._render_effects()
+        # 近似效果是 Python 后处理，必须位于 HUD 下方；该诊断路径继续走 CPU
+        # HUD 合成以保持既有图层顺序。一比一主路径直接在 GL 内叠 HUD。
+        gpu_hud = self._draw_gpu_hud(snapshot, seconds)
         self.ctx.finish()
         data = self.fbo.read(components=3)
         # GL 原点在左下，视频帧原点在左上。
@@ -2986,16 +2992,59 @@ class ChunithmGlRenderer:
         if self._approximate_effects:
             frame = self._compose_crush_marker(frame)
             frame = self._compose_judgment_overlay(frame)
-        if self._hud is not None:
-            hud = self._hud.render(
-                score=max(0, self._hud_score),
-                combo=max(0, self._hud_combo),
-                counts=snapshot.hud.counts,
-                gauge=snapshot.hud.gauge,
-                text_seconds=max(0.0, seconds),
-            )
-            frame = composite_hud_over(frame, hud)
+            frame = self._compose_hud(frame, snapshot, seconds)
+        elif gpu_hud and self._hud is not None:
+            # 玩家名/头像覆盖框在当前 HUD pack 中是固定不透明面板，GPU 合成后
+            # 在最终帧上擦写与把覆盖层放进 HUD 目标再合成具有相同结果。
+            covered = self._hud.apply_identity(Image.fromarray(frame, "RGB"))
+            frame = np.asarray(covered, dtype="u1")
+        elif self._hud is not None:
+            frame = self._compose_hud(frame, snapshot, seconds)
         return np.ascontiguousarray(frame).tobytes()
+
+    def _draw_gpu_hud(self, snapshot: Any, seconds: float) -> bool:
+        """通过落雪 HudRenderer 绘制并合成 HUD；诊断近似模式返回 False。"""
+        hud_overlay = getattr(self, "_hud", None)
+        hud_renderer = getattr(self, "_hud_renderer", None)
+        if (
+            hud_overlay is None
+            or hud_renderer is None
+            or getattr(self, "_approximate_effects", False)
+        ):
+            return False
+        geometry = hud_overlay.assemble_geometry(
+            score=max(0, self._hud_score),
+            combo=max(0, self._hud_combo),
+            counts=snapshot.hud.counts,
+            gauge=snapshot.hud.gauge,
+            text_seconds=max(0.0, seconds),
+        )
+        self._hud_revision = getattr(self, "_hud_revision", 0) + 1
+        hud_renderer.draw(geometry, self._hud_revision)
+        self.fbo.use()
+        self.ctx.viewport = (0, 0, self.width, self.height)
+        hud_renderer.composite()
+        self._device_state.invalidate()
+        return True
+
+    def _compose_hud(
+        self,
+        frame: np.ndarray,
+        snapshot: Any,
+        seconds: float,
+    ) -> np.ndarray:
+        """CPU HUD 兼容/近似效果路径。"""
+        hud_overlay = getattr(self, "_hud", None)
+        if hud_overlay is None:
+            return frame
+        hud = hud_overlay.render(
+            score=max(0, self._hud_score),
+            combo=max(0, self._hud_combo),
+            counts=snapshot.hud.counts,
+            gauge=snapshot.hud.gauge,
+            text_seconds=max(0.0, seconds),
+        )
+        return composite_hud_over(frame, hud)
 
     def _capture_effect_depth_snapshot(self) -> None:
         """在首个 pass 16 绘制前按需冻结场景深度。"""

@@ -65,6 +65,7 @@ from .render_buffers import (
     write_instance_world,
     create_instance_buffer,
 )
+from .instance_layout import instance_attribute_layout
 from .gpu_device_state import (
     DEVICE_UNIFORMS,
     DeviceState,
@@ -84,8 +85,10 @@ from .note_binding_adapter import (
 MAX_PASSES = 64
 DEFAULT_INSTANCE_CAPACITY = 32768
 DEFAULT_BAND_VERTEX_CAPACITY = 65536
-# GPU 缓冲按 four vec3 分开上传；这是现代 GL 的布局，和 packed buffer stride 一致。
-_INSTANCE_FORMAT = "3f 3f 3f 3f/i"
+# GPU 缓冲按 four vec3 分开上传；布局直接取自公开的实例属性合同。
+_INSTANCE_FORMAT = (
+    " ".join(f"{attribute.size}f" for attribute in instance_attribute_layout()) + "/i"
+)
 _BAND_FORMAT = "3f 4f 2f"
 _BAND_ATTRIBUTES = ("aPosition", "aColor", "aUv0")
 

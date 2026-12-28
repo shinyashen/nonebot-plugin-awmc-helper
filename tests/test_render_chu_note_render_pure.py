@@ -367,6 +367,12 @@ def test_instance_uv_quantization_identity_and_clamping():
         values,
         np.asarray([0, 254 / 255, 254 / 255, 254 / 255], dtype="f4"),
     )
+    negative = np.asarray([-1, -1, -1, -1], dtype="f4")
+    instance_uv_bytes(negative)
+    np.testing.assert_array_equal(
+        negative,
+        np.asarray([1 / 255, 1 / 255, 0, 0], dtype="f4"),
+    )
 
 
 def test_note_programs_split_comments_and_instanced_rewrite():

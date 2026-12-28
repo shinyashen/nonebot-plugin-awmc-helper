@@ -1,7 +1,8 @@
 """落雪 ``hud/hudRenderer.ts`` 的结构化 GL 语义。
 
-CPU ``HudOverlay`` 负责最终兼容合成；本模块保留 HUD 专用 RGBA8 target、
-MSAA resolve、material run、luminance-alpha 转换和纹理替换的 GL 合同。
+生产 ``ChunithmGlRenderer`` 直接使用本模块绘制 HUD；CPU ``HudOverlay`` 只保留
+无完整纹理资源时的兼容合成路径。本模块拥有 HUD 专用 RGBA8 target、MSAA
+resolve、material run、luminance-alpha 转换和纹理替换合同。
 """
 
 # ruff: noqa: E501
@@ -21,6 +22,7 @@ from .texture_format import is_mobile_device
 HUD_VERTICES = 6
 
 TEXTURE_2D = 0x0DE1
+TEXTURE0 = 0x84C0
 TEXTURE_MIN_FILTER = 0x2801
 TEXTURE_MAG_FILTER = 0x2800
 TEXTURE_WRAP_S = 0x2802
@@ -429,7 +431,7 @@ class HudRenderer:
             gl.color_mask(True, True, True, True)
             gl.use_program(self._split["program"])
             gl.bind_vertex_array(self._split["vao"])
-            gl.active_texture(0)
+            gl.active_texture(TEXTURE0)
             gl.bind_texture(TEXTURE_2D, decoded)
             gl.bind_sampler(0, None)
             gl.uniform_1i(self._split["source"], 0)
@@ -662,10 +664,10 @@ class HudRenderer:
                 if secondary is not None
                 else 0,
             )
-            gl.active_texture(1)
+            gl.active_texture(TEXTURE0 + 1)
             gl.bind_texture(TEXTURE_2D, state["secondary"])
             gl.bind_sampler(1, state["secondary_sampler"])
-            gl.active_texture(0)
+            gl.active_texture(TEXTURE0)
             gl.bind_texture(TEXTURE_2D, state["texture"])
             gl.bind_sampler(0, state["sampler"])
             gl.draw_arrays(
@@ -701,7 +703,7 @@ class HudRenderer:
         gl.blend_func_separate(ONE, ONE_MINUS_SRC_ALPHA, ONE, ONE_MINUS_SRC_ALPHA)
         gl.use_program(self._composite)
         gl.bind_vertex_array(self._empty_vao)
-        gl.active_texture(0)
+        gl.active_texture(TEXTURE0)
         gl.bind_texture(TEXTURE_2D, self._target)
         gl.bind_sampler(0, None)
         gl.uniform_1i(self._hud_location, 0)

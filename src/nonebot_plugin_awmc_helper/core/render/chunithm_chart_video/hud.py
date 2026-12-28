@@ -8,7 +8,6 @@ gauge/stock/number/text 按 pack slot 顺序逐帧合成；位图字体、second
 from __future__ import annotations
 
 import io
-import math
 from typing import Any
 from dataclasses import dataclass
 from collections.abc import Mapping
@@ -18,7 +17,9 @@ from PIL import Image, ImageFont
 
 from .pack import Pack
 from .hud_scene import (
+    HudScene,
     HudValues,
+    HudGeometry,
     HudChartState,
     HudPreparedText,
     assemble_hud,
@@ -42,8 +43,6 @@ from .hud_text_layout import (
 
 HUD_VIEW_WIDTH = 1920
 HUD_VIEW_HEIGHT = 1080
-HUD_VERTICES = 6
-_QUAD = (0, 1, 2, 2, 1, 3)
 _MSAA_SAMPLE_OFFSETS = ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75))
 
 
@@ -182,19 +181,6 @@ def _load_texture_image(
             f"HUD 纹理 {owner} 尺寸不匹配：{image.size} != {(width, height)}"
         )
     return _HudTexture(np.asarray(image, dtype="u1"))
-
-
-def _choice_variant(slot: Mapping[str, Any], value: str) -> tuple[int, int]:
-    variants = slot.get("variants")
-    selected = variants.get(value) if isinstance(variants, Mapping) else None
-    if (
-        not isinstance(selected, list)
-        or len(selected) != 2
-        or type(selected[0]) is not int
-        or type(selected[1]) is not int
-    ):
-        raise ValueError(f"HUD choice {slot.get('key')}={value} 缺少变体")
-    return selected[0], selected[1]
 
 
 def _f32(value: Any) -> np.float32:
@@ -486,15 +472,6 @@ class HudOverlay:
                 raise ValueError("无法加载 HUD 玩家名字体") from exc
         self._textures = self._decode_textures(jacket)
         self._materials = self._decode_materials()
-        primitive_count = self._meta["primitives"]["count"]
-        self._primitive = {
-            "positions": scene.positions.reshape(primitive_count, 18),
-            "uvs": scene.uvs.reshape(primitive_count, 12),
-            "secondary": scene.secondary_uvs.reshape(primitive_count, 12),
-            "multiply": scene.multiply.reshape(primitive_count, 24),
-            "add": scene.add.reshape(primitive_count, 24),
-            "materials": scene.materials,
-        }
         self._fonts = scene.fonts
         self._level_mode, self._level_value = self._resolve_level()
         self._choices = {
@@ -508,7 +485,6 @@ class HudOverlay:
             "stock": "0",
         }
         self._validate_choices()
-        self._static_ranges = self._build_static_ranges()
         self._text_layouts = self._prepare_text_layouts()
         self._geometry = create_hud_geometry(scene)
         self._chart_state = HudChartState(
@@ -524,6 +500,16 @@ class HudOverlay:
             },
             missing=[],
         )
+
+    @property
+    def scene(self) -> HudScene:
+        """供生产 GL renderer 使用的 HUD 场景与绑定资源。"""
+        return self._hud_scene
+
+    @property
+    def textures(self) -> tuple[_HudTexture | None, ...]:
+        """按 ``scene.meta.textures`` 顺序解码的纹理图像。"""
+        return self._textures
 
     def _decode_textures(self, jacket: bytes | None) -> tuple[_HudTexture | None, ...]:
         textures = self._meta.get("textures")
@@ -646,34 +632,6 @@ class HudOverlay:
             )
         return result
 
-    def _decode_primitives(self) -> dict[str, np.ndarray]:
-        primitives = self._meta.get("primitives")
-        if not isinstance(primitives, Mapping):
-            raise ValueError("HUD scene 缺少 primitives")
-        count = primitives.get("count")
-        offset = primitives.get("offset")
-        if type(count) is not int or type(offset) is not int:
-            raise ValueError("HUD primitive 布局不合法")
-        columns = _primitive_columns(count)
-        data = self._scene[offset:]
-        arrays: dict[str, np.ndarray] = {}
-        specs = {
-            "positions": ("<f4", (count, 18)),
-            "uvs": ("<f4", (count, 12)),
-            "secondary": ("<f4", (count, 12)),
-            "multiply": ("u1", (count, 24)),
-            "add": ("u1", (count, 24)),
-            "materials": ("<u2", (count,)),
-        }
-        for name, (dtype, shape) in specs.items():
-            start, end = columns[name]
-            itemsize = np.dtype(dtype).itemsize
-            expected = math.prod(shape) * itemsize
-            if end - start != expected:
-                raise ValueError(f"HUD {name} 列大小不合法")
-            arrays[name] = np.frombuffer(data[start:end], dtype=dtype).reshape(shape)
-        return arrays
-
     def _decode_fonts(self) -> tuple[_HudFont, ...]:
         raw = self._meta.get("fonts")
         if not isinstance(raw, list):
@@ -795,57 +753,6 @@ class HudOverlay:
             if not isinstance(variants, Mapping) or self._choices[key] not in variants:
                 raise ValueError(f"HUD 缺少 {key}={self._choices[key]} 变体")
 
-    def _primitive_triangles(self, index: int) -> list[tuple[np.ndarray, ...]]:
-        positions = self._primitive["positions"][index].reshape(6, 3)
-        uvs = self._primitive["uvs"][index].reshape(6, 2)
-        secondary = self._primitive["secondary"][index].reshape(6, 2)
-        colors = self._primitive["multiply"][index].reshape(6, 4)
-        adds = self._primitive["add"][index].reshape(6, 4)
-        material = int(self._primitive["materials"][index])
-        return [
-            (
-                positions[a : a + 3, :2],
-                uvs[a : a + 3],
-                secondary[a : a + 3],
-                colors[a : a + 3],
-                adds[a : a + 3],
-                np.array([material]),
-            )
-            for a in (0, 3)
-        ]
-
-    def _build_static_ranges(self) -> dict[int, tuple[int, int]]:
-        """缓存静态 slot 的 primitive 范围，绘制时仍按 slot 原顺序直接合成。
-
-        不能预先把一个 slot 合成为透明图层再叠回主 HUD：``blend=4`` 的加色
-        目标因子为 ``ONE``，先分图层会错误地把已有 HUD 颜色也乘上
-        ``1 - 当前 slot alpha``，与落雪逐 primitive 写入同一 RGBA8 MSAA
-        目标的语义不一致。
-        """
-        ranges: dict[int, tuple[int, int]] = {}
-        slots = self._meta.get("slots")
-        if not isinstance(slots, list):
-            return ranges
-        for slot_index, slot in enumerate(slots):
-            if not isinstance(slot, Mapping):
-                continue
-            kind = slot.get("type")
-            first: int | None = None
-            count: int | None = None
-            if kind == "fixed":
-                raw_first = slot.get("first")
-                raw_count = slot.get("count")
-                if type(raw_first) is int and type(raw_count) is int:
-                    first, count = raw_first, raw_count
-            elif kind == "choice" and slot.get("key") != "stock":
-                key = slot.get("key")
-                if isinstance(key, str):
-                    first, count = _choice_variant(slot, self._choices[key])
-            if first is None or count is None or count == 0:
-                continue
-            ranges[slot_index] = (first, count)
-        return ranges
-
     def _prepare_text_layouts(self) -> dict[int, _TextLayout]:
         layouts: dict[int, _TextLayout] = {}
         slots = self._meta.get("slots")
@@ -902,7 +809,48 @@ class HudOverlay:
     ) -> Image.Image:
         """按落雪槽位顺序写入预乘 RGBA8 HUD 目标。"""
         result = Image.new("RGBA", (self.width, self.height))
-        counts = counts or (0, 0, 0, 0)
+        geometry = self.assemble_geometry(
+            score=score,
+            combo=combo,
+            counts=counts,
+            gauge=gauge,
+            text_seconds=text_seconds,
+        )
+        for index in range(geometry.count):
+            positions = geometry.positions[index * 18 : (index + 1) * 18]
+            uvs = geometry.uvs[index * 12 : (index + 1) * 12]
+            secondary = geometry.secondary_uvs[index * 12 : (index + 1) * 12]
+            multiply = geometry.multiply[index * 24 : (index + 1) * 24]
+            add = geometry.add[index * 24 : (index + 1) * 24]
+            material = int(geometry.materials[index])
+            xy = positions.reshape(6, 3)[:, :2]
+            uv_pairs = uvs.reshape(6, 2)
+            secondary_pairs = secondary.reshape(6, 2)
+            color_pairs = multiply.reshape(6, 4)
+            add_pairs = add.reshape(6, 4)
+            _draw_hud_quad(
+                result,
+                _scale_positions(xy, result.size),
+                uv_pairs,
+                secondary_pairs,
+                color_pairs,
+                add_pairs,
+                material,
+                self._materials,
+                self._textures,
+            )
+        return self.apply_identity(result)
+
+    def assemble_geometry(
+        self,
+        *,
+        score: int,
+        combo: int,
+        counts: tuple[int, int, int, int] | None = None,
+        gauge: float = 0.0,
+        text_seconds: float = 0.0,
+    ) -> HudGeometry:
+        """把当前分数状态写入可复用的 HUD 顶点缓冲。"""
         assemble_hud(
             self._hud_scene,
             self._chart_state,
@@ -910,359 +858,23 @@ class HudOverlay:
                 score=score,
                 combo=combo,
                 gauge=float(gauge),
-                counts=counts,
+                counts=counts or (0, 0, 0, 0),
             ),
             self._geometry,
             float(text_seconds),
         )
-        for index in range(self._geometry.count):
-            positions = self._geometry.positions[index * 18 : (index + 1) * 18]
-            uvs = self._geometry.uvs[index * 12 : (index + 1) * 12]
-            secondary = self._geometry.secondary_uvs[index * 12 : (index + 1) * 12]
-            multiply = self._geometry.multiply[index * 24 : (index + 1) * 24]
-            add = self._geometry.add[index * 24 : (index + 1) * 24]
-            material = int(self._geometry.materials[index])
-            xy = positions.reshape(6, 3)[:, :2]
-            uv_pairs = uvs.reshape(6, 2)
-            secondary_pairs = secondary.reshape(6, 2)
-            color_pairs = multiply.reshape(6, 4)
-            add_pairs = add.reshape(6, 4)
-            for start in (0, 3):
-                _draw_hud_triangle(
-                    result,
-                    _scale_positions(
-                        xy[start : start + 3],
-                        result.size,
-                    ),
-                    uv_pairs[start : start + 3],
-                    secondary_pairs[start : start + 3],
-                    color_pairs[start : start + 3],
-                    add_pairs[start : start + 3],
-                    material,
-                    self._materials,
-                    self._textures,
-                )
-        if self._identity_font is not None:
-            result = apply_hud_identity(
-                result,
-                player_name=self._identity_player_name,
-                font=self._identity_font,
-                avatar_png=self._identity_avatar_png,
-            )
-        return result
+        return self._geometry
 
-    def _draw_primitive_range(
-        self,
-        target: Image.Image,
-        first: int,
-        count: int,
-    ) -> None:
-        for index in range(first, first + count):
-            positions = self._primitive["positions"][index].reshape(6, 3)[:, :2]
-            uvs = self._primitive["uvs"][index].reshape(6, 2)
-            secondary = self._primitive["secondary"][index].reshape(6, 2)
-            colors = self._primitive["multiply"][index].reshape(6, 4)
-            adds = self._primitive["add"][index].reshape(6, 4)
-            material = int(self._primitive["materials"][index])
-            for start in (0, 3):
-                _draw_hud_triangle(
-                    target,
-                    _scale_positions(positions[start : start + 3], target.size),
-                    uvs[start : start + 3],
-                    secondary[start : start + 3],
-                    colors[start : start + 3],
-                    adds[start : start + 3],
-                    material,
-                    self._materials,
-                    self._textures,
-                )
-
-    def _draw_gauge(
-        self,
-        target: Image.Image,
-        slot: Mapping[str, Any],
-        gauge: _GaugeState,
-    ) -> None:
-        first = slot.get("first")
-        if type(first) is not int:
-            return
-        positions = self._primitive["positions"][first].reshape(6, 3)[:, :2].copy()
-        uvs = self._primitive["uvs"][first].reshape(6, 2).copy()
-        secondary = self._primitive["secondary"][first].reshape(6, 2).copy()
-        colors = self._primitive["multiply"][first].reshape(6, 4)
-        adds = self._primitive["add"][first].reshape(6, 4)
-        material = int(self._primitive["materials"][first])
-        uncleared = slot.get("unclearedUvs")
-        if not gauge.clear and isinstance(uncleared, list) and len(uncleared) == 8:
-            source = np.asarray(uncleared, dtype="f4").reshape(4, 2)
-            uvs = source[np.asarray(_QUAD)]
-        rectangle = self._fill_rectangle(slot, gauge.animation_frame)
-        corners = slot.get("corners")
-        if rectangle is not None and isinstance(corners, list) and len(corners) == 8:
-            for vertex, corner in enumerate(_QUAD):
-                secondary[vertex, 0] = rectangle[int(corners[corner * 2])]
-                secondary[vertex, 1] = rectangle[int(corners[corner * 2 + 1])]
-        for start in (0, 3):
-            _draw_hud_triangle(
-                target,
-                _scale_positions(positions[start : start + 3], target.size),
-                uvs[start : start + 3],
-                secondary[start : start + 3],
-                colors[start : start + 3],
-                adds[start : start + 3],
-                material,
-                self._materials,
-                self._textures,
-            )
-        head = slot.get("head")
-        if not isinstance(head, Mapping):
-            return
-        head_first = head.get("first")
-        parent = head.get("parent")
-        local = head.get("vertices")
-        y = head.get("y")
-        scale_y = head.get("scaleY")
-        x_keys = head.get("x")
-        scale_x_keys = head.get("scaleX")
-        if (
-            type(head_first) is not int
-            or not isinstance(parent, list)
-            or len(parent) != 12
-            or not isinstance(local, list)
-            or len(local) != 12
-            or not isinstance(y, (int, float))
-            or not isinstance(scale_y, (int, float))
-            or not isinstance(x_keys, list)
-            or not isinstance(scale_x_keys, list)
-        ):
-            return
-        head_local = np.array(
-            [
-                _key_value(scale_x_keys, gauge.animation_frame),
-                0,
-                0,
-                _key_value(x_keys, gauge.animation_frame),
-                0,
-                _f32(scale_y),
-                0,
-                _f32(y),
-                0,
-                0,
-                1,
-                0,
-            ],
-            dtype="f4",
-        ).reshape(3, 4)
-        head_matrix = _multiply_affine_3x4(parent, head_local.reshape(-1))
-        vertices = np.asarray(local, dtype="f4").reshape(4, 3)[np.asarray(_QUAD)]
-        transformed = _transform_hud_vertices(
-            head_matrix,
-            vertices,
+    def apply_identity(self, image: Image.Image) -> Image.Image:
+        """在 HUD 图层上应用产品要求的 bot 名称与头像覆盖。"""
+        if self._identity_font is None:
+            return image
+        return apply_hud_identity(
+            image,
+            player_name=self._identity_player_name,
+            font=self._identity_font,
+            avatar_png=self._identity_avatar_png,
         )
-        head_uvs = self._primitive["uvs"][head_first].reshape(6, 2)
-        head_secondary = self._primitive["secondary"][head_first].reshape(6, 2)
-        head_colors = self._primitive["multiply"][head_first].reshape(6, 4)
-        head_adds = self._primitive["add"][head_first].reshape(6, 4)
-        head_material = int(self._primitive["materials"][head_first])
-        for start in (0, 3):
-            _draw_hud_triangle(
-                target,
-                _scale_positions(transformed[start : start + 3, :2], target.size),
-                head_uvs[start : start + 3],
-                head_secondary[start : start + 3],
-                head_colors[start : start + 3],
-                head_adds[start : start + 3],
-                head_material,
-                self._materials,
-                self._textures,
-            )
-
-    @staticmethod
-    def _fill_rectangle(
-        slot: Mapping[str, Any],
-        time: float,
-    ) -> np.ndarray | None:
-        keys = slot.get("keys")
-        rectangles = slot.get("rectangles")
-        if not isinstance(keys, list) or not keys or not isinstance(rectangles, list):
-            return None
-        frame = _f32(time)
-
-        def set_reference(reference: int) -> np.ndarray:
-            return np.asarray(rectangles[reference], dtype="f4")
-
-        if frame <= _f32(keys[0][0]):
-            return set_reference(int(keys[0][1]))
-        if frame >= _f32(keys[-1][0]):
-            return set_reference(int(keys[-1][1]))
-        next_index = 1
-        while _f32(keys[next_index][0]) <= frame:
-            next_index += 1
-        previous_time, previous_reference, interpolation = keys[next_index - 1]
-        if interpolation == 0:
-            return set_reference(int(previous_reference))
-        start = np.asarray(rectangles[previous_reference], dtype="f4")
-        end = np.asarray(rectangles[keys[next_index][1]], dtype="f4")
-        amount = _f32(
-            _f32(frame - _f32(float(previous_time)))
-            / _f32(float(keys[next_index][0]) - float(previous_time))
-        )
-        return start * np.float32(1 - float(amount)) + end * np.float32(float(amount))
-
-    def _draw_text(
-        self,
-        target: Image.Image,
-        slot: Mapping[str, Any],
-        layout: _TextLayout,
-        text_seconds: float,
-    ) -> None:
-        profile = slot.get("profile")
-        matrix = slot.get("matrix")
-        materials = slot.get("materials")
-        if (
-            not isinstance(profile, Mapping)
-            or not isinstance(matrix, list)
-            or len(matrix) != 12
-            or not isinstance(materials, list)
-        ):
-            return
-        color_source: Mapping[str, Any] = slot
-        if not layout.registered and isinstance(slot.get("fallback"), Mapping):
-            fallback = slot["fallback"]
-            color_source = fallback
-        multiply = np.asarray(color_source.get("multiply"), dtype="f4")
-        add = np.asarray(color_source.get("add"), dtype="f4")
-        if multiply.shape != (6, 4) or add.shape != (6, 4):
-            return
-        offset = (
-            float(
-                _f32(
-                    max(
-                        0.0,
-                        float(_f32(_f32(text_seconds - 1) * _f32(40))),
-                    )
-                )
-            )
-            % layout.scroll_period
-            if layout.scroll_period
-            else 0.0
-        )
-        profile_width = float(profile.get("width", 0.0))
-        profile_pivot = float(profile.get("pivotX", 0.0))
-        for glyph in layout.glyphs:
-            if layout.scroll_period:
-                left = float(glyph.vertices[1, 0] - offset)
-                right = float(glyph.vertices[0, 0] - offset)
-                clipped_left = max(left, -profile_pivot)
-                clipped_right = min(right, profile_width - profile_pivot)
-                if clipped_left >= clipped_right:
-                    continue
-                local = glyph.vertices.copy()
-                uvs = glyph.uvs.copy()
-                for vertex in range(6):
-                    x = clipped_right if vertex in {0, 3, 4} else clipped_left
-                    local[vertex, 0] = x
-                    ratio = (x - left) / (right - left) if right != left else 0.0
-                    uvs[vertex, 0] = (
-                        glyph.uvs[1, 0] + (glyph.uvs[0, 0] - glyph.uvs[1, 0]) * ratio
-                    )
-            else:
-                local = glyph.vertices
-                uvs = glyph.uvs
-            transformed = _transform_hud_vertices(matrix, local)
-            material = materials[glyph.page]
-            if type(material) is not int:
-                raise ValueError(f"HUD text page {glyph.page} 没有 material")
-            for start in (0, 3):
-                _draw_hud_triangle(
-                    target,
-                    _scale_positions(transformed[start : start + 3, :2], target.size),
-                    uvs[start : start + 3],
-                    np.zeros((3, 2), dtype="f4"),
-                    multiply[start : start + 3],
-                    add[start : start + 3],
-                    material,
-                    self._materials,
-                    self._textures,
-                )
-
-    def _draw_number(
-        self,
-        target: Image.Image,
-        slot: Mapping[str, Any],
-        value: int,
-    ) -> None:
-        profile = slot.get("profile")
-        matrix = slot.get("matrix")
-        references = slot.get("references")
-        if (
-            not isinstance(profile, Mapping)
-            or not isinstance(matrix, list)
-            or len(matrix) != 12
-            or not isinstance(references, list)
-        ):
-            return
-        run = _layout_hud_digits(profile, max(0, int(value)))
-        y_down = bool(slot.get("yDown"))
-        multiply = slot.get("multiply", [[255, 255, 255, 255]] * HUD_VERTICES)
-        add = slot.get("add", [[0, 0, 0, 255]] * HUD_VERTICES)
-        if not isinstance(multiply, list) or not isinstance(add, list):
-            return
-        color_vertices = np.asarray(multiply, dtype="f4")
-        add_vertices = np.asarray(add, dtype="f4")
-        quad = np.asarray(_QUAD)
-        for glyph_index, reference_index in enumerate(run.references):
-            if reference_index >= len(references):
-                return
-            reference = references[reference_index]
-            if not isinstance(reference, Mapping):
-                return
-            material = reference.get("material")
-            uvs = reference.get("uvs")
-            if type(material) is not int or not isinstance(uvs, list) or len(uvs) != 8:
-                raise ValueError(f"HUD number reference {reference_index} 不合法")
-            local = run.vertices[glyph_index].copy()
-            if y_down:
-                local[:, 1] *= -1
-            transformed = _transform_hud_vertices(matrix, local)
-            positions = transformed[quad]
-            quad_uvs = np.asarray(uvs, dtype="f4").reshape(4, 2)[quad]
-            colors = color_vertices[quad]
-            adds = add_vertices[quad]
-            for first in (0, 3):
-                _draw_hud_triangle(
-                    target,
-                    _scale_positions(positions[first : first + 3, :2], target.size),
-                    quad_uvs[first : first + 3],
-                    np.zeros((3, 2), dtype="f4"),
-                    colors[first : first + 3],
-                    adds[first : first + 3],
-                    material,
-                    self._materials,
-                    self._textures,
-                )
-
-
-def _transform_hud_vertices(
-    matrix: list[Any],
-    local: np.ndarray,
-) -> np.ndarray:
-    """Apply a pack 3×4 cast matrix with float32 rounding at each reference operand."""
-    transformed = np.empty_like(local, dtype="f4")
-    for vertex, (x, y, z) in enumerate(local):
-        for row in range(3):
-            offset = row * 4
-            transformed[vertex, row] = np.float32(
-                np.float32(
-                    np.float32(
-                        np.float32(y * np.float32(matrix[offset + 1]))
-                        + np.float32(x * np.float32(matrix[offset]))
-                    )
-                    + np.float32(z * np.float32(matrix[offset + 2]))
-                )
-                + np.float32(matrix[offset + 3])
-            )
-    return transformed
 
 
 def _scale_positions(
@@ -1280,55 +892,6 @@ def _scale_positions(
             dtype="f4",
         ),
         dtype="f4",
-    )
-
-
-def _multiply_affine_3x4(
-    left: list[Any],
-    right: np.ndarray,
-) -> list[float]:
-    """Multiply two row-major 3×4 affine matrices with the reference f32 grouping."""
-    output: list[float] = []
-    for row in range(3):
-        for column in range(4):
-            offset = row * 4
-            output.append(
-                float(
-                    _f32(
-                        _f32(
-                            _f32(
-                                _f32(left[offset + 3])
-                                * _f32(1.0 if column == 3 else 0.0)
-                            )
-                            + _f32(_f32(left[offset + 2]) * _f32(right[8 + column]))
-                        )
-                        + _f32(
-                            _f32(_f32(left[offset + 1]) * _f32(right[4 + column]))
-                            + _f32(_f32(left[offset]) * _f32(right[column]))
-                        )
-                    )
-                )
-            )
-    return output
-
-
-def _key_value(keys: list[Any], time: float) -> float:
-    frame = _f32(time)
-    if frame <= _f32(keys[0][0]):
-        return float(_f32(keys[0][1]))
-    if frame >= _f32(keys[-1][0]):
-        return float(_f32(keys[-1][1]))
-    next_index = 1
-    while _f32(keys[next_index][0]) <= frame:
-        next_index += 1
-    previous_time, previous, interpolation = keys[next_index - 1]
-    if interpolation == 0:
-        return float(_f32(previous))
-    amount = _f32(
-        _f32(frame - _f32(previous_time)) / _f32(keys[next_index][0] - previous_time)
-    )
-    return float(
-        _f32(_f32(previous * _f32(1 - amount)) + _f32(keys[next_index][1] * amount))
     )
 
 
@@ -1351,17 +914,17 @@ def _texture_coordinate(
 
 def _texture_footprint(
     texture: _HudTexture,
-    du_dx: float,
-    dv_dx: float,
-    du_dy: float,
-    dv_dy: float,
-) -> float:
+    du_dx: float | np.ndarray,
+    dv_dx: float | np.ndarray,
+    du_dy: float | np.ndarray,
+    dv_dy: float | np.ndarray,
+) -> float | np.ndarray:
     """返回一个三角形在屏幕空间覆盖的最大 texel 投影像。"""
     width = float(texture.width)
     height = float(texture.height)
-    return max(
-        math.hypot(du_dx * width, dv_dx * height),
-        math.hypot(du_dy * width, dv_dy * height),
+    return np.maximum(
+        np.hypot(du_dx * width, dv_dx * height),
+        np.hypot(du_dy * width, dv_dy * height),
     )
 
 
@@ -1428,13 +991,128 @@ def _sample_texture(
     return np.where(use_nearest, nearest_sample(), linear_sample())
 
 
-def _draw_hud_triangle(
+def _hud_bounds(
     target: Image.Image,
     positions: np.ndarray,
+) -> tuple[int, int, int, int] | None:
+    x_min, y_min = np.floor(positions.min(axis=0)).astype(int)
+    x_max, y_max = np.ceil(positions.max(axis=0)).astype(int) + 1
+    x_min = max(0, int(x_min))
+    y_min = max(0, int(y_min))
+    x_max = min(target.width, int(x_max))
+    y_max = min(target.height, int(y_max))
+    if x_min >= x_max or y_min >= y_max:
+        return None
+    return x_min, y_min, x_max, y_max
+
+
+def _hud_barycentric(
+    positions: np.ndarray,
+    px: np.ndarray,
+    py: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float, float] | None:
+    x0, y0 = positions[0]
+    x1, y1 = positions[1]
+    x2, y2 = positions[2]
+    denominator = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+    if abs(float(denominator)) < 1e-8:
+        return None
+    a = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / denominator
+    b = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / denominator
+    c = 1.0 - a - b
+    da_dx = (y1 - y2) / denominator
+    db_dx = (y2 - y0) / denominator
+    da_dy = (x2 - x1) / denominator
+    db_dy = (x0 - x2) / denominator
+    return a, b, c, da_dx, db_dx, da_dy, db_dy
+
+
+def _hud_inside_samples(
+    positions: np.ndarray,
+    xx: np.ndarray,
+    yy: np.ndarray,
+) -> np.ndarray:
+    mask = np.zeros((len(_MSAA_SAMPLE_OFFSETS), *xx.shape), dtype=bool)
+    for sample, (offset_x, offset_y) in enumerate(_MSAA_SAMPLE_OFFSETS):
+        terms = _hud_barycentric(
+            positions,
+            xx + offset_x,
+            yy + offset_y,
+        )
+        if terms is None:
+            continue
+        a, b, c, *_rest = terms
+        mask[sample] = (a >= -1e-6) & (b >= -1e-6) & (c >= -1e-6)
+    return mask
+
+
+def _hud_derivatives(
+    terms: tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float, float],
+    uvs: np.ndarray,
+) -> tuple[
+    np.ndarray | float, np.ndarray | float, np.ndarray | float, np.ndarray | float
+]:
+    _a, _b, _c, da_dx, db_dx, da_dy, db_dy = terms
+    u0, u1, u2 = uvs[:, 0]
+    v0, v1, v2 = uvs[:, 1]
+    return (
+        da_dx * (u0 - u2) + db_dx * (u1 - u2),
+        da_dx * (v0 - v2) + db_dx * (v1 - v2),
+        da_dy * (u0 - u2) + db_dy * (u1 - u2),
+        da_dy * (v0 - v2) + db_dy * (v1 - v2),
+    )
+
+
+def _hud_interpolate(
+    terms: tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float, float],
     uvs: np.ndarray,
     secondary_uvs: np.ndarray,
     colors: np.ndarray,
     adds: np.ndarray,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+]:
+    a, b, c, *_rest = terms
+    u = a * uvs[0, 0] + b * uvs[1, 0] + c * uvs[2, 0]
+    v = a * uvs[0, 1] + b * uvs[1, 1] + c * uvs[2, 1]
+    secondary_u = (
+        a * secondary_uvs[0, 0] + b * secondary_uvs[1, 0] + c * secondary_uvs[2, 0]
+    )
+    secondary_v = (
+        a * secondary_uvs[0, 1] + b * secondary_uvs[1, 1] + c * secondary_uvs[2, 1]
+    )
+    color = (
+        a[..., None] * colors[0] + b[..., None] * colors[1] + c[..., None] * colors[2]
+    ) / 255.0
+    add = (
+        a[..., None] * adds[0] + b[..., None] * adds[1] + c[..., None] * adds[2]
+    ) / 255.0
+    return u, v, secondary_u, secondary_v, color, add
+
+
+def _draw_hud_surface(
+    target: Image.Image,
+    bounds: tuple[int, int, int, int],
+    coverage: np.ndarray,
+    attributes: tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+    ],
+    derivatives: tuple[
+        np.ndarray | float,
+        np.ndarray | float,
+        np.ndarray | float,
+        np.ndarray | float,
+    ],
     material_index: int,
     materials: list[_Material],
     textures: tuple[_HudTexture | None, ...],
@@ -1447,67 +1125,12 @@ def _draw_hud_triangle(
         if material.texture >= len(textures) or textures[material.texture] is None:
             raise ValueError(f"HUD material {material_index} 主纹理缺失")
         texture = textures[material.texture]
-    x_min, y_min = np.floor(positions.min(axis=0)).astype(int)
-    x_max, y_max = np.ceil(positions.max(axis=0)).astype(int) + 1
-    x_min = max(0, x_min)
-    y_min = max(0, y_min)
-    x_max = min(target.width, x_max)
-    y_max = min(target.height, y_max)
-    if x_min >= x_max or y_min >= y_max:
-        return
-    x0, y0 = positions[0]
-    x1, y1 = positions[1]
-    x2, y2 = positions[2]
-    denominator = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
-    if abs(float(denominator)) < 1e-8:
-        return
-    yy, xx = np.mgrid[y_min:y_max, x_min:x_max]
-    px = xx + 0.5
-    py = yy + 0.5
-    a = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / denominator
-    b = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / denominator
-    c = 1.0 - a - b
-    coverage = np.zeros((*xx.shape, 1), dtype="f4")
-    for offset_x, offset_y in _MSAA_SAMPLE_OFFSETS:
-        sample_x = xx + offset_x
-        sample_y = yy + offset_y
-        sample_a = (
-            (y1 - y2) * (sample_x - x2) + (x2 - x1) * (sample_y - y2)
-        ) / denominator
-        sample_b = (
-            (y2 - y0) * (sample_x - x2) + (x0 - x2) * (sample_y - y2)
-        ) / denominator
-        sample_c = 1.0 - sample_a - sample_b
-        covered = (sample_a >= -1e-6) & (sample_b >= -1e-6) & (sample_c >= -1e-6)
-        coverage += covered.astype("f4")[..., None]
-    coverage *= np.float32(1.0 / len(_MSAA_SAMPLE_OFFSETS))
-    inside = coverage[..., 0] > 0
+    x_min, y_min, x_max, y_max = bounds
+    inside = coverage > 0
     if not inside.any():
         return
-    u = a * uvs[0, 0] + b * uvs[1, 0] + c * uvs[2, 0]
-    v = a * uvs[0, 1] + b * uvs[1, 1] + c * uvs[2, 1]
-    secondary_u = (
-        a * secondary_uvs[0, 0] + b * secondary_uvs[1, 0] + c * secondary_uvs[2, 0]
-    )
-    secondary_v = (
-        a * secondary_uvs[0, 1] + b * secondary_uvs[1, 1] + c * secondary_uvs[2, 1]
-    )
-    u0, u1, u2 = uvs[:, 0]
-    v0, v1, v2 = uvs[:, 1]
-    da_dx = (y1 - y2) / denominator
-    db_dx = (y2 - y0) / denominator
-    da_dy = (x2 - x1) / denominator
-    db_dy = (x0 - x2) / denominator
-    du_dx = da_dx * (u0 - u2) + db_dx * (u1 - u2)
-    dv_dx = da_dx * (v0 - v2) + db_dx * (v1 - v2)
-    du_dy = da_dy * (u0 - u2) + db_dy * (u1 - u2)
-    dv_dy = da_dy * (v0 - v2) + db_dy * (v1 - v2)
-    color = (
-        a[..., None] * colors[0] + b[..., None] * colors[1] + c[..., None] * colors[2]
-    ) / 255.0
-    add = (
-        a[..., None] * adds[0] + b[..., None] * adds[1] + c[..., None] * adds[2]
-    ) / 255.0
+    u, v, secondary_u, secondary_v, color, add = attributes
+    du_dx, dv_dx, du_dy, dv_dy = derivatives
     if texture is not None:
         source = _sample_texture(
             texture,
@@ -1567,7 +1190,7 @@ def _draw_hud_triangle(
             source[..., 3] *= secondary[..., 0]
     source[..., :3] = np.clip(source[..., :3] * color[..., :3] + add[..., :3], 0, 1)
     source[..., 3] = np.clip(source[..., 3] * color[..., 3], 0, 1)
-    source[..., 3:4] *= coverage
+    source[..., 3:4] *= coverage[..., None]
     destination = (
         np.asarray(target.crop((x_min, y_min, x_max, y_max)), dtype="f4") / 255.0
     )
@@ -1592,6 +1215,156 @@ def _draw_hud_triangle(
     target.paste(
         Image.fromarray(_unorm8(result), "RGBA"),
         (x_min, y_min),
+    )
+
+
+def _draw_hud_triangle(
+    target: Image.Image,
+    positions: np.ndarray,
+    uvs: np.ndarray,
+    secondary_uvs: np.ndarray,
+    colors: np.ndarray,
+    adds: np.ndarray,
+    material_index: int,
+    materials: list[_Material],
+    textures: tuple[_HudTexture | None, ...],
+) -> None:
+    bounds = _hud_bounds(target, positions)
+    if bounds is None:
+        return
+    x_min, y_min, x_max, y_max = bounds
+    yy, xx = np.mgrid[y_min:y_max, x_min:x_max]
+    terms = _hud_barycentric(positions, xx + 0.5, yy + 0.5)
+    if terms is None:
+        return
+    coverage = (
+        _hud_inside_samples(positions, xx, yy).sum(axis=0) / len(_MSAA_SAMPLE_OFFSETS)
+    ).astype("f4")
+    attributes = _hud_interpolate(terms, uvs, secondary_uvs, colors, adds)
+    _draw_hud_surface(
+        target,
+        bounds,
+        coverage,
+        attributes,
+        _hud_derivatives(terms, uvs),
+        material_index,
+        materials,
+        textures,
+    )
+
+
+def _draw_hud_quad(
+    target: Image.Image,
+    positions: np.ndarray,
+    uvs: np.ndarray,
+    secondary_uvs: np.ndarray,
+    colors: np.ndarray,
+    adds: np.ndarray,
+    material_index: int,
+    materials: list[_Material],
+    textures: tuple[_HudTexture | None, ...],
+) -> None:
+    """把一对共享对角线的三角形作为同一 quad 解析 MSAA 覆盖。
+
+    GPU 的 top-left fill rule 让每个采样点只归属一个三角形，随后在采样缓冲里
+    一次性 resolve。逐三角形做整像素 alpha 混合会把共享对角线上的两次半覆盖
+    错误叠成 3/4 覆盖，形成一条 ``／`` 方向接缝。这里直接求两个三角形采样
+    覆盖的并集，再统一采样与混合，和 GPU 的单个四边形效果一致。
+    """
+
+    bounds = _hud_bounds(target, positions)
+    if bounds is None:
+        return
+    x_min, y_min, x_max, y_max = bounds
+    yy, xx = np.mgrid[y_min:y_max, x_min:x_max]
+    px = xx + 0.5
+    py = yy + 0.5
+    first = positions[:3]
+    second = positions[3:6]
+    first_terms = _hud_barycentric(first, px, py)
+    second_terms = _hud_barycentric(second, px, py)
+    first_mask = _hud_inside_samples(first, xx, yy)
+    second_mask = _hud_inside_samples(second, xx, yy)
+    covered = first_mask | second_mask
+    coverage = (covered.sum(axis=0) / len(_MSAA_SAMPLE_OFFSETS)).astype("f4")
+    if not (coverage > 0).any():
+        return
+    if first_terms is None and second_terms is None:
+        return
+    first_attrs = (
+        _hud_interpolate(
+            first_terms,
+            uvs[:3],
+            secondary_uvs[:3],
+            colors[:3],
+            adds[:3],
+        )
+        if first_terms is not None
+        else None
+    )
+    second_attrs = (
+        _hud_interpolate(
+            second_terms,
+            uvs[3:6],
+            secondary_uvs[3:6],
+            colors[3:6],
+            adds[3:6],
+        )
+        if second_terms is not None
+        else None
+    )
+    if first_terms is None:
+        assert second_terms is not None
+        assert second_attrs is not None
+        attributes = second_attrs
+        derivatives = _hud_derivatives(second_terms, uvs[3:6])
+    elif second_terms is None:
+        assert first_attrs is not None
+        attributes = first_attrs
+        derivatives = _hud_derivatives(first_terms, uvs[:3])
+    else:
+        assert first_attrs is not None
+        assert second_attrs is not None
+        first_inside = (
+            (first_terms[0] >= -1e-6)
+            & (first_terms[1] >= -1e-6)
+            & (first_terms[2] >= -1e-6)
+        )
+        second_inside = (
+            (second_terms[0] >= -1e-6)
+            & (second_terms[1] >= -1e-6)
+            & (second_terms[2] >= -1e-6)
+        )
+        first_count = first_mask.sum(axis=0)
+        second_count = second_mask.sum(axis=0)
+        use_second = second_inside & ~first_inside
+        use_second |= ~first_inside & ~second_inside & (second_count > first_count)
+        color_mask = use_second[..., None]
+        attributes = (
+            np.where(use_second, second_attrs[0], first_attrs[0]),
+            np.where(use_second, second_attrs[1], first_attrs[1]),
+            np.where(use_second, second_attrs[2], first_attrs[2]),
+            np.where(use_second, second_attrs[3], first_attrs[3]),
+            np.where(color_mask, second_attrs[4], first_attrs[4]),
+            np.where(color_mask, second_attrs[5], first_attrs[5]),
+        )
+        first_derivatives = _hud_derivatives(first_terms, uvs[:3])
+        second_derivatives = _hud_derivatives(second_terms, uvs[3:6])
+        derivatives = (
+            np.where(use_second, second_derivatives[0], first_derivatives[0]),
+            np.where(use_second, second_derivatives[1], first_derivatives[1]),
+            np.where(use_second, second_derivatives[2], first_derivatives[2]),
+            np.where(use_second, second_derivatives[3], first_derivatives[3]),
+        )
+    _draw_hud_surface(
+        target,
+        bounds,
+        coverage,
+        attributes,
+        derivatives,
+        material_index,
+        materials,
+        textures,
     )
 
 

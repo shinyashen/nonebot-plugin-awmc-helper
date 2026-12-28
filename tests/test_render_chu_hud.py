@@ -271,6 +271,54 @@ def test_hud_triangle_uses_four_sample_multisample_coverage(blend):
     )
 
 
+def test_hud_quad_union_coverage_has_no_diagonal_seam():
+    import numpy as np
+    from PIL import Image
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.hud import (
+        _Material,
+        _draw_hud_quad,
+    )
+
+    target = Image.new("RGBA", (10, 10))
+    positions = np.array(
+        [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]],
+        dtype="f4",
+    )
+    # 一对三角形共享从左下到右上的对角线；GPU MSAA 在 resolve 前按采样点
+    # 合并覆盖，不能把两条三角形各自以整像素 alpha 连续混合两次。
+    quad = np.asarray((0, 1, 2, 2, 1, 3))
+    positions = positions[quad]
+    uvs = np.zeros((6, 2), dtype="f4")
+    colors = np.full((6, 4), 255, dtype="f4")
+    adds = np.zeros((6, 4), dtype="f4")
+    material = _Material(
+        texture=-1,
+        blend=3,
+        min_nearest=False,
+        mag_nearest=False,
+        wrap_u=False,
+        wrap_v=False,
+    )
+
+    _draw_hud_quad(
+        target,
+        positions,
+        uvs,
+        uvs,
+        colors,
+        adds,
+        0,
+        [material],
+        (None,),
+    )
+
+    np.testing.assert_array_equal(
+        np.asarray(target),
+        np.full((10, 10, 4), 255, dtype=np.uint8),
+    )
+
+
 def test_hud_premultiplied_composite_preserves_additive_rgb():
     import numpy as np
     from PIL import Image
@@ -285,3 +333,57 @@ def test_hud_premultiplied_composite_preserves_additive_rgb():
         composite_hud_over(background, hud),
         [[[178, 153, 0]]],
     )
+
+
+def test_production_renderer_uses_gl_hud_draw_and_composite():
+    from types import SimpleNamespace
+
+    from nonebot_plugin_awmc_helper.core.render.chunithm_chart_video.gl_renderer import (  # noqa: E501
+        ChunithmGlRenderer,
+    )
+
+    calls: list[str] = []
+
+    class _Hud:
+        def assemble_geometry(self, **_kwargs):
+            calls.append("assemble")
+            return "geometry"
+
+    class _HudRenderer:
+        def draw(self, geometry, revision):
+            calls.append(f"draw:{geometry}:{revision}")
+
+        def composite(self):
+            calls.append("composite")
+
+    renderer = object.__new__(ChunithmGlRenderer)
+    renderer._hud = _Hud()
+    renderer._hud_renderer = _HudRenderer()
+    renderer._approximate_effects = False
+    renderer._hud_revision = 0
+    renderer._hud_score = 171763
+    renderer._hud_combo = 217
+    renderer.width = 2
+    renderer.height = 2
+    renderer.fbo = SimpleNamespace(use=lambda: calls.append("fbo"))
+    renderer.ctx = SimpleNamespace(viewport=None)
+    renderer._device_state = SimpleNamespace(
+        invalidate=lambda: calls.append("invalidate"),
+    )
+
+    snapshot = SimpleNamespace(
+        hud=SimpleNamespace(counts=(217, 0, 0, 0), gauge=2050.0),
+    )
+    assert renderer._draw_gpu_hud(snapshot, 20.0) is True
+
+    assert calls == [
+        "assemble",
+        "draw:geometry:1",
+        "fbo",
+        "composite",
+        "invalidate",
+    ]
+    renderer._approximate_effects = True
+    calls.clear()
+    assert renderer._draw_gpu_hud(snapshot, 20.0) is False
+    assert calls == []

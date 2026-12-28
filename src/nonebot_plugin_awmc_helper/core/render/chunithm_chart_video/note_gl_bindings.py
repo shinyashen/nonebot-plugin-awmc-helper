@@ -14,6 +14,7 @@ from collections.abc import Mapping, Callable, Iterable
 
 import numpy as np
 
+from .instance_uv import instance_uv_bytes
 from .note_runtime import NoteInstance
 from .uv_animation import UvTrack, UvAnimationError, sample_uv_track
 from .note_material import NoteSampler, NoteMaterial
@@ -109,24 +110,21 @@ def sampler_key(sampler: NoteSampler) -> SamplerKey:
     )
 
 
-def _byte_word(value: float, index: int) -> float:
-    scaled = float(np.float32(value * 254.0))
-    biased = float(np.float32(scaled + 65535.0)) if index < 2 else scaled
-    truncated = (
-        math.trunc(biased)
-        if math.isfinite(biased) and -2147483648 <= biased < 2147483648
-        else -2147483648
-    )
-    remainder = int(math.fmod(truncated, 255))
-    clamped = max(0, min(255, remainder))
-    return float(np.float32(clamped / 255.0))
-
-
 def quantize_instance_uv(values: UvTransform) -> UvTransform:
     """复刻 ``instanceUv.ts::instanceUvBytes`` 的逐分量量化。"""
     if len(values) != 4:
         raise NoteGlBindingError("instance UV transform 必须包含 4 项")
-    return tuple(_byte_word(float(value), index) for index, value in enumerate(values))  # type: ignore[return-value]
+    result = np.asarray(values, dtype="f4").copy()
+    try:
+        instance_uv_bytes(result)
+    except ValueError as exc:
+        raise NoteGlBindingError(str(exc)) from exc
+    return (
+        float(result[0]),
+        float(result[1]),
+        float(result[2]),
+        float(result[3]),
+    )
 
 
 def build_note_gl_binding(
