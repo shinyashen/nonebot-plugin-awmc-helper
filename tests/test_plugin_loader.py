@@ -173,15 +173,3 @@ async def test_unused_import_paths_not_polluted(tmp_path):
     assert discover_extra_plugins(tmp_path) != []
     assert set(sys.path) == before
     assert importlib.util.find_spec("awmcx_never") is None
-
-
-def test_legacy_preview_disabled(tmp_path):
-    from nonebot_plugin_awmc_helper.plugin_loader import load_extra_plugins
-
-    _make_src(
-        tmp_path,
-        "preview",
-        "nonebot_plugin_awmc_chart_preview",
-        "raise AssertionError('已停用的扩展不能执行')",
-    )
-    assert load_extra_plugins(tmp_path, {"chart_preview"}) == []

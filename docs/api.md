@@ -409,4 +409,4 @@ chu_tables.render_cover_grid(page, *, title, footer, stats=None, show_ds=False,
 | `core.media` | 使用前在插件初始化阶段 `require("nonebot_plugin_filehost")`。异步调用 `temporary_media_url(path)`，失败返回 None，由调用方限制内联大小 |
 
 主插件没有预览渲染器依赖。帮助通过 `help_registry.declare` 注册，消息转发复用
-`core.forward`。请勿从谱面预览扩展反向导入上述能力。
+`core.forward`。

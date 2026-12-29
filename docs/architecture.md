@@ -39,10 +39,10 @@ nonebot-plugin-awmc-helper（主插件，官方《嵌套插件》结构）
 │   │   ├── maimaiinfo.py / otoge_db.py / otoge_pr.py / gamerch.py / munet.py
 │   │   │                        规范表管线的日侧源与补充源（曲库构建专用）
 │   │   └── saltmeta.py          SaltMeta compacted-next id/当前字段 fill 兜底
-│   └── render/                  绘图、音频、谱面视频及中二主题（chu/）
+│   └── render/                  绘图、音频及中二主题（chu/）
 └── plugins/                     子插件层（每个目录独立插件，可独立停用）
     └── base / bind / music_query / alias / score_query / score_tools / tables
-        random_song / fortune / guess / arcade / songdb / chart_preview / dan
+        random_song / fortune / guess / arcade / songdb / dan
 ```
 
 ## 关键设计
