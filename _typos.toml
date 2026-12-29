@@ -5,6 +5,8 @@
 extend-exclude = ["tests/data/snapshots"]
 
 [default.extend-words]
+SXL = "SXL" # MA2 滑键指令
+SUR = "SUR" # MA2 滑键指令
 LOD = "LOD" # shader 纹理细节层级
 lod = "lod" # max_lod / sampler LOD 参数
 AER = "AER" # 落雪判定配置 PROGJUDGE_AER
