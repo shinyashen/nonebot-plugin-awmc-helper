@@ -72,7 +72,8 @@ python bot.py
   备份该文件即备份全部状态（含用户 Token，注意权限）；
 - 曲库每日 4:05 自动全量重建（国服更新按 `AWMC_CN_POLL_MINUTES` 轮询增量触发），
   排卡人数每日 4 点清零；
-- 升级插件后建议 `uv lock --upgrade-package maimai-py` 跟进数据层新版本。
+- 当前数据层下限为 `maimai-py>=1.7.0`；升级插件后可用
+  `uv lock --upgrade-package maimai-py` 跟进后续正式版。
 
 ## 7. 常见问题
 
@@ -80,3 +81,16 @@ python bot.py
 - **查分提示「开发者令牌无效」**：检查水鱼/落雪开发者 Token 配置；
 - **别名推送收不到**：确认 `AWMC_ALIAS_PUSH=true` 且群内已 `开启别名推送`；
 - **绘图乱码**：素材包字体缺失（`static/font` 下 4 个字体文件）。
+
+## 谱面预览扩展
+
+拥有仓库访问权限的部署可以将
+[nonebot-plugin-awmc-chart-preview](https://github.com/shinyashen/nonebot-plugin-awmc-chart-preview)
+整仓检出到 Bot 工作目录的 `awmc_plugins/` 下，在宿主 Python 环境中安装扩展所需依赖。
+也可以安装扩展 wheel 并在 NoneBot 加载列表中加入 `nonebot_plugin_awmc_chart_preview`。
+两种方式任选其一。请同步升级 helper 和扩展，避免旧版内置指令与扩展重复注册。
+
+原有 `AWMC_CHART_PREVIEW_*` 和 `AWMC_CHUNITHM_CHART_PREVIEW_*` 变量保留。
+默认流速标定为 Majdata。需要落雪标定时设置 `AWMC_CHART_PREVIEW_SPEED_PROFILE=lxns`。
+目录加载仍识别旧停用名 `chart_preview`，新部署推荐使用完整扩展模块名。
+共享字体读取 `AWMC_STATIC_PATH`。FFmpeg、EGL、FileHost 和缓存说明参见扩展 README。

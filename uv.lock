@@ -1029,8 +1029,8 @@ wheels = [
 
 [[package]]
 name = "maimai-py"
-version = "1.6.1"
-source = { git = "https://github.com/TrueRou/maimai.py.git?branch=develop#be00d06e65f92aa9a8d46e9a87bb5b05c5cd1cba" }
+version = "1.7.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiocache" },
     { name = "cryptography" },
@@ -1040,6 +1040,10 @@ dependencies = [
     { name = "lxml-stubs" },
     { name = "maimai-ffi" },
     { name = "tenacity" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c7/77/abc239cd00483ae39fa22b995f74cb5183581758645fd73b75a17e6e483e/maimai_py-1.7.0.tar.gz", hash = "sha256:e268932a79196c9e9d176573d6cf8563f5eb8259baf123fab6d289958873972f", size = 308524, upload-time = "2026-12-18T18:07:39.239Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5a/6a/96e9f013eda73e6ec70a429806844bf8dca5987f1eccf0a5d95bf3ff5293/maimai_py-1.7.0-py3-none-any.whl", hash = "sha256:a12bb4c9bec8165a3a5990965e387de0cc7655c82e37baecc1959e276020a30d", size = 320716, upload-time = "2026-12-18T18:07:40.718Z" },
 ]
 
 [[package]]
@@ -1334,7 +1338,6 @@ dependencies = [
     { name = "maimai-py" },
     { name = "nonebot-plugin-alconna" },
     { name = "nonebot-plugin-apscheduler" },
-    { name = "nonebot-plugin-filehost" },
     { name = "nonebot-plugin-localstore" },
     { name = "nonebot-plugin-uninfo" },
     { name = "nonebot2" },
@@ -1377,10 +1380,9 @@ requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.12.0" },
     { name = "httpx", specifier = ">=0.27.0,<1.0.0" },
     { name = "lark", specifier = ">=1.3.1" },
-    { name = "maimai-py", git = "https://github.com/TrueRou/maimai.py.git?branch=develop" },
+    { name = "maimai-py", specifier = ">=1.7.0" },
     { name = "nonebot-plugin-alconna", specifier = ">=0.60.0,<1.0.0" },
     { name = "nonebot-plugin-apscheduler", specifier = ">=0.5.0,<1.0.0" },
-    { name = "nonebot-plugin-filehost", git = "https://github.com/nonebot/plugin-filehost.git?rev=e8d5bd823a4b82acad34497e5e60012599d26ba3" },
     { name = "nonebot-plugin-localstore", specifier = ">=0.7.4,<1.0.0" },
     { name = "nonebot-plugin-uninfo", specifier = ">=0.10.0,<1.0.0" },
     { name = "nonebot2", specifier = ">=2.4.3,<3.0.0" },
@@ -1414,15 +1416,6 @@ test = [
     { name = "pytest-cov", specifier = ">=7.0.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0,<4.0.0" },
     { name = "respx", specifier = ">=0.22.0" },
-]
-
-[[package]]
-name = "nonebot-plugin-filehost"
-version = "1.1.1"
-source = { git = "https://github.com/nonebot/plugin-filehost.git?rev=e8d5bd823a4b82acad34497e5e60012599d26ba3#e8d5bd823a4b82acad34497e5e60012599d26ba3" }
-dependencies = [
-    { name = "anyio" },
-    { name = "nonebot2", extra = ["fastapi"] },
 ]
 
 [[package]]

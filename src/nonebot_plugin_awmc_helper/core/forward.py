@@ -65,6 +65,7 @@ FORWARD_SEND_TIMEOUT = 20.0
 FORWARD_SETTLE_TIMEOUT = 180.0
 FORWARD_VERIFY_INTERVAL = 5.0
 FORWARD_VERIFY_TIMEOUT = 5.0
+FORWARD_CANCEL_TIMEOUT = 5.0
 
 
 async def _find_forward_landed(
@@ -102,6 +103,11 @@ async def _find_forward_landed(
     for message in messages:
         if not isinstance(message, dict):
             continue
+        sender = message.get("sender")
+        if isinstance(sender, dict):
+            sender_id = sender.get("user_id")
+            if sender_id is not None and str(sender_id) != str(bot.self_id):
+                continue  # 同一会话内其他人的转发卡片不属于本次 Bot 发送
         sent_at = message.get("time")
         if isinstance(sent_at, (int, float)) and sent_at + 2 < since:
             continue  # 早于本次发送时间的旧消息，不算
@@ -119,10 +125,41 @@ async def _find_forward_landed(
 
 async def _cancel_task(task: asyncio.Task) -> None:
     """取消本地等待并消费结果，协议端已接收的动作仍会继续执行。"""
-    if task.done():
+    if not task.done():
+        task.cancel()
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(task),
+            timeout=FORWARD_CANCEL_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            f"合并转发发送任务在 {FORWARD_CANCEL_TIMEOUT:.0f}s 内未响应取消，"
+            "保留后台收尾"
+        )
+    except asyncio.CancelledError:
+        pass
+    except Exception:
+        pass
+    finally:
+        if task.done():
+            if not task.cancelled():
+                try:
+                    task.exception()
+                except asyncio.CancelledError:
+                    pass
+        else:
+            task.add_done_callback(_consume_task_result)
+
+
+def _consume_task_result(task: asyncio.Task) -> None:
+    """超时后任务若最终结束，读取异常以免 asyncio 报未消费。"""
+    if task.cancelled():
         return
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    try:
+        task.exception()
+    except asyncio.CancelledError:
+        pass
 
 
 async def try_send_forward(
@@ -150,6 +187,7 @@ async def try_send_forward(
         return False
     if not isinstance(bot, OB11Bot):
         return False
+    send_task: asyncio.Task | None = None
     try:
         nodes = []
         for entry in entries:
@@ -205,6 +243,7 @@ async def try_send_forward(
                 )
                 if landed is True:
                     await _cancel_task(send_task)
+                    send_task = None
                     logger.warning(
                         f"合并转发 ack 超时但卡片已落地（{api}，"
                         f"{time.time() - started:.1f}s），按成功处理"
@@ -213,6 +252,7 @@ async def try_send_forward(
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     await _cancel_task(send_task)
+                    send_task = None
                     logger.warning(
                         f"合并转发仍在处理且无法证明失败（{api}，"
                         f"{time.time() - started:.1f}s），按已发送处理以避免重复"
@@ -232,11 +272,17 @@ async def try_send_forward(
             landed = await _find_forward_landed(
                 bot, group_id=group_id, user_id=user_id, since=started
             )
-            if landed is True:
-                logger.opt(exception=True).warning(
-                    f"合并转发返回失败但卡片已落地（{api}：{exc!r}），"
-                    "跳过普通消息降级以避免重复"
-                )
+            if landed is not False:
+                if landed is True:
+                    logger.opt(exception=True).warning(
+                        f"合并转发返回失败但卡片已落地（{api}：{exc!r}），"
+                        "跳过普通消息降级以避免重复"
+                    )
+                else:
+                    logger.opt(exception=True).warning(
+                        f"合并转发返回失败且历史无法核对（{api}：{exc!r}），"
+                        "按可能已送达处理以避免重复"
+                    )
                 return True
             logger.opt(exception=True).warning(
                 f"合并转发发送失败（{api}：{exc!r}），降级为普通消息"
@@ -257,6 +303,9 @@ async def try_send_forward(
             f"合并转发构造失败（{exc!r}），降级为普通消息"
         )
         return False
+    finally:
+        if send_task is not None and not send_task.done():
+            await _cancel_task(send_task)
 
 
 async def try_send_forward_session(

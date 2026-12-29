@@ -16,6 +16,9 @@ from pathlib import Path
 
 from nonebot import logger, load_plugin
 
+# 内置功能转为独立扩展后，已有部署的停用名单仍应生效。
+_LEGACY_NAMES = {"nonebot_plugin_awmc_chart_preview": "chart_preview"}
+
 
 def discover_extra_plugins(base: Path) -> list[tuple[str, str, Path]]:
     """扫描 base 下的候选插件，返回 (一级目录名, 模块名, sys.path 条目) 列表。
@@ -65,7 +68,11 @@ def load_extra_plugins(base: Path, disabled: set[str]) -> list[str]:
     """
     loaded: list[str] = []
     for top, module_name, path_entry in discover_extra_plugins(base):
-        if top in disabled or module_name in disabled:
+        if (
+            top in disabled
+            or module_name in disabled
+            or _LEGACY_NAMES.get(module_name) in disabled
+        ):
             logger.info(f"awmc_plugins/{top} 已按 awmc_disabled_plugins 停用")
             continue
         if str(path_entry) not in sys.path:

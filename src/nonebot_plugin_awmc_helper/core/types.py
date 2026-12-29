@@ -12,17 +12,21 @@ from maimai_py import (
     LevelIndex,
     ScoreExtend,
     SongDifficulty,
+    SongDifficulties,
     current_version,
 )
-from maimai_py.models import SongDifficultyUtage
+from maimai_py.models import BuddyNotes, CurveObject, SongDifficultyUtage
 
 __all__ = [
+    "BuddyNotes",
+    "CurveObject",
     "FCType",
     "FSType",
     "Genre",
     "LevelIndex",
     "ScoreExtend",
     "Song",
+    "SongDifficulties",
     "SongDifficulty",
     "SongDifficultyUtage",
     "SongType",

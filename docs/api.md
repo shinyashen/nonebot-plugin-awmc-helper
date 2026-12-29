@@ -390,3 +390,23 @@ chu_tables.render_cover_grid(page, *, title, footer, stats=None, show_ds=False,
 
 裸数字静默边界与邻接纪律、无印单版本条件、WE 键双注册等实施口径见
 `local/reference/multigame-architecture.md` §6.1（内部文档）。
+
+## 谱面与媒体公共接口
+
+第三方扩展须先调用 `require("nonebot_plugin_awmc_helper")`，再从下列模块导入。
+扩展自行管理自己的配置和渲染生命周期。
+
+| 模块 | 职责与入口 |
+|---|---|
+| `core.chart_query`、`core.songs` | 用 `split_color_query` 解析难度，用 `song_service.resolve_raw_chart` 和 `entries_for_name` 定位曲目 |
+| `core.simai`、`core.utage` | `parse_simai` 用于物量核对，`pick_utage_suffixes` 返回普通宴谱或双人宴谱左右轨的文件后缀 |
+| `core.render.chart_notes` | `parse_site_chart` 返回按 Simai 后缀索引的谱面和时间轴。`select_preview_difficulty` 选择链接对应的分轨，`preview_difficulty_index` 做逆转换 |
+| `core.ma2` | `parse_ma2_records` 提供原始记录编号及基本位置，适合核对 TOUCH 顺序，不提供完整 MA2 播放器 |
+| `core.render.chart_range`、`core.render.chart_stats` | 时间片段、小节、统计和物量分布 |
+| `core.ext.lxns_assets`、`core.ext.moant`、`core.ext.simaihub` | 复用公共网络策略，按资源来源独立调用，扩展决定回退条件 |
+| `core.chunithm_songs`、`core.games.chunithm.chart_preview` | 中二曲库、难度、静态谱面定位、C2S 和 lxchu 解析、判定及时间轴。绑定模块的 `scaled_gap` 与 `note_position` 可供播放层复用 |
+| `core.ext.sdvx`、`core.render.chu.sdvx_chart` | 按 chart link 获取图层，用 `compose_sdvx_layers` 校验尺寸并合成自然分辨率图片 |
+| `core.media` | 使用前在插件初始化阶段 `require("nonebot_plugin_filehost")`。异步调用 `temporary_media_url(path)`，失败返回 None，由调用方限制内联大小 |
+
+主插件没有预览渲染器依赖。帮助通过 `help_registry.declare` 注册，消息转发复用
+`core.forward`。请勿从谱面预览扩展反向导入上述能力。

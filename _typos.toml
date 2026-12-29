@@ -3,3 +3,20 @@
 # 内容不可改动；哈希名片段与短别名（ba/aci 等）会被误报为拼写错误，整目录排除。
 [files]
 extend-exclude = ["tests/data/snapshots"]
+
+[default.extend-words]
+LOD = "LOD" # shader 纹理细节层级
+lod = "lod" # max_lod / sampler LOD 参数
+AER = "AER" # 落雪判定配置 PROGJUDGE_AER
+aer = "aer" # prog_judge_aer / judge interval 参数
+FILS = "FILS" # Stage AFB 容器区块标签
+MIS = "MIS" # 落雪 JudgeTiming.ini 的 FAST_MIS / LATE_MIS 键
+mis = "mis" # JudgeTiming.ini 键名大小写归一后的领域词
+JUS = "JUS" # 落雪 JudgeTiming.ini 的 FAST_JUS / LATE_JUS 键
+jus = "jus" # JudgeTiming.ini 键名大小写归一后的领域词
+AHD = "AHD" # 落雪 C2S 的 AIR-HOLD 指令助记符
+Ahd = "Ahd" # C2S 表键 idAhd
+ahd = "ahd" # C2S 指令小写匹配
+ASO = "ASO" # 落雪 C2S 的 AIR-SLIDE 指令助记符
+aso = "aso" # C2S 指令小写匹配
+ba = "ba" # MLAA GLSL 向量 z/w 分量的合法 swizzle

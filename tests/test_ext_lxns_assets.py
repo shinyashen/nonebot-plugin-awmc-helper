@@ -83,7 +83,7 @@ async def test_fetch_music_missing(lxns_assets):
 @pytest.mark.asyncio
 async def test_fetch_hit_sounds(lxns_assets):
     """打击音效按站内静态资源名逐个抓取，成功后进程内缓存。"""
-    from nonebot_plugin_awmc_helper.core.render.chart_audio import SOUND_NAMES
+    from nonebot_plugin_awmc_helper.core.ext.lxns_assets import SOUND_NAMES
 
     with respx.mock(assert_all_called=False) as m:
         for name in SOUND_NAMES:

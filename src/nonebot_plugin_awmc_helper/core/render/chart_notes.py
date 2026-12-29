@@ -148,8 +148,8 @@ class SiteChart:
     notes: list[ChartNote]
     timeline: Timeline
     measures: int
-    # 站内模型镜像字段，本仓暂无消费方（逐字段对齐站内承诺）；构造恒为空集
     available_difficulties: set[int]
+    level: dict[str, str] = field(default_factory=dict)
 
     @property
     def total_beats(self) -> int:
@@ -822,12 +822,17 @@ def parse_site_chart(text: str, difficulty: int | None = None) -> dict[int, Site
             continue
         if stripped.startswith("&"):
             _read_metadata(stripped, meta)
+    if not inotes:
+        body = [line for line in lines if not line.lstrip().startswith("&")]
+        if any(ch.isdigit() for line in body for ch in line):
+            inotes[4] = body
     charts: dict[int, SiteChart] = {}
     for suffix in sorted(inotes, reverse=True):
         if difficulty is not None and suffix != difficulty:
             continue
         body = "\n".join(inotes[suffix])
         chart = _build_chart(body, suffix, meta)
+        chart.available_difficulties = set(inotes)
         charts[suffix] = chart
     return charts
 
@@ -898,6 +903,7 @@ def _build_chart(body: str, suffix: int, meta: dict[str, str]) -> SiteChart:
         timeline=timeline,
         measures=measures,
         available_difficulties=set(),
+        level={k: v for k, v in meta.items() if k.startswith("lv_")},
     )
 
 
@@ -918,3 +924,18 @@ def _create_bpm_points(
         previous_timing = timing
         previous_bpm = bpm
     return points
+
+
+def preview_difficulty_index(difficulty: int) -> int:
+    """落雪链接序号中 1 在双人宴谱代表右轨。"""
+    return 1 if difficulty == 102 else difficulty - 2
+
+
+def select_preview_difficulty(
+    available: set[int], index: str | None = None
+) -> int | None:
+    """显式链接优先，双人宴谱默认左轨，普通谱默认最高难度。"""
+    for track in sorted(available):
+        if str(preview_difficulty_index(track)) == index:
+            return track
+    return 2 if {2, 102} <= available else max(available, default=None)

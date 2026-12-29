@@ -1,4 +1,4 @@
-"""落雪素材站直连（assets2.lxns.net，谱面预览专用，热链公开资源）。
+"""落雪素材站直连（assets2.lxns.net，热链公开资源）。
 
 - 谱面：``/maimai/chart/{官方id}.txt``（simai 全曲文本）；
 - 音频：``/maimai/music/{id%10000}.mp3``（64kbps 整曲）。
@@ -13,10 +13,25 @@ id 规则（2026-10-24 实测，见 ``local/reference/chart-preview-notes.md`` �
 
 from . import ExtError, ext_request
 from ...constants import root_song_id, official_chart_id_candidates
-from ..render.chart_audio import SOUND_NAMES
 
 ASSETS_BASE = "https://assets2.lxns.net"
 HIT_SOUND_BASE = "https://maimai.lxns.net"
+
+
+# 站内 wav 采样名（answer.wav 是每个基础音都叠的底音）
+SOUND_NAMES = (
+    "answer",
+    "tap",
+    "touch",
+    "break",
+    "slide",
+    "cheer",
+    "ex",
+    "firework",
+    "break_slide",
+    "break_slide_cheer",
+    "touch_hold",
+)
 
 
 class ChartNotAvailableError(ExtError):
