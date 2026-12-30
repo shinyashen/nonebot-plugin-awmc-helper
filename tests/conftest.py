@@ -56,6 +56,30 @@ def _clear_songdb_derived_caches() -> None:
     net_score_service._title_index_clear()
 
 
+def _reset_song_service_runtime() -> None:
+    """清空测试注入留下的单例状态与跨用例后台任务。
+
+    xdist 按 worker 复用 session 级事件循环；``_daily_songdb`` 等路径触发的
+    ``work.schedule_rebuild`` 是后台 Task，可能在本用例结束后才执行，和下个
+    用例的 ``seed_service`` 交错，偶发覆盖别名/曲库视图。后台任务取消后不会再
+    运行，单例中的本轮内存态同时清空，保证每个用例从未加载态开始。
+    """
+    from nonebot_plugin_awmc_helper.core import work
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    task = work._rebuild_task
+    if task is not None and not task.done():
+        task.cancel()
+    work._rebuild_task = None
+
+    song_service._ready.clear()
+    song_service._alias_index = {}
+    song_service._alias_source_songs = []
+    song_service._utage_kanji = set()
+    song_service._utage_index = {}
+    song_service._alias_cache_epoch += 1
+
+
 @pytest.fixture(autouse=True)
 def songdb_derived_caches_isolated():
     """规范表派生的进程级缓存按用例隔离（前后各清一次）。
@@ -67,6 +91,8 @@ def songdb_derived_caches_isolated():
     日服视图，test_alias_song_pending_fallback_card 因此出日服限定卡而非
     pending 兜底卡）。
     """
+    _reset_song_service_runtime()
     _clear_songdb_derived_caches()
     yield
+    _reset_song_service_runtime()
     _clear_songdb_derived_caches()
