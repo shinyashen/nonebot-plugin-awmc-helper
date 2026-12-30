@@ -361,3 +361,57 @@ async def test_search_title_han_skeleton(db):
     ]
     assert [row.id for row in await chu_song_service.search_title("〇号车辆")] == [9002]
     assert await chu_song_service.search_title("白coy") == []
+
+
+@pytest.mark.asyncio
+async def test_search_title_safe_folding_and_exact_readings(db):
+    """中二视图共用特殊字母转写与精确标题读法，且不扩散人工规则。"""
+    from nonebot_plugin_awmc_helper.core.chunithm_songs import chu_song_service
+    from nonebot_plugin_awmc_helper.core.games.chunithm.fusion import ChuSongData
+
+    await chu_song_service.inject(
+        {
+            2539: ChuSongData(
+                id=2539,
+                title="Ωκεανος",
+                artist="テスト",
+                version_cn=10000,
+            ),
+            2767: ChuSongData(
+                id=2767,
+                title="HeinousЯeaper",
+                artist="テスト",
+                version_cn=10000,
+            ),
+            9101: ChuSongData(
+                id=9101,
+                title="FLΛME/FRΦST",
+                artist="テスト",
+                version_cn=10000,
+            ),
+            9102: ChuSongData(
+                id=9102,
+                title="NEVER GET OVER",
+                artist="テスト",
+                version_cn=10000,
+            ),
+            9103: ChuSongData(
+                id=9103,
+                title="HYP3RTRIBE",
+                artist="テスト",
+                version_cn=10000,
+            ),
+        }
+    )
+
+    async def ids(query: str) -> list[int]:
+        return [row.id for row in await chu_song_service.search_title(query)]
+
+    assert await ids("okeanos") == [2539]
+    assert await ids("Ωκεανος") == [2539]
+    assert await ids("heinousreaper") == [2767]
+    assert await ids("HeinousЯeaper") == [2767]
+    assert await ids("flame frost") == [9101]
+    assert await ids("flame/frost") == [9101]
+    assert await ids("n3v3r") == [9102]
+    assert await ids("hypertribe") == [9103]

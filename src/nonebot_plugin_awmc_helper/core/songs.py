@@ -46,7 +46,12 @@ from ..constants import (
     normalize_text,
     strip_chart_prefix,
 )
-from ..text_norm import han_skeleton, title_match_tier
+from ..text_norm import (
+    TitleSearchKey,
+    title_match_tier,
+    build_query_search_key,
+    build_title_search_key,
+)
 
 SNAPSHOT_KEY = "songs_snapshot"
 CN_POLL_STATE_KEY = "cn_poll_state"
@@ -263,17 +268,15 @@ def _prefix_priority_songs(
     return [dual[0]] if len(dual) == 1 else songs
 
 
-def _exact_first(songs: "list[Song]", kw: str, han_kw: str = "") -> "list[Song]":
-    """标题归一全等 > 骨架全等 > 归一子串 > 骨架子串，同档按 id 升序。"""
+def _exact_first(songs: "list[Song]", query: TitleSearchKey) -> "list[Song]":
+    """按共享标题匹配等级排序，同档按 id 升序。"""
 
     def key(song: Song) -> tuple[int, int]:
         tier = title_match_tier(
-            normalize_text(song.title),
-            kw,
-            han_skeleton(song.title),
-            han_kw,
+            build_title_search_key(song.title),
+            query,
         )
-        return (4 if tier is None else tier, song.id)
+        return (99 if tier is None else tier, song.id)
 
     return sorted(songs, key=key)
 
@@ -604,33 +607,24 @@ class SongService:
     async def by_title_fuzzy(
         self, title: str, scope: Scope = "cn", *, include_utage: bool = False
     ) -> list[Song]:
-        """完整标题归一 + 汉字骨架匹配，精确命中置顶、其余按 id 升序。
+        """共享标题匹配，精确命中置顶、其余按匹配等级及 id 升序。
 
         完整归一负责原有大小写/NFKC/简繁/异体子串；汉字骨架忽略假名、符号、
-        英文和数字，`橙幻想乡音头` 可命中 `橙の幻想郷音頭`。`々` 不展开，
-        `〇/零` 同类。匹配域保持 title 单域：别名/曲师/谱师各有独立指令，
-        上游的三域匹配不并入。
+        英文和数字，`橙幻想乡音头` 可命中 `橙の幻想郷音頭`。固定表继续折叠
+        拉丁重音、特殊字母与希腊/西里尔标准转写；人工读法仅属于原精确标题。
+        匹配域保持 title 单域：别名/曲师/谱师各有独立指令，上游的三域匹配
+        不并入。
 
         查歌族搜索域默认排宴（2026-11-14 拍板）；别名流的标题兜底传
         ``include_utage=True`` 保持宴可见（同日追加拍板）。
         """
-        kw = normalize_text(title)
-        han_kw = han_skeleton(title)
-        return _exact_first(
-            [
-                s
-                for s in await self._songs_of_scope(scope, include_utage=include_utage)
-                if title_match_tier(
-                    normalize_text(s.title),
-                    kw,
-                    han_skeleton(s.title),
-                    han_kw,
-                )
-                is not None
-            ],
-            kw,
-            han_kw,
-        )
+        query = build_query_search_key(title)
+        hits = [
+            s
+            for s in await self._songs_of_scope(scope, include_utage=include_utage)
+            if title_match_tier(build_title_search_key(s.title), query) is not None
+        ]
+        return _exact_first(hits, query)
 
     async def by_alias(self, alias: str) -> list[Song]:
         """按别名查曲（柚子 + 落雪 + MuNET + 本地合并视图）。"""

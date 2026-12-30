@@ -64,6 +64,52 @@ async def test_title_han_skeleton_search(songs):
     assert await ids("神神恋幻想乡") == []
 
 
+@pytest.mark.asyncio
+async def test_title_safe_folding_and_exact_readings(songs):
+    """特殊字符标题可按固定转写或本标题人工读法找到，不扩散为全局字边。"""
+    from mocks import make_song, sample_songs, seed_service
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    await seed_service(
+        song_service,
+        [
+            *sample_songs(),
+            make_song(11963, "RONDØ"),
+            make_song(11385, "N3V3R G3T OV3R"),
+            make_song(11733, "MUSIC PЯAYER"),
+            make_song(3101, "NEVER GET OVER"),
+            make_song(3102, "E"),
+            make_song(1051, "Destr0yer"),
+            make_song(11284, "CO5M1C R4ILR0AD"),
+            make_song(11790, "HYP3RTRIBE"),
+            make_song(12024, "OV3RCLOCK"),
+            make_song(11861, "∀"),
+        ],
+    )
+
+    async def ids(query: str) -> list[int]:
+        return [s.id for s in await song_service.by_title_fuzzy(query)]
+
+    assert await ids("rondo") == [11963]
+    assert await ids("RONDØ") == [11963]
+    # 普通原文标题优先于同查询的人工读法。
+    assert await ids("never get over") == [3101, 11385]
+    assert await ids("music prayer") == [11733]
+    assert await ids("MUSIC PЯAYER") == [11733]
+    # 单字符 leetspeak 对全部标题生效，普通标题也能由数字写法命中。
+    assert await ids("n3v3r") == [11385, 3101]
+    assert await ids("destroyer") == [1051]
+    assert await ids("cosmic railroad") == [11284]
+    assert await ids("hypertribe") == [11790]
+    assert await ids("overclock") == [12024]
+    # 纯数字查询不按 leet 扩散到普通 E 标题。
+    assert 3102 not in await ids("3")
+    # ∀ 保留原符号精确匹配，不作视觉 A。
+    assert await ids("∀") == [11861]
+    assert 11861 not in await ids("a")
+
+
 def test_exact_first_ordering():
     """标题精确命中置顶、其余 id 升序（上游 by_keywords 精确优先语义单源）。
 
@@ -72,6 +118,11 @@ def test_exact_first_ordering():
     调用方职责（by_title_fuzzy），此处先过滤再断言。"""
     from types import SimpleNamespace
 
+    from nonebot_plugin_awmc_helper.text_norm import (
+        title_match_tier,
+        build_query_search_key,
+        build_title_search_key,
+    )
     from nonebot_plugin_awmc_helper.core.songs import _exact_first
 
     songs = [
@@ -80,14 +131,21 @@ def test_exact_first_ordering():
         SimpleNamespace(id=199, title="チルノのパーフェクトさんすう教室"),
     ]
     # 子串预过滤（调用方职责）后进排序：「チルノの…教室」精确命中 199 置顶
-    kw = "チルノのパーフェクトさんすう教室"
-    from nonebot_plugin_awmc_helper.constants import normalize_text
-
-    hits = [s for s in songs if normalize_text(kw) in normalize_text(s.title)]
-    assert [s.id for s in _exact_first(hits, normalize_text(kw))] == [199, 665]
+    query = build_query_search_key("チルノのパーフェクトさんすう教室")
+    hits = [
+        s
+        for s in songs
+        if title_match_tier(build_title_search_key(s.title), query) is not None
+    ]
+    assert [s.id for s in _exact_first(hits, query)] == [199, 665]
     # 无精确命中：纯 id 升序
-    hits = [s for s in songs if normalize_text("ラグ") in normalize_text(s.title)]
-    assert [s.id for s in _exact_first(hits, normalize_text("ラグ"))] == [1355]
+    query = build_query_search_key("ラグ")
+    hits = [
+        s
+        for s in songs
+        if title_match_tier(build_title_search_key(s.title), query) is not None
+    ]
+    assert [s.id for s in _exact_first(hits, query)] == [1355]
 
 
 @pytest.mark.asyncio

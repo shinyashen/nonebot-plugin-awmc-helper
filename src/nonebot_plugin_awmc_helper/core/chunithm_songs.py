@@ -24,7 +24,12 @@ from nonebot import logger
 
 from . import store
 from ..constants import normalize_text, strip_chart_prefix
-from ..text_norm import han_skeleton, title_match_tier
+from ..text_norm import (
+    TitleSearchKey,
+    title_match_tier,
+    build_query_search_key,
+    build_title_search_key,
+)
 from .games.protocol import GAME_MAIMAI, GAME_CHUNITHM, GameId, SongBrief
 from .games.chunithm.enums import ChuDifficulty, cn_version_name
 from .games.chunithm.fusion import ChuSongData, ChuChartData
@@ -137,13 +142,9 @@ class ChunithmSongService:
         self._fingerprint: str | None = None
         # 别名索引：归一化别名 → 曲 id 集（native + inherited 合并）
         self._alias_index: dict[str, set[int]] = {}
-        # 归一化标题缓存（曲 id → normalize_text(title)）：标题搜索走归一，
-        # 否则日文汉字标题（如「神鳴」）对简体输入（「神鸣」）恒 miss，
-        # 且此类别名因「与曲名归一相同」被索引去重后无路可查（2026-12-04
-        # 线上实测「中二查歌 神鸣」NOT_FOUND）
-        self._title_norm: dict[int, str] = {}
-        # 汉字骨架缓存：去除非汉字后只用于搜索。
-        self._title_han: dict[int, str] = {}
+        # 共享标题键缓存：原字符归一、汉字骨架、安全转写及精确标题读法一次
+        # 构造，查询不再逐字段重算。完整归一解决「神鳴」对「神鸣」的 miss。
+        self._title_keys: dict[int, TitleSearchKey] = {}
 
     # -- 生命周期 ----------------------------------------------------------
 
@@ -173,8 +174,9 @@ class ChunithmSongService:
         index = await self._build_alias_index(catalog)
         self._catalog = catalog
         self._alias_index = index
-        self._title_norm = {i: normalize_text(r.title) for i, r in catalog.items()}
-        self._title_han = {i: han_skeleton(r.title) for i, r in catalog.items()}
+        self._title_keys = {
+            i: build_title_search_key(r.title) for i, r in catalog.items()
+        }
         self._fingerprint = self._current_fingerprint()
         if not self._ready.is_set():
             logger.info(f"中二查歌视图就绪：{len(catalog)} 曲")
@@ -192,8 +194,9 @@ class ChunithmSongService:
         self._catalog = catalog
         self._fingerprint = None
         self._alias_index = await self._build_alias_index(catalog)
-        self._title_norm = {i: normalize_text(r.title) for i, r in catalog.items()}
-        self._title_han = {i: han_skeleton(r.title) for i, r in catalog.items()}
+        self._title_keys = {
+            i: build_title_search_key(r.title) for i, r in catalog.items()
+        }
         self._ready.set()
 
     # -- 视图与搜索域 ------------------------------------------------------
@@ -323,27 +326,22 @@ class ChunithmSongService:
         return None
 
     async def search_title(self, keyword: str, view: str = "cn") -> "list[ChuSongData]":
-        """完整标题归一 + 汉字骨架匹配；精确命中置顶、id 升序。
+        """共享标题匹配；精确命中置顶，其余按等级及 id 升序。
 
         完整归一覆盖大小写/全半角/简繁/和制汉字；骨架忽略假名、符号、英文
-        和数字，`橙幻想乡音头` 可命中 `橙の幻想郷音頭`。`々` 不展开，
-        `〇/零` 同类。
+        和数字，`橙幻想乡音头` 可命中 `橙の幻想郷音頭`。固定表继续折叠
+        拉丁重音、特殊字母与希腊/西里尔标准转写；人工读法仅属于原精确标题。
 
         归一为必需而非增强：日文汉字标题（「神鳴」）对简体输入（「神鸣」）
         原始 lower 子串恒 miss，而该别名因与曲名归一相同被别名索引去重
         ——不归一则无任何路径可查（2026-12-04 线上实测）。
         """
         await self.ensure_loaded()
-        kw = normalize_text(keyword)
-        han_kw = han_skeleton(keyword)
+        query = build_query_search_key(keyword)
         rows: list[tuple[int, ChuSongData]] = []
         for row in await self._view(view):
-            tier = title_match_tier(
-                self._title_norm.get(row.id, ""),
-                kw,
-                self._title_han.get(row.id, ""),
-                han_kw,
-            )
+            key = self._title_keys.get(row.id)
+            tier = title_match_tier(key, query) if key is not None else None
             if tier is not None:
                 rows.append((tier, row))
         return [row for _, row in sorted(rows, key=lambda item: (item[0], item[1].id))]
