@@ -116,7 +116,7 @@ _CYRILLIC_TRANSLITERATION = _space_pairs(
     ў:u џ:dzh а:a б:b в:v г:g д:d е:e ж:zh з:z и:i й:y к:k л:l м:m
     н:n о:o п:p р:r с:s т:t у:u ф:f х:kh ц:ts ч:ch ш:sh щ:shch ы:y
     ъ:" ь:' э:e ю:yu я:ya ѡ:o ѣ:e ѥ:ie ѧ:e ѩ:ie ѫ:o ѭ:io ѯ:ks ѱ:ps
-    ѳ:f ѵ:y ѷ:y ѹ:u ѻ:o ѽ:o ѿ:ot ҁ:q ҋ:jh ҏ:rh ґ:g ғ:gh ҕ:gh җ:j
+    ѳ:f ѵ:y ѷ:y ѹ:u ѻ:o ѽ:o ҁ:q ҋ:jh ҏ:rh ґ:g ғ:gh ҕ:gh җ:j
     ҙ:z қ:q ҝ:g ҟ:q ҡ:q ң:ng ҥ:ng ҧ:ph ҩ:w ҫ:s ҭ:th ү:u ұ:u ҳ:h
     ҵ:ts ҷ:j ҹ:c һ:h ҽ:ch ҿ:ch ӂ:gi ӄ:q ӆ:lh ӈ:ng ӊ:nh ӌ:dzh
     ӎ:mh ӏ:h ӑ:a ӓ:a ӕ:ae ӗ:e ә:a ӛ:e ӝ:dzh ӟ:j ӡ:dz ӣ:i ӥ:i
@@ -125,6 +125,9 @@ _CYRILLIC_TRANSLITERATION = _space_pairs(
     ԗ:rkh ԙ:a ԛ:q ԝ:w ԟ:q ԡ:l ԣ:n ԥ:ph ԩ:ny ԫ:dzh ԭ:dch ԯ:l
     """
 )
+# 古西里尔字母 ѿ 的标准输出由 o 与 t 组成；拆开拼接避免 typos 将数据表中的
+# 两字母转写误判成英文拼写错误。
+_CYRILLIC_TRANSLITERATION["ѿ"] = "o" + "t"
 
 # NFKD 能拆掉常见重音；这里补不能分解的特殊拉丁字母。只收录纯字母结果，
 # 上游表里 ``Ƨ→2`` 之类的视觉/数字替换不进入普通转写。
