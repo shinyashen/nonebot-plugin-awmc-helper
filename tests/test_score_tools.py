@@ -635,6 +635,79 @@ async def test_linfo_color_prefix_no_space_alias(app: App, songs, db):
 
 
 @pytest.mark.asyncio
+async def test_linfo_color_prefix_ignores_single_han_fuzzy_decoy(
+    app: App, db, monkeypatch
+):
+    """「linfo 白coy」：白是难度色，不能被「白」字曲名的模糊命中劫持。
+
+    ``coy`` 精确命中 23 号 Crush On You，且该曲有 Re:MASTER；整串 ``白coy``
+    进入公共查歌链时曾丢掉拉丁字母、只以汉字骨架「白」命中标题含白的异曲。
+    公共标题匹配修正后，整串不再命中，颜色所有权回到剥色候选。
+    """
+    from mocks import make_diff, make_song, seed_service
+    from maimai_py import SongType, LevelIndex
+
+    from nonebot_plugin_awmc_helper.plugins import score_tools
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+    from nonebot_plugin_awmc_helper.plugins.score_tools import linfo as linfo_mod
+
+    song = make_song(
+        23,
+        "Crush On You",
+        aliases=["coy"],
+        version=18000,
+        diffs=[
+            make_diff(
+                type=SongType.STANDARD,
+                level_index=LevelIndex.MASTER,
+                level="13",
+                level_value=13.0,
+                version=18000,
+            ),
+            make_diff(
+                type=SongType.STANDARD,
+                level_index=LevelIndex.ReMASTER,
+                level="13+",
+                level_value=13.7,
+                version=19900,
+            ),
+        ],
+    )
+    decoy = make_song(
+        902,
+        "（构造）白色标题模糊命中",
+        diffs=[
+            make_diff(
+                type=SongType.STANDARD,
+                level_index=LevelIndex.MASTER,
+                level="13",
+                level_value=13.0,
+                version=18000,
+            )
+        ],
+    )
+    await seed_service(song_service, [song, decoy])
+
+    async def fake_jp_map():
+        return {song.id: song, decoy.id: decoy}
+
+    monkeypatch.setattr(song_service, "_jp_songs_map", fake_jp_map)
+    await _seed_levels(23, "sd", 4, [(23000, 13.7), (24000, 13.8)])
+
+    png = b"\x89PNG\r\n\x1a\nlinfo-remaster"
+    captured = {}
+
+    def fake_linfo_card(resolved_song, diff, points, **kwargs):
+        captured.update(song=resolved_song, diff=diff)
+        return png
+
+    monkeypatch.setattr(linfo_mod, "linfo_card", fake_linfo_card)
+    await _assert_image_reply(app, score_tools.linfo_cmd, "linfo 白coy", lambda: png)
+    assert captured["song"].id == 23
+    assert captured["diff"].level_index == LevelIndex.ReMASTER
+
+
+@pytest.mark.asyncio
 async def test_linfo_single_point_text(app: App, songs, db):
     """DX 世代全程未调整：不出卡，纯文本告知现行定数。"""
     from nonebot_plugin_awmc_helper.plugins import score_tools

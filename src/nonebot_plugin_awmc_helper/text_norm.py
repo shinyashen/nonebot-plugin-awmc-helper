@@ -245,6 +245,27 @@ def han_skeleton(text: str) -> str:
     )
 
 
+def _is_han_search_char(char: str) -> bool:
+    """归一文本中的汉字或代表汉字变体类的私用区搜索键。"""
+    return is_han(char) or _TOKEN_BASE <= ord(char) < _TOKEN_BASE + _TOKEN_LIMIT
+
+
+def _allows_han_skeleton(query_norm: str) -> bool:
+    """查询含拉丁字母/数字/假名等实义字符时，不得只拿其中汉字做子串。
+
+    骨架的目的，是让纯汉字查询跨过标题中的假名、变体字和标点；
+    查询自身的英文、数字、假名等同样参与检索语义，只留汉字会把
+    ``白coy`` 压成「白」并命中所有标题含白的曲。标点和空白仍可通过，
+    以保留 ``橙·幻想乡`` 之类的分词输入。
+    """
+    return bool(query_norm) and all(
+        _is_han_search_char(char)
+        or char.isspace()
+        or unicodedata.category(char).startswith("P")
+        for char in query_norm
+    )
+
+
 def title_match_tier(
     title_norm: str,
     query_norm: str,
@@ -254,10 +275,11 @@ def title_match_tier(
     """标题匹配优先级；``None`` 表示不命中。数字越小越优先。"""
     if query_norm and title_norm == query_norm:
         return 0
-    if query_han and title_han == query_han:
+    use_han = bool(query_han) and _allows_han_skeleton(query_norm)
+    if use_han and title_han == query_han:
         return 1
     if query_norm and query_norm in title_norm:
         return 2
-    if query_han and query_han in title_han:
+    if use_han and query_han in title_han:
         return 3
     return None

@@ -270,6 +270,23 @@ async def test_search_not_found(app: App, songs):
     )
 
 
+@pytest.mark.asyncio
+async def test_search_mixed_han_latin_keeps_latin_in_match(app: App, db, songs):
+    """「查歌 白coy」不得丢掉 coy 后只按汉字骨架“白”命中异曲。"""
+    from mocks import make_song, sample_songs, seed_service
+
+    from nonebot_plugin_awmc_helper.core.songs import song_service
+
+    decoy = make_song(902, "（构造）白色标题")
+    await seed_service(song_service, [*sample_songs(), decoy])
+    await _assert_reply(
+        app,
+        "search",
+        "查歌 白coy",
+        "没有找到这样的乐曲。\n※ 如果是别名请使用「XXX是什么歌」指令进行查询哦。",
+    )
+
+
 @requires_assets
 @pytest.mark.asyncio
 async def test_search_list_image(app: App, songs):

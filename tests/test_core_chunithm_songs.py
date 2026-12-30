@@ -348,9 +348,16 @@ async def test_search_title_han_skeleton(db):
                 artist="seatrus",
                 version_cn=10000,
             ),
+            9003: ChuSongData(
+                id=9003,
+                title="（构造）白色标题",
+                artist="テスト",
+                version_cn=10000,
+            ),
         }
     )
     assert [row.id for row in await chu_song_service.search_title("橙幻想乡音头")] == [
         9001
     ]
     assert [row.id for row in await chu_song_service.search_title("〇号车辆")] == [9002]
+    assert await chu_song_service.search_title("白coy") == []

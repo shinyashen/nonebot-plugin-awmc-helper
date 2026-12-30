@@ -45,6 +45,7 @@ async def test_title_han_skeleton_search(songs):
         make_song(3003, "神々が恋した幻想郷"),
         make_song(3004, "千本桜"),
         make_song(3005, "廻廻奇譚"),
+        make_song(3006, "白色标题"),
     ]
     await seed_service(song_service, custom)
 
@@ -56,6 +57,9 @@ async def test_title_han_skeleton_search(songs):
     assert await ids("神恋幻想乡") == [3003]
     assert await ids("千本樱") == [3004]
     assert await ids("回回奇谭") == [3005]
+    # 混合输入不能丢掉拉丁字母后只拿「白」做骨架子串
+    assert await ids("白coy") == []
+    assert await ids("白") == [3006]
     # 々 不展开：重复写前字不能与删除后的骨架互通
     assert await ids("神神恋幻想乡") == []
 
