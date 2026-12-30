@@ -1,6 +1,7 @@
 """awmc.tables 指令测试：`更新定数表` 刷新必须执行（finish 截断回归）、
 牌子牌单校验（不存在的牌名拒答）、13定数表、牌子条件帮助。"""
 
+import base64
 from typing import ClassVar
 from pathlib import Path
 
@@ -1531,6 +1532,120 @@ async def test_wu_plate_completion_full_pages_forward(app: App, db, songs, monke
         ctx.should_call_send(event, expected, result=None, bot=bot)
         ctx.should_finished()
     assert draw_pages == []
+
+
+@pytest.mark.asyncio
+async def test_wu_plate_progress_keeps_all_levels(app: App, db, monkeypatch):
+    """舞将进度不按 13 级截断：高、低标级未完成谱面都进入同一张总览图。
+
+    Hoshino 的 ``PlateTable.process`` 虽会为完成表算 ``display_levels``，
+    ``DrawPlateProgress.draw`` 并不消费它，而是绘制全部 difficulty_results。
+    本仓旧移植误把完成表分页集合套到进度图，普通「舞将进度」因此只剩
+    13 级及以上，低标级歌曲看起来缺失。
+    """
+    import nonebot
+    from fake import fake_group_message_event_v11
+    from mocks import make_diff, make_song
+    from maimai_py import SongType, LevelIndex, PlateObject
+    from nonebot.adapters.onebot.v11 import (
+        Bot,
+        Message,
+        MessageSegment,
+    )
+    from nonebot.adapters.onebot.v11 import (
+        Adapter as OnebotV11Adapter,
+    )
+
+    from nonebot_plugin_awmc_helper.core.binding import binding_service
+    from nonebot_plugin_awmc_helper.plugins.tables import sheet as sheet_mod
+    from nonebot_plugin_awmc_helper.plugins.tables import matchers as plugin
+
+    binding = await binding_service.ensure("OneBot V11", "12345678")
+    await seed_divingfish_oauth(binding, "tester")
+
+    high = make_song(
+        8101,
+        "（构造）舞将高标级未完成",
+        version=15000,
+        diffs=[
+            make_diff(
+                type=SongType.STANDARD,
+                level_index=LevelIndex.MASTER,
+                level="14",
+                level_value=14.0,
+                version=15000,
+            )
+        ],
+    )
+    low = make_song(
+        8102,
+        "（构造）舞将低标级未完成",
+        version=15000,
+        diffs=[
+            make_diff(
+                type=SongType.STANDARD,
+                level_index=LevelIndex.MASTER,
+                level="12",
+                level_value=12.0,
+                version=15000,
+            )
+        ],
+    )
+
+    class FakePlates:
+        async def get_cleared(self):
+            return []
+
+        async def get_remained(self):
+            return [
+                PlateObject(high, {LevelIndex.MASTER}, []),
+                PlateObject(low, {LevelIndex.MASTER}, []),
+            ]
+
+    async def fake_get_plates(b, plate, notify_slow=None):
+        assert plate == "舞将"
+        return FakePlates()
+
+    captured = {}
+    png = b"\x89PNG\r\n\x1a\nwu-progress-all"
+
+    def fake_progress_bytes(version, kind, *, service, slots, **kwargs):
+        captured.update(version=version, kind=kind, slots=slots, **kwargs)
+        return png
+
+    monkeypatch.setattr(plugin.score_service, "get_plates", fake_get_plates)
+    monkeypatch.setattr(sheet_mod, "plate_progress_bytes", fake_progress_bytes)
+
+    event = fake_group_message_event_v11(message="舞将进度", user_id=12345678)
+    expected = Message(
+        [
+            MessageSegment.at(12345678),
+            MessageSegment.image("base64://" + base64.b64encode(png).decode()),
+        ]
+    )
+    async with app.test_matcher(plugin.progress_cmd) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+        ctx.receive_event(bot, event)
+        ctx.should_call_api(
+            "get_group_info",
+            {"group_id": 87654321},
+            result={
+                "group_id": 87654321,
+                "group_name": "g",
+                "member_count": 1,
+                "max_member_count": 10,
+            },
+        )
+        ctx.should_call_api(
+            "get_group_member_info",
+            {"group_id": 87654321, "user_id": 12345678, "no_cache": True},
+            result={"user_id": 12345678, "role": "member", "card": "", "nickname": "t"},
+        )
+        ctx.should_call_send(event, expected, result=None, bot=bot)
+        ctx.should_finished()
+
+    master = next(slot for slot in captured["slots"] if slot["level_index"] == 3)
+    assert {item[0] for item in master["items"]} == {8101, 8102}
 
 
 @pytest.mark.asyncio

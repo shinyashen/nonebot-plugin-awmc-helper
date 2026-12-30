@@ -8,7 +8,7 @@ from nonebot.exception import FinishedException
 from nonebot_plugin_uninfo import Session
 from nonebot_plugin_alconna.uniseg import UniMessage
 
-from ...constants import LEVEL_LIST, PLATE_CHARS, DEFAULT_THEME, chart_display_id
+from ...constants import PLATE_CHARS, DEFAULT_THEME, chart_display_id
 from ...core.combo import (
     ComboEmpty,
     goal_of,
@@ -46,9 +46,6 @@ from ...core.render.score import (
 from ...core.render.rating_table import draw_rating_table_cond
 from ...core.render.plate_progress import plate_progress_bytes
 
-_LEVEL_ORDER = {lv: i for i, lv in enumerate(LEVEL_LIST)}
-"""标级 → 序号（替代循环内 LEVEL_LIST.index 的 O(n) 查找）。"""
-
 # ---- 条件化进度（NB DrawScore 版式移植）几何口径 ----
 # 数值均来自 NB 版 DrawScore 版式原值，只许整组对齐上游调整，勿单点改动
 _PROGRESS_MIN_ROWS = 4
@@ -69,8 +66,6 @@ _PROGRESS_PLAYED_LIMIT_FULL = 60
 """三段总览仅完成（无未完成/未游玩）时完成段展示上限（NB 同款放宽）。"""
 _PROGRESS_PLAYED_LIMIT = 30
 """三段总览完成/未完成段常规展示上限。"""
-_WU_PLATE_PAGE_BOUNDARY = "13"
-"""舞/霸牌子按等级 13 分界分页（NB 同款）。"""
 
 
 def _latest_plate_notice() -> str:
@@ -206,13 +201,13 @@ async def plate_completion_sheet(
 async def plate_progress_overview(
     binding, plates, version: str, kind: str, page: int
 ) -> None:
-    """进度总览（NB DrawPlateProgress 版式总览图）。"""
-    # 范围保护与完成表入口同口径：舞/霸两页，页码越界提示而非静默截断
-    is_wu_plate = version in PLATE_FULL_SET_VERSIONS
-    if page > (2 if is_wu_plate else 1):
-        await UniMessage.text(
-            f" {version}{kind}进度总览共 {2 if is_wu_plate else 1} 页，页码超出范围"
-        ).finish(at_sender=True)
+    """进度总览（NB DrawPlateProgress 版式总览图）。
+
+    ``page`` 保留为指令入口兼容参数但不参与过滤。Hoshino 的
+    ``PlateTable.process`` 会为完成表计算 ``display_levels``，而
+    ``DrawPlateProgress.draw`` 始终遍历全部 ``difficulty_results``；进度图
+    不得照搬完成表的 13 级分页，否则普通「舞将进度」会漏掉低标级未完成谱面。
+    """
     cleared_plates = await plates.get_cleared()
     remained = await plates.get_remained()
 
@@ -266,18 +261,10 @@ async def plate_progress_overview(
     for slot in remained_by_slot:
         slot.sort(key=lambda x: -x[2])
 
-    # 槽节倒序（Re:MASTER → Basic，NB 同款）；舞/霸按等级 13 分界分页（NB 同款）
-    boundary = _LEVEL_ORDER[_WU_PLATE_PAGE_BOUNDARY]
+    # 槽节倒序（Re:MASTER → Basic，NB 同款）；全部标级都进入同一张总览图
     slots = []
     for li in range(slot_count):
-        items_full = remained_by_slot[li]
-        if is_wu:
-            if page <= 1:
-                items = [it[:3] for it in items_full if _LEVEL_ORDER[it[3]] >= boundary]
-            else:
-                items = [it[:3] for it in items_full if _LEVEL_ORDER[it[3]] < boundary]
-        else:
-            items = [it[:3] for it in items_full]
+        items = [it[:3] for it in remained_by_slot[li]]
         slots.append(
             {
                 "level_index": li,
