@@ -77,7 +77,7 @@ async def test_rating_grid_per_type_id(songs, monkeypatch):
     """定数表/等级完成表底图网格 id 必须为谱面级展示 id（DX=根 id+10000）。
 
     素材与毛玻璃卡打桩后用 text 间谍捕获绘制串：199 的 DX 谱应画 10199，
-    根 id「199」不得出现；lv7-14 网格与 lv15 大图两条路径都查。
+    根 id「199」不得出现；lv1-14 网格与 lv15 大图两条路径都查。
     """
     from PIL import Image as PILImage
     from PIL import ImageDraw
@@ -119,6 +119,16 @@ async def test_rating_grid_per_type_id(songs, monkeypatch):
     assert "199" not in drawn
 
     drawn.clear()
+    low = make_diff(
+        type=SongType.STANDARD,
+        level_index=LevelIndex.BASIC,
+        level="1",
+        level_value=1.0,
+    )
+    table_template._rating_grid([(song, low)])
+    assert "199" in drawn  # 1 级谱面也必须真正落格（1神完成表）
+
+    drawn.clear()
     lv15 = make_diff(
         type=SongType.DX,
         level_index=LevelIndex.MASTER,
@@ -133,6 +143,58 @@ async def test_rating_grid_per_type_id(songs, monkeypatch):
     prism = table_template._rating_grid([(song, dx)], theme="prism_plus")
     circle = table_template._rating_grid([(song, dx)], theme="circle")
     assert prism.getpixel((0, 0)) != circle.getpixel((0, 0))
+
+
+def test_table_groups_include_levels_below_7():
+    """低等级不再沿用 Hoshino by_level_list 的 lv7 截断。
+
+    ``1神完成表`` 会先筛出 1 级谱面，再走 ``group_by_ds`` 底图与盖章；
+    两组函数若仍过滤 ``level_value < 7``，结果会退化成有表头无谱面的空网格。
+    """
+    from mocks import make_diff, make_song
+    from maimai_py import SongType, LevelIndex
+
+    from nonebot_plugin_awmc_helper.core.render.table_layout import (
+        group_by_ds,
+        group_by_level,
+    )
+
+    song = make_song(
+        8100,
+        "（构造）1级完成表",
+        diffs=[
+            make_diff(
+                type=SongType.STANDARD,
+                level_index=LevelIndex.BASIC,
+                level="1",
+                level_value=1.0,
+            )
+        ],
+    )
+    entries = [(song, song.difficulties.standard[0])]
+    assert group_by_ds(entries) == {"1.0": entries}
+    assert group_by_level(entries) == {"1": entries}
+
+
+@pytest.mark.asyncio
+async def test_refresh_all_rating_tables_covers_all_levels(monkeypatch):
+    """预渲染枚举覆盖完整 LEVEL_LIST，不再只预热 lv7–15。"""
+    from nonebot_plugin_awmc_helper.constants import THEMES, LEVEL_LIST
+    from nonebot_plugin_awmc_helper.core.render import table_template
+
+    calls: list[tuple[str, str]] = []
+
+    async def fake_generate(level, song_service, *, theme):
+        calls.append((level, theme))
+        return 1
+
+    monkeypatch.setattr(table_template, "generate_rating_template", fake_generate)
+    total, failed = await table_template.refresh_all_rating_tables(None)
+
+    assert failed == []
+    assert total == len(LEVEL_LIST) * len(THEMES)
+    assert {level for level, _ in calls} == set(LEVEL_LIST)
+    assert len(calls) == len(LEVEL_LIST) * len(THEMES)
 
 
 @pytest.mark.asyncio

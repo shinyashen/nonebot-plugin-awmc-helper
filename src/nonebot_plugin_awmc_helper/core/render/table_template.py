@@ -123,7 +123,7 @@ def _rating_grid(
     by_level: bool = False,
     theme: str = DEFAULT_THEME,
 ) -> Image.Image:
-    """NB update_rating_table 布局（lv7–14）：毛玻璃卡 + 节封面网格。
+    """NB update_rating_table 布局（lv1–14）：毛玻璃卡 + 节封面网格。
 
     分组按 ``by_level`` 分流（与盖章侧同函数同序契约）：
     - ``False``（默认，单等级条件/预渲染底图）：``group_by_ds`` 定数节，节
@@ -204,7 +204,7 @@ def _rating_grid_15(
 ) -> Image.Image:
     """NB update_level_15_rating_table：lv15 三列大图（含 UNKNOWN 占位）。
 
-    底图摆放与 rating_table 盖章侧**必须同序**（见下方排序契约）；lv7-14
+    底图摆放与 rating_table 盖章侧**必须同序**（见下方排序契约）；lv1-14
     两侧同走 table_layout.group_by_ds，唯 lv15 需各自显式排序。
     """
     # 同序契约：两侧同一「定数降序」排序（sorted 稳定，等值保序）。当前游戏内
@@ -683,13 +683,13 @@ def _by_level(
 
 
 async def refresh_all_rating_tables(song_service) -> tuple[int, list[str]]:
-    """全部等级与主题的定数表底图；失败保留旧底图。"""
+    """全等级（含 1–6 级）与主题的定数表底图；失败保留旧底图。"""
     from ...constants import LEVEL_LIST
 
     async with _template_lock:
         total, failed = 0, []
         for theme in THEMES:
-            for lv in LEVEL_LIST[6:]:
+            for lv in LEVEL_LIST:
                 try:
                     total += await generate_rating_template(
                         lv, song_service, theme=theme

@@ -13,7 +13,7 @@ from ...constants import ds_text
 
 T = TypeVar("T")
 
-# 定数表 lv7–14：85px 格、14 列、起点 x=140、首组 y=450、组间附加 30px
+# 定数表 lv1–14：85px 格、14 列、起点 x=140、首组 y=450、组间附加 30px
 RATING_GRID_STEP = 85
 RATING_START_X = 140
 RATING_START_Y = 450
@@ -90,11 +90,13 @@ def pack_level_groups(
 def group_by_ds(
     entries: Sequence[tuple[Song, SongDifficulty]],
 ) -> dict[str, list[tuple[Song, SongDifficulty]]]:
-    """按定数串分组（"13.0"/"13.6"），节序按定数降序（NB by_level_list 同序）。"""
+    """按定数串分组（全等级 1–15，节序按定数降序）。
+
+    图片高度由动态排版与上层分页负责，不在这里按旧 Hoshino 定数表缓存
+    口径截掉低等级；``1神完成表`` 等显式 1–6 级查询必须正常落格。
+    """
     grouped: dict[str, list[tuple[Song, SongDifficulty]]] = {}
     for song, diff in entries:
-        if diff.level_value < 7:
-            continue
         grouped.setdefault(ds_text(diff.level_value), []).append((song, diff))
     return {k: grouped[k] for k in sorted(grouped, key=float, reverse=True)}
 
@@ -111,8 +113,6 @@ def group_by_level(
     """
     grouped: dict[str, list[tuple[Song, SongDifficulty]]] = {}
     for song, diff in entries:
-        if diff.level_value < 7:
-            continue
         grouped.setdefault(diff.level, []).append((song, diff))
     for group in grouped.values():
         group.sort(key=lambda pair: pair[1].level_value, reverse=True)
